@@ -216,6 +216,9 @@ impl SandboxPolicy {
     /// Windows 的沙箱账户默认读不到真实用户 `%APPDATA%` 下的源码（macOS / Linux
     /// 读本就全开）。
     pub fn app_server(app_dir: &Path, data_dir: &Path) -> Self {
+        // Windows 不加临时目录（理由同 workspace_write：会话的 TEMP 由执行器
+        // 另给），那里这个表就不再变了。
+        #[cfg_attr(windows, allow(unused_mut))]
         let mut writable = vec![data_dir.to_path_buf()];
         #[cfg(not(windows))]
         writable.extend(temp_dirs());
@@ -609,7 +612,9 @@ pub fn apps_dir() -> Option<PathBuf> {
 }
 
 /// 沙箱里可写的应用目录：应用包的根，和应用运行时数据的根（`riot/app-data/`，
-/// 宿主 apps.rs 的 `data_dir`）。存在的才给。
+/// 宿主 apps.rs 的 `data_dir`）。存在的才给。Windows 的可写表不加它们
+/// （见 `workspace_write`），那里没人调。
+#[cfg(not(windows))]
 fn app_roots() -> Vec<PathBuf> {
     let Some(base) = config_base_dir().map(|b| b.join("riot")) else {
         return Vec::new();
