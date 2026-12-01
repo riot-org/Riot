@@ -2690,8 +2690,13 @@ mod tests {
         // 只是看：不算。
         assert!(hit("Read", serde_json::json!({ "path": format!("{dir}/index.html") })).is_empty());
         assert!(hit("Grep", serde_json::json!({ "pattern": "x", "path": dir })).is_empty());
-        assert!(hit("Bash", serde_json::json!({ "command": format!("ls -la {dir}") })).is_empty());
-        assert!(hit("Bash", serde_json::json!({ "command": format!("cat {dir}/app.json") })).is_empty());
+        // 路径加引号：Windows 的 CI 上临时目录是短名（`C:\Users\RUNNER~1\…`），
+        // 不加引号的 `~` 在命令分析里算通配，命令就不再是"认得出的只读"了 ——
+        // 那是 only_reads 有意的保守（认不出的都当成可能会改），不是这里要测的。
+        assert!(hit("Bash", serde_json::json!({ "command": format!("ls -la '{dir}'") })).is_empty());
+        assert!(hit("Bash", serde_json::json!({ "command": format!("cat '{dir}/app.json'") })).is_empty());
+        let short = r"C:\Users\RUNNER~1\AppData\Local\Temp\x\apps\app-x";
+        assert!(only_reads("Bash", &serde_json::json!({ "command": format!("ls -la '{short}'") })));
         assert!(hit("BrowserNavigate", serde_json::json!({ "url": format!("file://{dir}/index.html") })).is_empty());
         // 没提到应用：不算。
         assert!(hit("Write", serde_json::json!({ "path": "/work/proj/src/main.rs", "content": "x" })).is_empty());
