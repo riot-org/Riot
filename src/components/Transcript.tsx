@@ -51,6 +51,7 @@ import { editorOwnsKey, isModKey, shortcut, terminalOwnsKey } from "../lib/keys"
 import { ENTER_TRANSCRIPT_EVENT } from "../lib/transcriptNav";
 import { estimateTurnHeight, isLongUserText, lastAssistantIndex } from "../lib/turnHeight";
 import { openPlanPanel } from "../lib/plan";
+import { AppUpdateBars, groupUpdatesByTurn, useAppUpdates } from "./AppUpdateBar";
 import { Chevron } from "./Chevron";
 import { Chip, FileChip } from "./Chip";
 import { ContextMenu, type MenuState } from "./chrome";
@@ -1834,6 +1835,20 @@ export const Transcript = memo(function Transcript({
   // 再按轮收一层。离屏的轮整个跳过排版绘制，这一层就是那个开关挂的地方
   // （见 groupTurns 和 styles.css 的 `.turn`）。
   const turns = useMemo(() => groupTurns(blocks, keyOf), [blocks, keyOf]);
+  // 这个会话改过的应用：每一轮末尾的应用更新条（撤销这次修改、这一轮动了什么
+  // 权限）。按时刻归到那一轮 —— 存版本发生在一轮结束时。见 AppUpdateBar。
+  const appUpdates = useAppUpdates(sessionId, armed);
+  const updatesByTurn = useMemo(
+    () =>
+      groupUpdatesByTurn(
+        appUpdates,
+        turns.map((tn) => {
+          const b = tn.blocks[0];
+          return b?.kind === "row" && b.item.kind === "user" ? b.item.at : undefined;
+        }),
+      ),
+    [appUpdates, turns],
+  );
   // 分叉点落在哪一轮。轮尾是工具结果（停在工具中间）时对不上，就不画 —— 侧栏的记号还在。
   const forkTurn = useMemo(() => {
     const mid = forkOrigin?.messageId;
@@ -1899,7 +1914,7 @@ export const Transcript = memo(function Transcript({
   // 每轮没渲染过时的占位高度，按内容估（见 lib/turnHeight）。列宽取渲染时
   // 量到的；第一次渲染还没有 DOM，按最宽算。渲染过的轮浏览器记着真实
   // 高度（contain-intrinsic-size 的 auto），这个估值就不再起作用。
-  const colWidth = boxRef.current?.querySelector<HTMLElement>(".thread-col")?.clientWidth || 720;
+  const colWidth = boxRef.current?.querySelector<HTMLElement>(".thread-col")?.clientWidth || 768;
   //
   // 当过最后一轮的例外，用量到的真实高度（见 liveTurnHeights）。
   const turnHeights = useMemo(
@@ -1996,6 +2011,11 @@ export const Transcript = memo(function Transcript({
                 />
               );
               });
+            })()}
+            {(() => {
+              // 生成中的那一轮先不挂：版本要等这一轮结束才存，挂上去的只会是上一轮的。
+              const ups = busy && ti === turns.length - 1 ? undefined : updatesByTurn.get(ti);
+              return ups ? <AppUpdateBars sessionId={sessionId} updates={ups} /> : null;
             })()}
             {ti === forkTurn && forkOrigin ? <ForkRule origin={forkOrigin} /> : null}
           </div>

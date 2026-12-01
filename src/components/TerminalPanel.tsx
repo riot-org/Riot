@@ -21,6 +21,7 @@ import { TerminalIcon } from "./icons";
 import { t as msg, useT } from "../i18n";
 import { setRunningAgentTerminals, subscribeAgentTerminalOpen } from "../lib/agentTerminals";
 import { shellPlatform } from "../lib/commandRun";
+import { notifyDiskChanged } from "../lib/diskChanged";
 import {
   type RunRequest,
   getRun,
@@ -653,6 +654,8 @@ export function TerminalPanel({
       } else if (kind === "D") {
         const code = Number(arg);
         if (inst.run?.precise) settleRun(inst, Number.isFinite(code) ? code : null);
+        // 用户自己敲的命令也算：git checkout、格式化……都可能改了正在预览的文件。
+        else notifyDiskChanged();
       }
       return true;
     });
@@ -1079,6 +1082,7 @@ function settleRun(inst: Inst, exitCode: number | null) {
   if (!run) return;
   inst.run = null;
   window.clearTimeout(run.poll);
+  notifyDiskChanged();
   let output = "";
   if (!inst.disposed) {
     const buf = inst.term.buffer.active;

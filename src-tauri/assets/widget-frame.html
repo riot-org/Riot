@@ -16,6 +16,10 @@
   铺进 body 并按顺序执行其中的脚本。桥接本身给组件提供：
     riot.sendPrompt(text)  —— 把一句话作为用户消息发出去（用户点了才算）
     riot.openLink(url)     —— 用系统浏览器打开网址
+    riot.fetch(url, opts)  —— 请 Riot 代取一个公网地址（只 GET；域名第一次
+                              访问要用户同意，见 Widget.tsx 和宿主 widget_fetch.rs）
+    riot.storage.get(key) / .set(key, value) / .remove(key) / .all()
+                           —— 应用自己的持久存储（只在「应用」里能用，见 apps.rs）
   并负责：高度回报（父页面据此撑开 iframe）、主题变量、点链接外开。
 -->
 <style id="riot-base">
@@ -81,8 +85,86 @@
   };
   const ro = new ResizeObserver(reportHeight);
 
+  // ── riot.fetch：请父页面代取，按 id 对上回包 ─────────────────────────
+  const fetches = new Map();
+  let fetchSeq = 0;
+  const fetchResult = (m) => {
+    const p = fetches.get(m.id);
+    if (!p) return;
+    fetches.delete(m.id);
+    if (m.error) {
+      p.reject(new Error(String(m.error)));
+      return;
+    }
+    const body = String(m.body ?? "");
+    const status = Number(m.code) || 0;
+    // 形状仿 fetch 的 Response，模型写惯的 .ok / .json() / .text() 都能用。
+    p.resolve(Object.freeze({
+      ok: status >= 200 && status < 300,
+      status,
+      contentType: String(m.contentType || ""),
+      truncated: m.truncated === true,
+      text: () => Promise.resolve(body),
+      json: () => Promise.resolve().then(() => JSON.parse(body)),
+    }));
+  };
+
+  // ── riot.storage：同样请父页面代办，按 id 对上回包 ─────────────────
+  const storeCalls = new Map();
+  let storeSeq = 0;
+  const storeCall = (op, key, value) =>
+    new Promise((resolve, reject) => {
+      if (op !== "all" && (typeof key !== "string" || !key)) {
+        reject(new TypeError("riot.storage: key 要是非空字符串"));
+        return;
+      }
+      const id = ++storeSeq;
+      storeCalls.set(id, { resolve, reject });
+      // value 走结构化克隆过去，父页面再转成 JSON 落盘；函数、DOM 之类会在这里报错。
+      try {
+        post({ type: "storage", id, op, key, value: value === undefined ? null : value });
+      } catch (e) {
+        storeCalls.delete(id);
+        reject(e);
+      }
+    });
+  const storeResult = (m) => {
+    const p = storeCalls.get(m.id);
+    if (!p) return;
+    storeCalls.delete(m.id);
+    if (m.error) p.reject(new Error(String(m.error)));
+    else p.resolve(m.value === undefined ? null : m.value);
+  };
+  const storage = Object.freeze({
+    get: (key) => storeCall("get", key),
+    set: (key, value) => storeCall("set", key, value),
+    remove: (key) => storeCall("set", key, null),
+    all: () => storeCall("all"),
+  });
+
   // ── 组件可调用的接口 ─────────────────────────────────────────────
   const api = {
+    storage,
+    fetch(url, opts) {
+      return new Promise((resolve, reject) => {
+        if (typeof url !== "string" || !url) {
+          reject(new TypeError("riot.fetch: url 要是字符串"));
+          return;
+        }
+        const method = String((opts && opts.method) || "GET").toUpperCase();
+        if (method !== "GET") {
+          reject(new TypeError("riot.fetch 只支持 GET"));
+          return;
+        }
+        const headers = {};
+        if (opts && opts.headers && typeof opts.headers === "object") {
+          for (const [k, v] of Object.entries(opts.headers)) if (typeof v === "string") headers[k] = v;
+        }
+        const id = ++fetchSeq;
+        fetches.set(id, { resolve, reject });
+        post({ type: "fetch", id, url, headers });
+      });
+    },
     sendPrompt(text) {
       if (typeof text !== "string" || !text.trim()) return;
       // 只认用户刚刚的操作：脚本自己在加载时调的，父页面同样会拦
@@ -92,7 +174,11 @@
       post({ type: "prompt", text: text.slice(0, 4000) });
     },
     openLink(url) {
-      if (typeof url === "string") post({ type: "open", url });
+      if (typeof url !== "string") return;
+      // 同 sendPrompt：只认用户刚刚的操作（父页面也拦，见 Widget.tsx 的 acceptOpen）。
+      const act = navigator.userActivation;
+      if (act && !act.isActive) return;
+      post({ type: "open", url });
     },
   };
   Object.freeze(api);
@@ -176,6 +262,8 @@
     const m = e.data;
     if (!m || m.riotHost !== true) return;
     if (m.type === "theme") applyTheme(m.vars, m.scheme);
+    else if (m.type === "fetch-result") fetchResult(m);
+    else if (m.type === "storage-result") storeResult(m);
     else if (m.type === "render") {
       applyTheme(m.vars, m.scheme);
       void mount(m.kind === "svg" ? "svg" : "html", String(m.source || ""));

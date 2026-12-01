@@ -22,6 +22,7 @@ export default {
   "settings.mcp.empty.hint":
     "MCP를 통해 외부 도구(파일, 데이터베이스, API 등)를 연결합니다. 서버는 이 컴퓨터의 별도 프로세스로 실행되며, 도구는 내장 도구와 같은 권한 확인을 거칩니다.",
   "settings.mcp.json.title": "JSON 설정",
+  "settings.mcp.json.short": "표준 형식으로 Claude Desktop / Cursor / Cline과 호환됩니다.",
   "settings.mcp.json.desc":
     "Claude Desktop / Cursor / Cline과 공통인 표준 형식입니다. README의 {code} 조각을 그대로 붙여 넣을 수 있습니다. 저장하면 현재 목록 전체가 대체됩니다.",
   "settings.mcp.leave.title": "저장하지 않은 JSON 설정을 버릴까요?",
@@ -51,11 +52,13 @@ export default {
   "settings.mcp.args.desc": "한 줄에 하나씩.",
   "settings.mcp.args.placeholder": "예:\n-y\n@modelcontextprotocol/server-filesystem\n/tmp",
   "settings.mcp.env": "환경 변수",
+  "settings.mcp.env.short": "한 줄에 하나씩 KEY=VALUE.",
   "settings.mcp.env.desc": "한 줄에 KEY=VALUE 하나씩. 비밀 값은 「환경 변수」에 저장하고 여기서는 ${env:이름}으로 참조하면 설정 파일에 평문이 남지 않습니다.",
   "settings.mcp.env.placeholder": "예:\nGITHUB_TOKEN=${env:GITHUB_TOKEN}",
   "settings.mcp.env.format": "환경 변수는 KEY=VALUE 형식이어야 합니다: “{line}”",
 
 
+  "settings.skills.howTo.short": "{skillMd}로 작성하면 모델이 필요할 때 불러옵니다.",
   "settings.skills.howTo.desc":
     "{skillMd}로 작성하면 모델이 필요할 때 불러옵니다. 이름과 설명은 매 턴 컨텍스트에 있고 본문은 사용할 때만 읽으므로, 설명에는 「언제 사용할지」를 적으세요. 우선순위는 {priority}이며 이름이 같으면 내장을 덮어씁니다. 직접 {slash}로만 호출하고 컨텍스트를 차지하지 않길 원하면 「명령」 페이지를 사용하세요.",
   "settings.skills.howTo.priority": "프로젝트 > 전역 > 내장",
@@ -68,6 +71,7 @@ export default {
   "settings.skills.example":
     "---\nname: 릴리스 절차\ndescription: 새 버전을 배포할 때 사용. 테스트 실행, tag 생성, changelog 업데이트.\n---\n1. cargo test --workspace 실행\n2. …",
 
+  "settings.commands.howTo.short": "파일 이름이 명령 이름이고, 본문은 {slash}로 보내는 프롬프트입니다.",
   "settings.commands.howTo.desc":
     "파일 이름이 명령 이름이고 본문은 {slash} 입력 후 전송되는 프롬프트입니다. {args}는 인수 전체로, {positional}은 N번째 인수로 바뀌며, 하위 폴더는 네임스페이스입니다({example}). 우선순위는 {priority}입니다.",
   "settings.commands.howTo.priority": "내장 명령 > 명령 파일 > Skills",
@@ -81,6 +85,7 @@ export default {
   "settings.commands.skill": "Skill",
   "settings.commands.skillTier": "{tier} Skill",
 
+  "settings.hooks.howTo.short": "스크립트는 stdin으로 이벤트 JSON을 받고 도구 호출을 막을 수 있습니다.",
   "settings.hooks.howTo.desc":
     "스크립트는 stdin으로 이벤트 JSON 한 줄을 받습니다. {block}(stderr는 모델에 표시됨), exit 0이면 stdout이 추가 컨텍스트로 들어갑니다. 이벤트는 PreToolUse / PostToolUse / Stop / UserPromptSubmit이며, matcher는 도구 이름, {alt}, 정규식을 지원합니다.",
   "settings.hooks.howTo.block": "exit 2는 이번 호출을 차단합니다",
@@ -107,9 +112,11 @@ export default {
     "이 컴퓨터에서는 화면 없는 riot-server가 실행 중이라 원격 접근이 항상 켜져 있습니다. 수신 주소를 바꾸려면 --listen 옵션으로 다시 시작하세요.",
   "settings.remote.service": "서비스",
   "settings.remote.enable": "원격 접근 허용",
+  "settings.remote.enable.short": "다른 기기에서 브라우저로 사용합니다. 신뢰하는 네트워크에서만 켜세요.",
   "settings.remote.enable.desc":
     "호스트가 HTTP 서비스를 열어 브라우저에서 같은 인터페이스를 불러옵니다. 토큰을 가진 사람은 이 컴퓨터 앞에서 할 수 있는 모든 일을 할 수 있으니 자신의 네트워크 안에서만 켜세요.",
   "settings.remote.bind": "수신 범위",
+  "settings.remote.bind.short": "'LAN'을 선택하면 같은 Wi-Fi의 기기가 바로 연결됩니다.",
   "settings.remote.bind.desc": "「이 컴퓨터만」은 SSH 터널, Tailscale Serve 또는 리버스 프록시와 함께 쓰고, 「LAN」은 같은 Wi-Fi의 휴대폰이 직접 연결할 수 있게 합니다.",
   "settings.remote.bind.loopback": "이 컴퓨터만 (127.0.0.1)",
   "settings.remote.bind.lan": "LAN (모든 인터페이스)",
@@ -122,6 +129,7 @@ export default {
   "settings.remote.status.noConnections": "연결 없음",
   "settings.remote.status.off": "꺼져 있습니다.",
   "settings.remote.connect": "연결",
+  "settings.remote.connect.short": "휴대폰으로 QR 코드를 스캔하면 로그인됩니다.",
   "settings.remote.connect.desc": "휴대폰으로 QR 코드를 스캔하면 바로 로그인됩니다. 또는 링크를 다른 기기로 보내 열어도 됩니다(링크에 토큰이 포함되어 있으니 공개적으로 공유하지 마세요).",
   "settings.remote.qrAlt": "로그인 QR 코드",
   "settings.remote.copyLink": "로그인 링크 복사",
@@ -130,6 +138,7 @@ export default {
     "현재 이 컴퓨터에서만 수신합니다. 다른 기기가 연결하려면 127.0.0.1:{port}를 터널이나 프록시로 내보내거나, 수신 범위를 「LAN」으로 바꾸세요.",
   "settings.remote.token": "토큰",
   "settings.remote.token.title": "액세스 토큰",
+  "settings.remote.token.short": "로그인용 비밀번호. 유출되면 새로 발급하세요.",
   "settings.remote.token.desc": "로그인에 쓰는 비밀번호입니다. auth.json(본인만 읽을 수 있음)에 저장되며 config.json에는 들어가지 않습니다. 유출되면 새로 바꾸세요.",
   "settings.remote.token.placeholder": "켜면 자동으로 생성됩니다",
   "settings.remote.token.show": "표시",
@@ -231,5 +240,6 @@ export default {
   "settings.plugins.howTo.desc": "디렉터리 하나와 plugin.json, 정해진 위치의 skills/, commands/, hooks/hooks.json, mcp.json. 로컬 디렉터리를 연결해 바로 시험하고, Git 저장소에 올리면 누구나 설치할 수 있습니다. Riot에 /create-plugin을 요청하면 골격을 만들어 줍니다.",
 
   "settings.mcp.fromPlugins": "플러그인의 서버",
+  "settings.mcp.fromPlugins.short": "활성화된 플러그인이 제공합니다.",
   "settings.mcp.fromPlugins.desc": "활성화된 플러그인이 제공하며 위 설정에는 포함되지 않습니다. 중지하려면 플러그인 페이지에서 해당 플러그인을 비활성화하세요.",
 } satisfies Dict<typeof zh>;

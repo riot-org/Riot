@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-log-clear"
+description = "Enables the app_log_clear command without any pre-configured scope."
+commands.allow = ["app_log_clear"]
+
+[[permission]]
+identifier = "deny-app-log-clear"
+description = "Denies the app_log_clear command without any pre-configured scope."
+commands.deny = ["app_log_clear"]

@@ -20,7 +20,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use tokio::sync::watch;
 
 use super::{HostCtx, Remote, Shared, conn};
@@ -54,7 +54,9 @@ pub fn router(
     Router::new()
         .route("/ws", get(ws_upgrade))
         .route("/healthz", get(|| async { "ok" }))
-        .fallback(get(static_asset))
+        // `any`：应用界面经 `/__riot_widget/…/_server/` 发给服务端的不只 GET。
+        // 别的路径不看方法，照常回静态资源。
+        .fallback(any(static_asset))
         .with_state(Ctx {
             host,
             remote,
@@ -91,6 +93,43 @@ async fn ws_upgrade(
     ws.on_upgrade(move |socket| conn::serve(socket, host, remote, shared, client, kick))
 }
 
+/// 转给服务端的请求体最多多大。
+const FRAME_BODY_MAX: usize = 32 * 1024 * 1024;
+
+/// 沙箱页和应用界面（见 [`crate::widget_frame::respond`]）。
+async fn widget_frame(ctx: &Ctx, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path().strip_prefix("/__riot_widget").unwrap_or_default();
+    let path = if path.is_empty() { "/" } else { path }.to_owned();
+    let host = parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
+    let scheme = parts
+        .headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    let Ok(body) = axum::body::to_bytes(body, FRAME_BODY_MAX).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let res = crate::widget_frame::respond(
+        &ctx.host.state,
+        crate::widget_frame::FrameRequest {
+            path,
+            query: parts.uri.query().map(str::to_owned),
+            origin: format!("{scheme}://{host}"),
+            method: parts.method.as_str().to_owned(),
+            headers: parts.headers.iter().map(|(k, v)| (k.as_str().to_owned(), v.as_bytes().to_vec())).collect(),
+            body: body.to_vec(),
+        },
+    )
+    .await;
+    let mut b = Response::builder().status(res.status);
+    for (k, v) in &res.headers {
+        b = b.header(k.as_str(), v.as_str());
+    }
+    b.body(Body::from(res.body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 /// 静态资源：从 [`super::Assets`] 取，找不到的路径回 index.html
 /// （单页应用的路由都在前端）。
 async fn static_asset(State(ctx): State<Ctx>, req: Request) -> Response {
@@ -105,18 +144,12 @@ async fn static_asset(State(ctx): State<Ctx>, req: Request) -> Response {
     // 脚本都不跑。这一页只是个空壳桥接，内容都由嵌它的页面发进来，被谁
     // 嵌都没有可利用的东西，所以不限制。
     // 放在开发重定向之前 —— 它不是前端产物，Vite 那边没有这一页。
-    if path == "/__riot_widget" {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-            .header(
-                header::CONTENT_SECURITY_POLICY,
-                crate::widget_frame::CSP,
-            )
-            .header(header::CACHE_CONTROL, "no-cache")
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .body(axum::body::Body::from(crate::widget_frame::HTML))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    //
+    // `/__riot_widget/app/<id>/<令牌>/…` 是应用界面：文件和服务端转发（见
+    // app_host）。这一段不验远程令牌 —— iframe 带不上 —— 门是地址里那枚
+    // 应用令牌，只发给验过身份的连接（`app_frame_token` 走 WebSocket）。
+    if path == "/__riot_widget" || path.starts_with("/__riot_widget/") {
+        return widget_frame(&ctx, req).await;
     }
 
     // 开发模式（`tauri dev`）：前端在 Vite 那边热更新，磁盘上的 dist/ 多半

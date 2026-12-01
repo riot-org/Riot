@@ -94,11 +94,13 @@ pub enum HostNotice {
         /// 这一轮停在等用户决定（`TerminalReason::AwaitingUser`），没跑完。
         awaiting: bool,
     },
-    /// 内核侧改了权限模式(用户在 SwitchMode 的卡片上同意)。宿主是设置权威,要记下来
-    /// 并持久化 —— 否则下一轮 TurnConfig 又把旧模式传回去。
+    /// 内核侧改了工作方式(用户在 SwitchMode 的卡片上同意进 / 出规划)。宿主是设置
+    /// 权威,要记下来并持久化 —— 否则下一轮 TurnConfig 又把旧的传回去。权限档和
+    /// 在不在规划是两个维度,各报各的。
     ModeChanged {
         session_id: String,
         mode: riot_protocol::permission::PermissionMode,
+        planning: bool,
     },
     /// 内核撤回了一条还没被回答的提问(用户在模型开口前按了停止)。
     ///
@@ -108,6 +110,27 @@ pub enum HostNotice {
     PromptWithdrawn {
         session_id: String,
         session_empty: bool,
+    },
+    /// 模型发起了一次工具调用（助手消息里的一个 tool_use）。
+    ///
+    /// 宿主只拿它做一件事：记下这个会话这一轮动过哪些应用的文件，一轮结束
+    /// 给应用存版本时才分得清是谁改的（见 `apps::apps_written_by`）。排在
+    /// 同一轮的 `Done` 前面 —— 两者走同一条通道，先后不会乱。
+    ToolCalled {
+        session_id: String,
+        tool: String,
+        input: serde_json::Value,
+    },
+    /// 一个后台子 agent 的状态变了（每个动静都来一次，不只是起止）。
+    ///
+    /// 宿主只关心它还在不在跑：后台任务在**轮与轮之间**干活，它改的应用文件
+    /// 落不进任何一轮的时间窗 —— 宿主得知道这个会话在轮次之外还有人在改东西
+    /// （见 `AppState::note_background_task`）。同步跑的子 agent 不发：它们的
+    /// 活都在派它们的那一轮里。
+    BackgroundTask {
+        session_id: String,
+        task_id: String,
+        running: bool,
     },
     /// 内核进程没了(崩溃或退出)。宿主要把所有会话的"已水合"标记清掉 ——
     /// 重启后的内核是一张白纸,带着旧标记会把 turn.submit 发到一个
@@ -370,10 +393,18 @@ fn spawn_dispatch(
                                         awaiting: matches!(reason, TerminalReason::AwaitingUser { .. }),
                                     });
                                 }
-                                AgentEvent::ModeChanged { mode } => {
+                                AgentEvent::ModeChanged { mode, planning } => {
                                     let _ = host_tx.send(HostNotice::ModeChanged {
                                         session_id: sid.clone(),
                                         mode: *mode,
+                                        planning: *planning,
+                                    });
+                                }
+                                AgentEvent::BackgroundTask { task } if task.background => {
+                                    let _ = host_tx.send(HostNotice::BackgroundTask {
+                                        session_id: sid.clone(),
+                                        task_id: task.id.as_str().to_owned(),
+                                        running: !task.status.is_terminal(),
                                     });
                                 }
                                 AgentEvent::PromptWithdrawn { session_empty, .. } => {
@@ -381,6 +412,25 @@ fn spawn_dispatch(
                                         session_id: sid.clone(),
                                         session_empty: *session_empty,
                                     });
+                                }
+                                // 助手消息里的每个 tool_use：消息完整到达在工具
+                                // 开始执行之前，所以宿主先知道"它要动哪里"，
+                                // 文件的修改时刻后变。
+                                AgentEvent::Message(riot_protocol::message::Message::Assistant {
+                                    content, ..
+                                }) => {
+                                    for c in content {
+                                        if let riot_protocol::message::AssistantContent::ToolUse {
+                                            name, input, ..
+                                        } = c
+                                        {
+                                            let _ = host_tx.send(HostNotice::ToolCalled {
+                                                session_id: sid.clone(),
+                                                tool: name.clone(),
+                                                input: input.clone(),
+                                            });
+                                        }
+                                    }
                                 }
                                 _ => {}
                             }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-server-log"
+description = "Enables the app_server_log command without any pre-configured scope."
+commands.allow = ["app_server_log"]
+
+[[permission]]
+identifier = "deny-app-server-log"
+description = "Denies the app_server_log command without any pre-configured scope."
+commands.deny = ["app_server_log"]

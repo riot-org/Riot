@@ -59,6 +59,10 @@ pub mod term;
 pub mod term_access;
 pub mod tree;
 pub mod update;
+pub mod app_host;
+pub mod app_perms;
+pub mod apps;
+pub mod widget_fetch;
 pub mod widget_frame;
 #[cfg(feature = "desktop")]
 mod vibrancy;
@@ -718,6 +722,348 @@ async fn apply_patch(
         .unwrap_or_else(|e| patch_apply::PatchOutcome::Failed { reason: e.to_string() }))
 }
 
+/// 回答里组件的 `riot.fetch`：代组件 GET 一个公网地址（见 widget_fetch）。
+/// 组件的域名同意、频率限制在前端。`app` 是发起请求的应用（对话里的组件
+/// 没有）：应用能访问哪些域名由这里把关，请求记进它的活动记录。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn widget_fetch(
+    state: State<'_, AppState>,
+    url: String,
+    headers: Option<serde_json::Map<String, serde_json::Value>>,
+    app: Option<String>,
+) -> HostResult<widget_fetch::FetchOutcome> {
+    let host = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).unwrap_or_default();
+    // 应用只能访问：清单里声明了的域名，而且这台电脑信任这个应用、用户没在
+    // 权限页把这一项关掉（docs/APPS_PRODUCT.md §10.1）。界面那头也按同样的规则
+    // 判断，这里再挡一次 —— 界面的判断错了、或者有人绕过界面直接调，都发不出去。
+    if let Some(id) = &app {
+        let (id, root, h) = (id.clone(), state.apps_dir(), host.clone());
+        let (declared, gate) = tokio::task::spawn_blocking(move || {
+            apps::manifest(&root, &id).map(|m| {
+                let declared = apps::declared_domains(&m.permissions).contains(&h);
+                (declared, app_perms::gate(&apps::consent_of(&root, &id), &format!("network:{h}")))
+            })
+        })
+        .await
+        .map_err(|e| ui_error!("host.apps.failed"; e))??;
+        if !declared {
+            return Err(ui_error!("host.apps.undeclaredDomain", host = host).into());
+        }
+        match gate {
+            app_perms::Gate::Ok => {}
+            app_perms::Gate::Untrusted => return Err(ui_error!("host.apps.untrusted").into()),
+            app_perms::Gate::Off => return Err(ui_error!("host.apps.permissionOff", host = host).into()),
+        }
+    }
+    let out = widget_fetch::fetch(&url, &headers.unwrap_or_default()).await;
+    if let Some(app) = app {
+        let detail = match &out {
+            widget_fetch::FetchOutcome::Ok { code, .. } => code.to_string(),
+            widget_fetch::FetchOutcome::Failed { .. } => "failed".to_owned(),
+        };
+        let root = state.apps_dir();
+        let _ = tokio::task::spawn_blocking(move || app_perms::record(&root, &app, "network", &host, &detail)).await;
+    }
+    Ok(out)
+}
+
+// ── 应用（见 apps.rs）──────────────────────────────────
+
+/// 应用相关命令共用：在阻塞线程里跑文件操作。
+async fn apps_blocking<T: Send + 'static>(
+    state: &AppState,
+    f: impl FnOnce(&std::path::Path) -> Result<T, UiError> + Send + 'static,
+) -> HostResult<T> {
+    let root = state.apps_dir();
+    Ok(tokio::task::spawn_blocking(move || f(&root))
+        .await
+        .map_err(|e| ui_error!("host.apps.failed"; e))??)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn apps_list(state: State<'_, AppState>) -> HostResult<Vec<apps::AppInfo>> {
+    apps_blocking(&state, |r| Ok(apps::list(r))).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_create(
+    state: State<'_, AppState>,
+    name: String,
+    description: String,
+    source: String,
+    domains: Vec<String>,
+    origin: String,
+) -> HostResult<apps::AppInfo> {
+    apps_blocking(&state, move |r| apps::create(r, &name, &description, &source, domains, &origin)).await
+}
+
+/// 应用的信息和当前源码。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_get(state: State<'_, AppState>, id: String) -> HostResult<(apps::AppInfo, String)> {
+    apps_blocking(&state, move |r| apps::get(r, &id)).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_update(
+    state: State<'_, AppState>,
+    id: String,
+    name: Option<String>,
+    description: Option<String>,
+) -> HostResult<apps::AppInfo> {
+    apps_blocking(&state, move |r| apps::update(r, &id, name, description)).await
+}
+
+/// 确认页的「信任并打开」：这台电脑从此信任这个应用，清单里声明的权限生效。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_trust(state: State<'_, AppState>, id: String) -> HostResult<apps::AppInfo> {
+    apps_blocking(&state, move |r| apps::trust(r, &id)).await
+}
+
+/// 用户打开了这个应用（应用库按最近用过排）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_opened(state: State<'_, AppState>, id: String) -> HostResult<()> {
+    apps_blocking(&state, move |r| apps::opened(r, &id)).await
+}
+
+/// 某个会话改过哪些应用（对话里每一轮末尾的应用更新条）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_updates(state: State<'_, AppState>, session_id: String) -> HostResult<Vec<apps::AppUpdate>> {
+    apps_blocking(&state, move |r| Ok(apps::updates(r, &session_id))).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_delete(state: State<'_, AppState>, id: String) -> HostResult<()> {
+    state.app_host().stop(&id).await;
+    apps_blocking(&state, move |r| apps::delete(r, &id)).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_storage_get(state: State<'_, AppState>, id: String) -> HostResult<serde_json::Value> {
+    apps_blocking(&state, move |r| apps::storage_get(r, &id)).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_storage_set(
+    state: State<'_, AppState>,
+    id: String,
+    key: String,
+    value: serde_json::Value,
+) -> HostResult<()> {
+    apps_blocking(&state, move |r| apps::storage_set(r, &id, &key, value)).await
+}
+
+/// 把没记录的改动收进一版（点「修改」前）。一轮里的改动由宿主在轮次结束时存。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_snapshot(state: State<'_, AppState>, id: String) -> HostResult<bool> {
+    apps_blocking(&state, move |r| apps::snapshot(r, &id)).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_versions(state: State<'_, AppState>, id: String) -> HostResult<Vec<apps::AppVersion>> {
+    apps_blocking(&state, move |r| apps::versions(r, &id)).await
+}
+
+/// 给这个应用以前的版本补名字（版本页打开时调）。
+///
+/// 立刻返回，起名在后台做：每个版本问一次模型，起好一个广播一次
+/// `apps_changed`，版本页跟着刷新。一次最多补 [`VERSION_NAMES_PER_VISIT`]
+/// 个（新的先补）—— 版本页一打开就为几十个旧版本各发一次请求，花的是用户的
+/// 额度；下次再打开接着补剩下的。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_versions_name(state: State<'_, AppState>, id: String) -> HostResult<()> {
+    apps::check_id(&id)?;
+    let state = (*state).clone();
+    crate::ipc::spawn(async move {
+        state.name_app_versions(&id, None, None, VERSION_NAMES_PER_VISIT).await;
+    });
+    Ok(())
+}
+
+/// 打开一次版本页最多给多少个旧版本补名字。
+const VERSION_NAMES_PER_VISIT: usize = 20;
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_restore(
+    state: State<'_, AppState>,
+    id: String,
+    version: String,
+) -> HostResult<apps::AppInfo> {
+    let app_id = id.clone();
+    let info = apps_blocking(&state, move |r| apps::restore(r, &id, &version)).await?;
+    let mode = state.config().await.sandbox;
+    state.app_host().restart_if_running(&state.apps_dir(), &app_id, mode).await;
+    Ok(info)
+}
+
+/// 应用界面地址里的令牌（见 app_host 模块头）。前端拼成
+/// `riot-widget://localhost/app/<id>/<令牌>/`。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_frame_token(state: State<'_, AppState>, id: String) -> HostResult<String> {
+    Ok(state.app_host().token(&id)?)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_server_status(state: State<'_, AppState>, id: String) -> HostResult<app_host::ServerInfo> {
+    Ok(state.app_host().status(&state.apps_dir(), &id).await?)
+}
+
+/// 界面打开时调：应用已信任、后台服务没被关掉就起（在跑就不动），否则只回状态。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_server_start(state: State<'_, AppState>, id: String) -> HostResult<app_host::ServerInfo> {
+    let mode = state.config().await.sandbox;
+    Ok(state.app_host().start(&state.apps_dir(), &id, mode).await?)
+}
+
+/// 后台服务在这台电脑上实际能做什么（看当前的命令隔离设置和平台）。确认页、
+/// 权限页如实写给用户看。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_server_scope(state: State<'_, AppState>) -> HostResult<app_host::ServerScope> {
+    Ok(app_host::server_scope(state.config().await.sandbox))
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_server_stop(state: State<'_, AppState>, id: String) -> HostResult<app_host::ServerInfo> {
+    state.app_host().stop(&id).await;
+    let (root, app) = (state.apps_dir(), id.clone());
+    let _ = tokio::task::spawn_blocking(move || app_perms::record(&root, &app, "server", "", "stop")).await;
+    Ok(state.app_host().status(&state.apps_dir(), &id).await?)
+}
+
+/// 详情页「权限」、确认页：声明的每一项和它在这台电脑上的状态（见 app_perms）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_permissions(state: State<'_, AppState>, id: String) -> HostResult<Vec<app_perms::PermissionItem>> {
+    apps_blocking(&state, move |r| app_perms::of(r, &id)).await
+}
+
+/// 权限页上开 / 关一项。关了后台服务的就把它停掉。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_permission_set(
+    state: State<'_, AppState>,
+    id: String,
+    key: String,
+    on: bool,
+) -> HostResult<Vec<app_perms::PermissionItem>> {
+    if key == "server" && !on {
+        state.app_host().stop(&id).await;
+    }
+    apps_blocking(&state, move |r| {
+        app_perms::set(r, &id, &key, on)?;
+        app_perms::of(r, &id)
+    })
+    .await
+}
+
+/// 已信任的应用，权限声明和用户上次知道的不一样了（在对话之外被改的）。
+/// 运行页据此在应用上方告知一次。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_perm_news(state: State<'_, AppState>, id: String) -> HostResult<app_perms::PermChanges> {
+    apps_blocking(&state, move |r| app_perms::news(r, &id)).await
+}
+
+/// 用户看到了权限的变化（点了「知道了」）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_perm_ack(state: State<'_, AppState>, id: String) -> HostResult<()> {
+    apps_blocking(&state, move |r| app_perms::ack(r, &id)).await
+}
+
+/// 详情页「日志 → 活动记录」：最近的越界访问，新的在前。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_activity(
+    state: State<'_, AppState>,
+    id: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> HostResult<app_perms::ActivityPage> {
+    let (offset, limit) = (offset.unwrap_or(0), limit.unwrap_or(50).min(500));
+    apps_blocking(&state, move |r| app_perms::activity(r, &id, offset, limit)).await
+}
+
+/// 详情页「日志 → 服务端输出」的一页（1 是最新的）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_server_log(
+    state: State<'_, AppState>,
+    id: String,
+    page: Option<usize>,
+    per_page: Option<usize>,
+) -> HostResult<app_host::LogPage> {
+    let (page, per_page) = (page.unwrap_or(1), per_page.unwrap_or(300).min(2000));
+    apps_blocking(&state, move |r| app_host::AppHost::log_page(r, &id, page, per_page)).await
+}
+
+/// 清除日志：`which` 是 `activity`（活动记录）或 `server`（服务端输出）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_log_clear(state: State<'_, AppState>, id: String, which: String) -> HostResult<()> {
+    apps_blocking(&state, move |r| match which.as_str() {
+        "activity" => app_perms::activity_clear(r, &id),
+        _ => app_host::AppHost::log_clear(r, &id),
+    })
+    .await
+}
+
+/// 卡片封面（清单里声明的图片，作 data: 网址）。没有是 null，前端画占位图。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_cover(state: State<'_, AppState>, id: String) -> HostResult<Option<String>> {
+    apps_blocking(&state, move |r| app_perms::cover(r, &id)).await
+}
+
+/// 详情页「数据」：应用包、版本历史、本机数据各占多少。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_usage(state: State<'_, AppState>, id: String) -> HostResult<app_perms::Usage> {
+    apps_blocking(&state, move |r| app_perms::usage(r, &id)).await
+}
+
+/// 清空 riot.storage。
+/// 换封面（`data` 是图片的 base64，带不带 `data:…;base64,` 前缀都行）或
+/// 移除封面（`null`）。图片由界面选好、缩好再传过来 —— 桌面版和网页版同一条路。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_cover_set(state: State<'_, AppState>, id: String, data: Option<String>) -> HostResult<apps::AppInfo> {
+    use base64::Engine as _;
+    let image = match data {
+        None => None,
+        Some(d) => {
+            let b64 = d.split_once("base64,").map_or(d.as_str(), |(_, rest)| rest);
+            // 先按长度挡：别把一个几百兆的字符串解出来再说太大。
+            if b64.len() as u64 > app_perms::COVER_MAX / 3 * 4 + 8 {
+                return Err(ui_error!("host.apps.coverTooBig", mb = app_perms::COVER_MAX / 1024 / 1024).into());
+            }
+            Some(
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .map_err(|_| ui_error!("host.apps.coverBad"))?,
+            )
+        }
+    };
+    apps_blocking(&state, move |r| apps::set_cover(r, &id, image)).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_storage_clear(state: State<'_, AppState>, id: String) -> HostResult<()> {
+    apps_blocking(&state, move |r| apps::storage_clear(r, &id)).await
+}
+
+/// 服务端正在跑的应用（卡片角标）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_running(state: State<'_, AppState>) -> HostResult<Vec<String>> {
+    Ok(state.app_host().running().await)
+}
+
+/// 导出成 zip（只有跟踪的文件，见 apps::export）。`path` 是保存对话框选的位置。
+///
+/// 只有桌面版有：路径是宿主那台机器上的，远程分发表里明着拒（理由同
+/// `open_local_path`）。不带 desktop 编译时没有人调它。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn app_export(state: State<'_, AppState>, id: String, path: String) -> HostResult<()> {
+    apps_blocking(&state, move |r| apps::export(r, &id, std::path::Path::new(&path))).await
+}
+
+/// 从导出的 zip 建一个新应用。只有桌面版有，理由同 [`app_export`]。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn app_import(state: State<'_, AppState>, path: String) -> HostResult<apps::AppInfo> {
+    apps_blocking(&state, move |r| apps::import(r, std::path::Path::new(&path))).await
+}
+
 /// 工作区相对所选基线的差异（侧边抽屉的 Git 面板）。
 /// `base` 空 = 当前分支 / HEAD。只换对比对象，不 checkout。
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -741,6 +1087,7 @@ async fn respond_permission(
         .await
 }
 
+/// 换这个会话的权限档（动手之前问不问）。不动"在不在规划"。
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn set_permission_mode(
     state: State<'_, AppState>,
@@ -748,6 +1095,12 @@ async fn set_permission_mode(
     mode: riot_protocol::permission::PermissionMode,
 ) -> HostResult<()> {
     state.set_mode(&session_id, mode).await
+}
+
+/// 进 / 出规划模式。不动权限档 —— 两个维度各有各的命令。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn set_session_planning(state: State<'_, AppState>, session_id: String, planning: bool) -> HostResult<()> {
+    state.set_planning(&session_id, planning).await
 }
 
 /// 本会话已授权的渗透 scope（host 列表），给前端管理面板看。
@@ -2147,8 +2500,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        // 回答里 HTML/SVG 组件的沙箱页，独立 origin + 独立 CSP（见 widget_frame）。
-        .register_uri_scheme_protocol("riot-widget", |_ctx, _req| widget_frame::response())
+        // 回答里 HTML/SVG 组件的沙箱页，独立 origin + 独立 CSP（见 widget_frame）；
+        // 应用界面的文件和服务端转发也走这里（见 app_host）。转发要等服务端，
+        // 所以是异步的。
+        .register_asynchronous_uri_scheme_protocol("riot-widget", |ctx, req, responder| {
+            let state = ctx.app_handle().state::<AppState>().inner().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(widget_frame::serve(&state, req).await);
+            });
+        })
         .manage(state)
         .manage(terminals)
         .manage(remote::Remote::default())
@@ -2203,10 +2563,45 @@ pub fn run() {
             interrupt,
             session_changes,
             apply_patch,
+            widget_fetch,
+            apps_list,
+            app_create,
+            app_get,
+            app_update,
+            app_delete,
+            app_storage_get,
+            app_storage_set,
+            app_snapshot,
+            app_versions,
+            app_versions_name,
+            app_restore,
+            app_frame_token,
+            app_server_status,
+            app_server_start,
+            app_server_stop,
+            app_export,
+            app_import,
+            app_permissions,
+            app_permission_set,
+            app_server_scope,
+            app_perm_news,
+            app_perm_ack,
+            app_trust,
+            app_opened,
+            app_updates,
+            app_activity,
+            app_server_log,
+            app_cover,
+            app_usage,
+            app_cover_set,
+            app_log_clear,
+            app_storage_clear,
+            app_running,
             session_git_changes,
             session_context_breakdown,
             respond_permission,
             set_permission_mode,
+            set_session_planning,
             set_session_sampling,
             detect_venvs,
             set_session_python_venv,

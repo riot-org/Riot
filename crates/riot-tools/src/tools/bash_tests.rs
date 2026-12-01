@@ -421,9 +421,24 @@ async fn 可以被立即中断() {
 fn perm_ctx(rules: Vec<PermissionRule>) -> PermissionContext {
     PermissionContext {
         mode: PermissionModeState::default(),
+        planning: false,
         rules,
         sandboxed: false,
         can_prompt_user: true,
+    }
+}
+
+/// 有沙箱的会话，权限档是「自动」—— 沙箱放宽生效的那种会话。
+///
+/// 用「每次询问」（`perm_ctx` 的默认）测"某某命令不吃沙箱放行"是空的：那一档
+/// 本来就不吃沙箱放宽，断言永远成立。
+fn sandboxed_ctx() -> PermissionContext {
+    PermissionContext {
+        mode: PermissionModeState(Some(
+            riot_protocol::permission::PermissionMode::BypassPermissions,
+        )),
+        sandboxed: true,
+        ..perm_ctx(vec![])
     }
 }
 
@@ -484,8 +499,7 @@ async fn 沙箱内前台写命令由_os_兜底放行() {
     // 无规则命中、非只读的普通写命令,在沙箱内直接放行 —— OS 挡着文件系统,
     // 这正是沙箱这层换来的"少打断人"。是下一条测试的对照组。
     let input = serde_json::json!({ "command": "touch foo.txt" });
-    let mut ctx = perm_ctx(vec![]);
-    ctx.sandboxed = true;
+    let ctx = sandboxed_ctx();
 
     let got = Bash.check_permissions(&input, &ctx);
     assert!(
@@ -507,8 +521,7 @@ async fn 后台命令不吃沙箱放行() {
     // 就放行,否则等于凭"OS 挡着"的假前提放行一条在宿主上裸跑的写命令。
     // 想逃逸沙箱只要加一个 background:true —— 这条测试钉死那个洞。
     let input = serde_json::json!({ "command": "touch foo.txt", "background": true });
-    let mut ctx = perm_ctx(vec![]);
-    ctx.sandboxed = true;
+    let ctx = sandboxed_ctx();
 
     let got = Bash.check_permissions(&input, &ctx);
     assert!(
@@ -529,8 +542,7 @@ async fn 外包命令不吃沙箱放行() {
     // 关不住它 —— 写盘是 VM 里的 daemon 干的）。既然不在沙箱里，就不能吃
     // 沙箱放行，否则「豁免」就成了一个不用确认的逃逸口：加一个 `docker run
     // -v $HOME:/h` 就能静默写主目录。
-    let mut ctx = perm_ctx(vec![]);
-    ctx.sandboxed = true;
+    let ctx = sandboxed_ctx();
 
     for cmd in [
         "docker run --rm -v /Users/u:/h alpine true",
@@ -571,7 +583,7 @@ async fn 外包命令不吃沙箱放行() {
 }
 
 #[tokio::test]
-async fn 申请出沙箱要用户点头且对全部放行免疫() {
+async fn 申请出沙箱要用户点头且对自动档免疫() {
     // 逆向逃生口：命令被沙箱挡住时，模型带 `sandbox: false` 重跑。它会在
     // 宿主上裸跑，所以必须由**用户**点头 —— 让模型自己关掉最后一道边界、
     // 还不用问一声，等于 bypass 模式下根本没有边界。
@@ -581,8 +593,7 @@ async fn 申请出沙箱要用户点头且对全部放行免疫() {
         riot_protocol::permission::PermissionMode::Default,
         riot_protocol::permission::PermissionMode::BypassPermissions,
     ] {
-        let mut ctx = perm_ctx(vec![]);
-        ctx.sandboxed = true;
+        let mut ctx = sandboxed_ctx();
         ctx.mode = PermissionModeState(Some(mode));
 
         let got = Bash.check_permissions(&input, &ctx);
@@ -599,7 +610,7 @@ async fn 申请出沙箱要用户点头且对全部放行免疫() {
                 );
                 assert!(
                     !reason.yields_to_bypass(),
-                    "{mode:?} 下必须对「全部放行」免疫"
+                    "{mode:?} 下必须对「自动」免疫"
                 );
             }
             other => panic!("{mode:?} 下该问而不是 {other:?}"),
@@ -633,8 +644,7 @@ async fn 没有沙箱时申请出沙箱不额外打扰() {
 async fn 申请出沙箱的只读命令仍然免打扰() {
     // `docker ps` 带不带 `sandbox: false` 都是只读查询。出沙箱这一档只
     // 升级**兜底**那一支（没规则命中、也不是只读），不能顺手把只读也拦了。
-    let mut ctx = perm_ctx(vec![]);
-    ctx.sandboxed = true;
+    let ctx = sandboxed_ctx();
 
     let got = Bash.check_permissions(
         &serde_json::json!({ "command": "docker ps", "sandbox": false }),
@@ -672,8 +682,7 @@ async fn 沙箱说明只在真的沙箱着时进_prompt() {
 async fn 外包命令里的只读查询仍然免打扰() {
     // 上一条的反面。移出沙箱意味着走正常权限流,而正常权限流对只读命令
     // 是放行的 —— 否则 `docker ps` 每次弹窗,只会训练用户无脑点"允许"。
-    let mut ctx = perm_ctx(vec![]);
-    ctx.sandboxed = true;
+    let ctx = sandboxed_ctx();
 
     for cmd in ["docker ps", "docker images", "docker logs c"] {
         let got = Bash.check_permissions(&serde_json::json!({ "command": cmd }), &ctx);
@@ -787,6 +796,7 @@ fn prompt_沙箱可写范围按平台说() {
     let mac = Bash.prompt(&ctx);
     assert!(mac.contains("Desktop"), "macOS 要把桌面说进可写范围：{mac}");
     assert!(mac.contains("Downloads"), "{mac}");
+    assert!(mac.contains("Riot apps"), "应用目录可写要让模型知道：{mac}");
 
     ctx.platform = "windows".into();
     let win = Bash.prompt(&ctx);

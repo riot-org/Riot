@@ -46,6 +46,7 @@ pub mod manager;
 pub mod memory;
 pub mod mentions;
 pub mod models;
+pub mod naming;
 pub mod plan;
 pub mod plugins;
 pub mod prompt;
@@ -469,8 +470,31 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
             manager.set_title(session_id.as_str(), title).await;
             RpcResponse::Ok
         }
+        Req::SessionSuggestTitle { model, text } => RpcResponse::NameSuggested {
+            name: manager.suggest_title(&model, &text).await,
+        },
+        Req::AppSuggestVersionName {
+            model,
+            said,
+            changes,
+        } => RpcResponse::NameSuggested {
+            name: manager
+                .suggest_version_name(&model, said.as_deref(), &changes)
+                .await,
+        },
+        Req::SessionSetAutoTitle { session_id, title } => {
+            manager.set_auto_title(session_id.as_str(), title).await;
+            RpcResponse::Ok
+        }
         Req::ConfigSetMode { session_id, mode } => {
             manager.set_mode(session_id.as_str(), mode).await;
+            RpcResponse::Ok
+        }
+        Req::ConfigSetPlanning {
+            session_id,
+            planning,
+        } => {
+            manager.set_planning(session_id.as_str(), planning).await;
             RpcResponse::Ok
         }
         Req::ScopeList { session_id } => RpcResponse::ScopeHosts {

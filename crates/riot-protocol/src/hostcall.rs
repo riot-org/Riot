@@ -154,6 +154,9 @@ pub enum BrowserCall {
         method: String,
         headers: serde_json::Value,
         body: Option<String>,
+        /// 响应体不截断（见 `BrowserAccess::replay`）。老内核不发这个字段。
+        #[serde(default)]
+        full: bool,
     },
     Intercept {
         op: InterceptOp,

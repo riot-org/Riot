@@ -378,6 +378,15 @@ export function FilePreviewPanel({
   const panelRef = useRef<HTMLDivElement>(null);
   const dragFrom = useRef(0);
   const dragLive = useRef(0);
+  /**
+   * 手动刷新的次数，叠到 refreshKey 上往下传。自动重读覆盖不到的情况
+   * （Riot 在前台时后台进程改了文件）靠它兜底。两个数都只增不减，和也
+   * 只增不减，每点一次就是一版新的 rev。
+   */
+  const [manualRev, setManualRev] = useState(0);
+  /** 点了之后图标转一圈（回包通常比动画快，转完就算刷完）。 */
+  const [spin, setSpin] = useState(0);
+  const rev = refreshKey + manualRev;
 
   const sysOpen = () => {
     if (active) openPath(active).catch(() => flashOpenErr(true));
@@ -416,6 +425,19 @@ export function FilePreviewPanel({
           <button
             type="button"
             className="icon"
+            onClick={() => {
+              setManualRev((n) => n + 1);
+              setSpin((n) => n + 1);
+            }}
+            title={t("panels.filePreview.refresh")}
+            aria-label={t("panels.filePreview.refresh")}
+          >
+            {/* key 变一次就重挂一次 svg，转圈动画从头播。 */}
+            <RefreshIcon key={spin} spinning={spin > 0} />
+          </button>
+          <button
+            type="button"
+            className="icon"
             onClick={sysOpen}
             title={t("common.openInSystemApp")}
           >
@@ -440,7 +462,7 @@ export function FilePreviewPanel({
                 sessionId={sessionId}
                 root={root}
                 selected={active}
-                refreshKey={refreshKey}
+                refreshKey={rev}
                 onOpen={onOpen}
                 onContextMenu={onTreeContextMenu}
                 onPickFromDisk={onPickFromDisk}
@@ -486,7 +508,7 @@ export function FilePreviewPanel({
               收到尺寸恢复会重新适配。内存由标签数量自然约束 —— 标签是
               用户手动开的，真出现大量大文件常驻再上 LRU 上限。 */}
           {paths.map((p) => (
-            <PreviewBody key={p} path={p} visible={p === active} rev={refreshKey} />
+            <PreviewBody key={p} path={p} visible={p === active} rev={rev} />
           ))}
         </div>
       </div>
@@ -712,6 +734,27 @@ function PathCrumbs({ path, root }: { path: string; root: string }) {
 }
 
 /** 系统应用打开：一个往外飞的箭头。 */
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden
+      className={spinning ? "preview-refresh-spin" : undefined}
+    >
+      <path
+        d="M13 8a5 5 0 1 1-1.46-3.54"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+      <path d="M11.8 2.2v2.6H9.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function LaunchIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>

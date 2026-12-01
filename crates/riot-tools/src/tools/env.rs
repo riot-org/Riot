@@ -126,7 +126,9 @@ impl Tool for RequestEnv {
              what they type is saved to Riot's Settings → Environment Variables and injected \
              into every command you run from then on (including the next one in this turn). \
              You never see the values: reference them as `$NAME` in {BASH} commands and scripts, \
-             and read them from the environment in code (`os.environ[\"NAME\"]`).\n\n\
+             and read them from the environment in code (`os.environ[\"NAME\"]`). To log in \
+             through the built-in browser, write `${{env:NAME}}` as the value in BrowserType \
+             / BrowserFillForm and Riot types the real value into the page.\n\n\
              Use this instead of asking in chat. NEVER ask the user to paste a key, password or \
              token into the conversation, and never write one into a file yourself. For an MCP \
              server, put `${{env:NAME}}` in its `env` in config.json — Riot substitutes the value \
@@ -177,7 +179,7 @@ impl Tool for RequestEnv {
     /// 要的都配好了就放行，否则出表单。
     ///
     /// `[约束]` 出表单时理由必须是 [`DecisionReason::UserChoice`]（和
-    /// `AskUserQuestion` 同一个暗号）：换成别的，「全部放行」/ 无人值守
+    /// `AskUserQuestion` 同一个暗号）：换成别的，「自动」/ 「全部放行」
     /// 会把表单收敛成自动放行，用户看不到它，模型收到一个空答案。
     fn check_permissions(
         &self,
@@ -281,7 +283,8 @@ impl Tool for RequestEnv {
         } else {
             format!(
                 "已配置：{refs}。之后的每条命令都带着这些环境变量（包括这一轮接下来的），\
-                 在命令和脚本里直接引用即可。值对你不可见，输出里出现会被遮蔽成 [已遮蔽：$NAME]。"
+                 在命令和脚本里直接引用即可；在浏览器里填写用 ${{env:NAME}}。\
+                 值对你不可见，输出里出现会被遮蔽成 [已遮蔽：$NAME]。"
             )
         };
         if !skipped.is_empty() {

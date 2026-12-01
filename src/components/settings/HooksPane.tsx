@@ -43,7 +43,8 @@ export function HooksPane({ status, activeRoot }: { status: ConfigStatus; active
     <>
       <Group
         title={t("settings.ext.howTo")}
-        desc={tx("settings.hooks.howTo.desc", {
+        desc={t("settings.hooks.howTo.short")}
+        help={tx("settings.hooks.howTo.desc", {
           block: <b>{t("settings.hooks.howTo.block")}</b>,
           alt: <code>A|B</code>,
         })}

@@ -168,14 +168,27 @@ fn 后台执行藏在末尾也被拦() {
 #[test]
 fn 重定向被拦() {
     // 重定向目标没过路径围栏,`ls > /etc/passwd` 是写操作
-    for cmd in [
-        "ls > out.txt",
-        "ls >> out.txt",
-        "cat << EOF\nhi\nEOF",
-        "npm test &> log",
-    ] {
+    for cmd in ["ls > out.txt", "ls >> out.txt", "npm test &> log"] {
         assert_eq!(reason(cmd), ComplexReason::Redirect, "{cmd}");
     }
+}
+
+/// 喂给命令的内容（heredoc、here-string、从文件读）照样要问，但理由不是
+/// "会写文件" —— 它不写任何文件。用户对着一条只是解析 JSON 的
+/// `python3 - <<'EOF'` 被告知"会重定向写入文件"，是真出过的。
+#[test]
+fn 输入重定向和写文件分开说() {
+    for cmd in [
+        "cat << EOF\nhi\nEOF",
+        "python3 - <<'EOF'\nimport json\nprint(1)\nEOF",
+        "cat <<< hello",
+        "wc -l < notes.txt",
+    ] {
+        assert_eq!(reason(cmd), ComplexReason::InputRedirect, "{cmd}");
+        assert!(!ComplexReason::InputRedirect.is_danger(), "只是看不懂，「自动」压得过");
+    }
+    // 同一条里既读又写：先遇到哪个说哪个，都还是"看不懂"这一档。
+    assert!(!reason("sort < in.txt > out.txt").is_danger());
 }
 
 #[test]

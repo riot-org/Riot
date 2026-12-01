@@ -176,12 +176,17 @@ pub trait BrowserAccess: Send + Sync {
     /// 在**页面上下文**里 fetch，自动带上当前会话的 cookie（`credentials:
     /// include`）—— 这正是渗透要的:用已登录的身份重放、篡改。返回状态、
     /// 响应头、响应体（截断）。侵入性动作，受 scope 约束（在工具层把关）。
+    ///
+    /// `full` 时响应体不截断，返回的是 JSON 字符串 `{status, headers, body,
+    /// truncated}`（`truncated` 只在超过宿主的硬上限时为真）—— 给"存成文件"
+    /// 用，调用方自己解析、自己决定给模型看什么。
     async fn replay(
         &self,
         url: &str,
         method: &str,
         headers: serde_json::Value,
         body: Option<String>,
+        full: bool,
     ) -> Result<String, InteractError>;
 
     /// 拦截/改包。见 [`InterceptOp`]。侵入性动作，受 scope 约束。
@@ -276,6 +281,9 @@ pub enum NetQuery {
     List { filter: Option<String> },
     /// 看某一条请求的细节:请求/响应头 + 响应体（截断）。id 来自 List。
     Detail { request_id: String },
+    /// 某一条请求的**完整**响应体原文，不截断（只认文本；二进制报错）。
+    /// 给"存成文件、交给脚本处理"用 —— 调用方负责别把它整个塞进上下文。
+    Body { request_id: String },
     /// 安全审计:检查主文档响应头（CSP/HSTS/X-Frame-Options/CORS 等）的
     /// 缺失与弱配置。
     Audit,
@@ -481,6 +489,7 @@ impl BrowserAccess for NoBrowser {
         _method: &str,
         _headers: serde_json::Value,
         _body: Option<String>,
+        _full: bool,
     ) -> Result<String, InteractError> {
         Err(unavailable().into())
     }

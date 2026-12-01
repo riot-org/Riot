@@ -106,8 +106,12 @@ pub enum AgentEvent {
     /// composer 还显示「Agent」，而内核已经按规划模式拦写操作了（或者
     /// 反过来：还显示「规划」，宿主已经在放行编辑）。显示得比实际更严
     /// 是最坏的一种错（和 SessionInfo.mode 的注释同一条教训）。
+    ///
+    /// `mode` 是权限档，`planning` 是在不在规划 —— 两个维度各报各的。
     ModeChanged {
         mode: crate::permission::PermissionMode,
+        #[serde(default)]
+        planning: bool,
     },
 
     /// 本轮的用户消息被撤回了：模型一个字都还没给出，用户就按了停止。

@@ -71,6 +71,39 @@ function installMacOverlayScrollbar() {
 
   let hide = 0;
 
+  /** 立刻藏，不走淡出：容器在变形时滑块留在旧位置上慢慢淡掉，看着就是一条
+   *  拖影。下一次 show 再把淡出接回来。 */
+  const hideNow = () => {
+    window.clearTimeout(hide);
+    thumb.classList.add("snap");
+    thumb.classList.remove("show");
+  };
+
+  /* 侧栏 / 抽屉 / 终端正在开合（SlidePanel 的宽高过渡）。这期间别画：切会话
+     时对话流会程序化滚动，滑块按抽屉还开着时的右缘画出来；接着抽屉收起，
+     贴底逻辑在动画里一帧帧发 scroll，又把它点亮在旧位置上。值是起跑时刻 ——
+     面板在过渡中途被卸掉时收不到 transitionend，过了一个动画的时长就不算。 */
+  const moving = new Map<EventTarget, number>();
+  const isPanel = (e: TransitionEvent) =>
+    e.target instanceof Element &&
+    e.target.classList.contains("slide-panel") &&
+    (e.propertyName === "width" || e.propertyName === "height");
+  document.addEventListener("transitionrun", (e) => {
+    if (!isPanel(e) || !e.target) return;
+    moving.set(e.target, performance.now());
+    hideNow();
+  });
+  const settled = (e: TransitionEvent) => {
+    if (isPanel(e) && e.target) moving.delete(e.target);
+  };
+  document.addEventListener("transitionend", settled);
+  document.addEventListener("transitioncancel", settled);
+  const panelsMoving = () => {
+    const now = performance.now();
+    for (const [el, t0] of moving) if (now - t0 > 1500) moving.delete(el);
+    return moving.size > 0;
+  };
+
   /* 滑块位置只在 scroll 事件里算一次。拖抽屉 / 拖终端高度时容器在
      变形，右缘持续移动却不再来 scroll 事件 —— 滑块会滞留在旧右缘，
      看起来像一条拖影。观察显示中的容器，尺寸一变立即藏：变形期间
@@ -90,7 +123,7 @@ function installMacOverlayScrollbar() {
     if (rect.width !== baseW || rect.height !== baseH) {
       baseW = rect.width;
       baseH = rect.height;
-      thumb.classList.remove("show");
+      hideNow();
     }
   });
 
@@ -100,6 +133,7 @@ function installMacOverlayScrollbar() {
     // 拖分隔条时聊天区贴底逻辑会程序化滚动、连发 scroll 事件，而容器
     // 右缘正在移动 —— 滑块跟不上就是一条拖影。拖动期间整个静默。
     if (document.querySelector(".rz.dragging")) return;
+    if (panelsMoving()) return;
     const style = getComputedStyle(el);
     const overflowY = style.overflowY;
     if (overflowY !== "auto" && overflowY !== "scroll" && overflowY !== "overlay") {
@@ -130,6 +164,7 @@ function installMacOverlayScrollbar() {
     const top = r.top + pad + (Math.max(0, Math.min(max, fromTop)) / max) * (track - h);
     thumb.style.height = `${h}px`;
     thumb.style.transform = `translate(${Math.round(r.right - 7)}px, ${Math.round(top)}px)`;
+    thumb.classList.remove("snap");
     thumb.classList.add("show");
     window.clearTimeout(hide);
     hide = window.setTimeout(() => thumb.classList.remove("show"), 680);

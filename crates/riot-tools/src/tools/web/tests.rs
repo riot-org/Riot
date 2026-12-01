@@ -189,7 +189,7 @@ fn 非法_url_不表态() {
 #[test]
 fn 陌生域名的询问理由是同意请求而非规则() {
     // 这个理由不是给日志看的装饰 —— 决策链靠它区分"可被 bypass 压过的
-    // 例行询问"和"用户明确要求问的"。写成 Rule 会让「全部放行」失效。
+    // 例行询问"和"用户明确要求问的"。写成 Rule 会让「自动」失效。
     let r = fetch_tool().check_permissions(
         &serde_json::json!({ "url": "https://www.rust-lang.org", "prompt": "读" }),
         &perm_ctx(vec![]),
@@ -234,7 +234,7 @@ fn 规则要求询问时理由仍是规则() {
 // WebFetch：与决策链的联动
 //
 // 上面那些只测了工具单独表态。真正决定弹不弹框的是整条链，
-// 而这两者曾经不一致 —— 工具说 Ask，链就直接照办，「全部放行」被跳过。
+// 而这两者曾经不一致 —— 工具说 Ask，链就直接照办，「自动」被跳过。
 // ────────────────────────────────────────────────────────────
 
 /// 走完整条决策链，返回 allow / ask / deny。
@@ -255,7 +255,7 @@ fn chain_says(url: &str, mode: PermissionMode, rules: Vec<PermissionRule>) -> &'
 }
 
 #[test]
-fn 全部放行下抓取陌生域名不再询问() {
+fn 自动档下抓取陌生域名不再询问() {
     assert_eq!(
         chain_says(
             "https://www.rust-lang.org",
@@ -267,12 +267,8 @@ fn 全部放行下抓取陌生域名不再询问() {
 }
 
 #[test]
-fn 全部放行不影响其他模式下的域名确认() {
-    for mode in [
-        PermissionMode::Default,
-        PermissionMode::AcceptEdits,
-        PermissionMode::Plan,
-    ] {
+fn 自动档不影响其他档下的域名确认() {
+    for mode in [PermissionMode::Default, PermissionMode::Plan] {
         assert_eq!(
             chain_says("https://www.rust-lang.org", mode, vec![]),
             "ask",
@@ -282,7 +278,7 @@ fn 全部放行不影响其他模式下的域名确认() {
 }
 
 #[test]
-fn 全部放行压不过用户写的_deny_规则() {
+fn 自动档压不过用户写的_deny_规则() {
     assert_eq!(
         chain_says(
             "https://blog.example/a",
@@ -298,7 +294,7 @@ fn 全部放行压不过用户写的_deny_规则() {
 }
 
 #[test]
-fn 全部放行压不过用户写的_ask_规则() {
+fn 自动档压不过用户写的_ask_规则() {
     assert_eq!(
         chain_says(
             "https://blog.example/a",
@@ -310,7 +306,7 @@ fn 全部放行压不过用户写的_ask_规则() {
             )],
         ),
         "ask",
-        "用户写下「问我一下」之后，切到全部放行不等于撤回它"
+        "用户写下「问我一下」之后，切到「自动」不等于撤回它"
     );
 }
 
@@ -918,7 +914,7 @@ fn 允许过之后不再确认() {
 }
 
 #[test]
-fn 全部放行下搜索不再确认() {
+fn 自动档下搜索不再确认() {
     // 和 WebFetch 同一个毛病：工具的 Ask 曾经让整条链跳过 bypass。
     let mut ctx = perm_ctx(vec![]);
     ctx.mode =

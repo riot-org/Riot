@@ -698,8 +698,9 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
         method: &str,
         _headers: serde_json::Value,
         body: Option<String>,
+        full: bool,
     ) -> Result<String, riot_protocol::browser::InteractError> {
-        self.interaction(format!("replay {method} {url} body={}", body.is_some()))
+        self.interaction(format!("replay {method} {url} body={} full={full}", body.is_some()))
     }
     async fn intercept(
         &self,

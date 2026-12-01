@@ -59,7 +59,11 @@ export function GeneralPane({
             onChange={(v) => setThemeChoice(isTheme(v) ? v : null)}
           />
         </Row>
-        <Row title={t("settings.general.onboarding")} desc={t("settings.general.onboarding.desc")}>
+        <Row
+          title={t("settings.general.onboarding")}
+          desc={t("settings.general.onboarding.short")}
+          help={t("settings.general.onboarding.desc")}
+        >
           <button onClick={onOpenOnboarding}>{t("settings.general.onboarding.open")}</button>
         </Row>
       </Card>
@@ -103,7 +107,8 @@ function EnvironmentGroup({ activeRoot }: { activeRoot: string | null }) {
   return (
     <Group
       title={t("settings.env.check.title")}
-      desc={t("settings.env.check.desc")}
+      desc={t("settings.env.check.short")}
+      help={t("settings.env.check.desc")}
       action={
         <button className="btn-compact" disabled={busy} onClick={refresh}>
           {busy ? t("settings.env.check.running") : t("common.refresh")}

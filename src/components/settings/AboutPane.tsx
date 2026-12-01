@@ -159,7 +159,8 @@ function FeedbackGroup({ version }: { version: string }) {
       <Card>
         <Row
           title={t("settings.about.feedback.title")}
-          desc={
+          desc={t("settings.about.feedback.short")}
+          help={
             crash
               ? t("settings.about.feedback.withCrash")
               : t("settings.about.feedback.desc")

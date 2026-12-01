@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-opened"
+description = "Enables the app_opened command without any pre-configured scope."
+commands.allow = ["app_opened"]
+
+[[permission]]
+identifier = "deny-app-opened"
+description = "Denies the app_opened command without any pre-configured scope."
+commands.deny = ["app_opened"]

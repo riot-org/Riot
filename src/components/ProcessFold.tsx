@@ -3,6 +3,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { Item } from "../hooks/useSession";
 import { t, tn, useT } from "../i18n";
 import { type LiveTextStore, useLiveText } from "../lib/liveText";
+import { appDirOfIndex } from "../lib/appsBus";
 import { PLAN_TOOL } from "../lib/plan";
 import { Chevron } from "./Chevron";
 import { Markdown } from "./Markdown";
@@ -69,6 +70,11 @@ function foldable(it: Item): it is FoldItem {
   if (it.kind === "thinking") return true;
   if (it.kind !== "tool") return false;
   if (KEEP_VISIBLE.has(it.name)) return false;
+  // 拿 PreviewFile 开应用：卡片下面就地跑着这个应用（见 ToolCard），是给
+  // 用户看的结果，折进"N 步"里就看不见了。
+  if (it.name === "PreviewFile" && appDirOfIndex(String((it.input as { path?: unknown } | null)?.path ?? ""))) {
+    return false;
+  }
   // 截图 / 读图也折：组头右侧挂着组里那几张图的缩略图（见 GroupThumbs），
   // 用户知道图在这，悬停就能看。早先带图的工具单独成卡、整图铺开，连读
   // 几张图就把回答冲出屏幕。

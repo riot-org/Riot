@@ -1,6 +1,6 @@
 /**
  * 对话列（`.chat-col`）的宽度档，挂成属性给 CSS 用：
- * `data-narrow` = 列宽 ≤ 768，`data-tight` = 列宽 ≤ 560（规则见 styles.css）。
+ * `data-narrow` = 列宽 ≤ 816，`data-tight` = 列宽 ≤ 560（规则见 styles.css）。
  *
  * `[约束]` 不能换回 CSS 容器查询（`container-type` 挂在 `.chat-col` 上）。
  * WKWebView 里查询容器内部插入新元素时，会先在新元素还没有渲染对象的
@@ -13,7 +13,7 @@
  * 走状态就是每帧重渲染整个 App。ResizeObserver 在布局之后、绘制之前
  * 回调，改完属性浏览器在同一帧里重排，看不到中间态。
  */
-const NARROW_MAX = 768;
+const NARROW_MAX = 816;
 const TIGHT_MAX = 560;
 
 /**

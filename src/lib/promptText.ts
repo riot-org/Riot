@@ -24,7 +24,10 @@ export type Seg =
   | { kind: "elem"; value: string; label: string }
   // 粘贴进来的一大段文字（日志、报错、整个文件）：收成一块，不铺满输入框。
   // `value` 就是原文，发出去原样展开（见 segsToPrompt）。
-  | { kind: "paste"; value: string };
+  | { kind: "paste"; value: string }
+  // `@` 选中的应用（见 AppsPage）：`value` 是应用目录（发给模型的），`label`
+  // 是应用名（色块上显示的）。发出去展开成"应用在哪、先读 AGENTS.md"。
+  | { kind: "app"; value: string; label: string };
 
 /** 斜杠名：字母数字、中文、冒号命名空间。名字里不含 `/`，免得把 /usr/bin 认成命令。 */
 export const SLASH_CH = String.raw`[\w\p{L}\p{N}:-]`;
@@ -93,6 +96,9 @@ function segToken(s: Seg, i: number, segs: Seg[], before: string): string {
     return `${padL}/${s.value}${padR}`;
   }
   if (s.kind === "paste") return s.value;
+  // 应用块：告诉模型应用在哪个目录、写法说明在哪 —— 和应用页「修改」预填
+  // 的是同一件事，只是可以在任何一句话里点名。
+  if (s.kind === "app") return appMark(s.label, s.value);
   // 元素色块:发出去带一个可回认的标记 —— 气泡里据此重新画成同一个
   // 绿色色块（见 Transcript 的 ELEM_MARK_RE）。选择器用反引号裹（选择器
   // 里不会有反引号，最稳），友好描述用【】裹（先滤掉【】和反引号免得
@@ -278,6 +284,58 @@ export function extractElemSpans(text: string): ElemSpan[] {
 }
 
 /**
+ * 应用块发出去的样子：模型看得懂的一句话，同时是一个认得回来的标记
+ * （见 [`extractAppSpans`]，气泡、放回输入框都靠它画回色块）。
+ */
+function appMark(name: string, dir: string): string {
+  const clean = name.replace(/[“”]/g, "").trim();
+  // 怎么展示直接写在这里：不指望模型记得 AGENTS.md（读过的旧版、没读的都有），
+  // 不写的话它会拿 PreviewFile / 浏览器开 index.html，离开 Riot 就画错。
+  return `the Riot app “${clean}” (${dir} — read its AGENTS.md first; to show it, write a \`\`\`app block containing this directory)`;
+}
+
+/** 正文里一段应用标记（见 [`appMark`]）。 */
+export interface AppSpan {
+  name: string;
+  dir: string;
+  index: number;
+  length: number;
+}
+
+/** 从正文里挑出应用标记。正则每次新建，理由同 [`extractElemSpans`]。 */
+export function extractAppSpans(text: string): AppSpan[] {
+  // 尾巴可有可无：早先发出去的标记没有"怎么展示"那半句，也得认得回来。
+  const re = /the Riot app “([^”\n]*)” \(([^\n]+?) — read its AGENTS\.md first(?:; to show it, write a `{3}app block containing this directory)?\)/g;
+  const out: AppSpan[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    out.push({ name: m[1] ?? "", dir: m[2] ?? "", index: m.index, length: m[0].length });
+  }
+  return out;
+}
+
+/**
+ * 会话标题的首句截断：应用块的标记换成 `@名称`，去首尾空白，取前 40 个字符。
+ *
+ * 和宿主的 `title_excerpt`（crates/riot-kernel/src/session.rs）是同一条规则。
+ * 发出第一句的瞬间界面先自己填一个标题，等宿主的会话表回来再对齐 —— 两边
+ * 规则不一样的话，侧栏会先闪一下 `the Riot app “…” (/Users/…` 那串给模型看
+ * 的标记。之后宿主还会请模型按这句话起个名字换上，那时侧栏再变一次。
+ */
+export function titleExcerpt(text: string): string | null {
+  let plain = "";
+  let at = 0;
+  for (const span of extractAppSpans(text)) {
+    plain += `${text.slice(at, span.index)}@${span.name}`;
+    at = span.index + span.length;
+  }
+  plain += text.slice(at);
+  const t = plain.trim();
+  // 按码点截，和 Rust 的 `chars().take(40)` 一致（slice 是按 UTF-16 单元）。
+  return t ? Array.from(t).slice(0, 40).join("") : null;
+}
+
+/**
  * 发出去的正文 → 段落：块在原位留下的标记（见 [`segsToPrompt`]）还原成块。
  *
  * `[约束]` 文本 → 块只有这一个入口。气泡渲染（Transcript 的 UserText）、
@@ -327,11 +385,25 @@ export function promptToSegs(
     if (last < src.length) segs.push({ kind: "text", value: src.slice(last) });
   };
 
+  // 元素和应用两种标记一起按位置排：一条消息里可能都有。
+  const blocks: { index: number; length: number; seg: Seg }[] = [
+    ...extractElemSpans(text).map((e) => ({
+      index: e.index,
+      length: e.length,
+      seg: { kind: "elem", value: e.selector, label: e.label } as Seg,
+    })),
+    ...extractAppSpans(text).map((a) => ({
+      index: a.index,
+      length: a.length,
+      seg: { kind: "app", value: a.dir, label: a.name } as Seg,
+    })),
+  ].sort((a, b) => a.index - b.index);
   let last = 0;
-  for (const e of extractElemSpans(text)) {
-    if (e.index > last) pushText(text.slice(last, e.index));
-    segs.push({ kind: "elem", value: e.selector, label: e.label });
-    last = e.index + e.length;
+  for (const b of blocks) {
+    if (b.index < last) continue;
+    if (b.index > last) pushText(text.slice(last, b.index));
+    segs.push(b.seg);
+    last = b.index + b.length;
   }
   if (last < text.length) pushText(text.slice(last));
 

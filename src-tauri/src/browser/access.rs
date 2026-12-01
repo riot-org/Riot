@@ -1800,9 +1800,24 @@ impl BrowserAccess for HostBrowser {
                     .response_body(Tab { browser: &b, id }, &request_id)
                     .await;
                 Ok(match body {
-                    Some(text) => format!("{headers}\n\n响应体:\n{text}"),
+                    Some(text) => format!("{headers}\n\n响应体:\n{}", truncate_body(&text)),
                     None => format!("{headers}\n\n（响应体取不到:可能已释放，或是二进制/太大。）"),
                 })
+            }
+            NetQuery::Body { request_id } => {
+                if super::netlog::detail_headers(&events, &request_id).is_none() {
+                    return Err(InteractError::Target(format!(
+                        "没抓到 #{request_id} 这条请求。先用 list 看有哪些，或刷新页面再抓。"
+                    )));
+                }
+                let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
+                self.response_body(Tab { browser: &b, id }, &request_id)
+                    .await
+                    .ok_or_else(|| {
+                        InteractError::Target(format!(
+                            "#{request_id} 的响应体取不到:可能已释放（刷新页面再抓），或是二进制。"
+                        ))
+                    })
             }
             NetQuery::Audit => {
                 let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
@@ -1819,6 +1834,7 @@ impl BrowserAccess for HostBrowser {
         method: &str,
         headers: serde_json::Value,
         body: Option<String>,
+        full: bool,
     ) -> Result<String, InteractError> {
         let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
         ops::replay(
@@ -1827,6 +1843,7 @@ impl BrowserAccess for HostBrowser {
             method,
             &headers,
             body.as_deref(),
+            full,
         )
         .await
         .map_err(eval_err)
@@ -2121,8 +2138,9 @@ impl HostBrowser {
         Ok(())
     }
 
-    /// 取某条请求的响应体，截断成文本。取不到（已释放、二进制、太大）
-    /// 返回 `None` —— 调用方据此给一句说明，而不是把错误抛给模型。
+    /// 取某条请求的完整响应体（文本）。取不到（已释放、二进制）返回
+    /// `None` —— 调用方据此给一句说明，而不是把错误抛给模型。截不截断
+    /// 由调用方定（detail 截，Body 不截）。
     async fn response_body(&self, tab: Tab<'_>, request_id: &str) -> Option<String> {
         let r = tab
             .cdp(
@@ -2135,13 +2153,7 @@ impl HostBrowser {
         if r["base64Encoded"].as_bool() == Some(true) {
             return None;
         }
-        let body = r["body"].as_str()?;
-        let cut: String = body.chars().take(super::netlog::MAX_BODY).collect();
-        Some(if body.chars().count() > super::netlog::MAX_BODY {
-            format!("{cut}…（已截断）")
-        } else {
-            cut
-        })
+        r["body"].as_str().map(ToOwned::to_owned)
     }
 
     /// 清空当前标签页某 domain 的累积历史，但保留订阅。
@@ -2154,6 +2166,17 @@ impl HostBrowser {
             t.clear(domain);
         }
     }
+}
+
+/// detail 里给模型看的响应体：超过 [`super::netlog::MAX_BODY`] 字截断，
+/// 并提示完整的可以存成文件。
+fn truncate_body(body: &str) -> String {
+    let total = body.chars().count();
+    if total <= super::netlog::MAX_BODY {
+        return body.to_owned();
+    }
+    let cut: String = body.chars().take(super::netlog::MAX_BODY).collect();
+    format!("{cut}…（已截断，共 {total} 字。要完整数据用 `save: true` 存成文件）")
 }
 
 /// 一个标签页在结果里显示成什么:标题优先，退到地址，都空就写"空白页"。

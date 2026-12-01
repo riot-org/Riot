@@ -10,6 +10,12 @@
 //! 应用交给 `git apply`：它不在仓库里也能用（就当 `patch`），能容忍行号
 //! 偏移（模型写的 `@@` 行号常常不准），`--recount` 再把块头的行数纠正过来。
 //! 撤销就是反向应用同一份补丁。
+//!
+//! 标准规则不行时再加 `--unidiff-zero` 试一次。模型写补丁常常改完一行就
+//! 收尾，块里改动行后面没有上下文；git 会把这种块理解成"改的是文件末尾"，
+//! 非要贴在文件最后才肯应用 —— 改的是第 3 行就报 "patch does not apply"。
+//! `--unidiff-zero` 去掉这个推断，按行号附近找。先严格后宽松：标准写法的
+//! 补丁仍走标准规则；宽松那次照样要求整份都对得上。
 
 #![allow(clippy::disallowed_methods)]
 
@@ -155,6 +161,29 @@ fn repo_prefix(root: &Path) -> Option<String> {
     (!p.is_empty()).then_some(p)
 }
 
+/// 补丁的每一块（`@@` 开头的一段）是不是都有新增行。见 [`apply`] 里判
+/// "已经应用过"那一处。
+fn every_hunk_adds(patch: &str) -> bool {
+    let mut hunks = 0usize;
+    // 当前这一块见没见过新增行。`None` = 不在块里（文件头那几行）。
+    let mut adds: Option<bool> = None;
+    let mut lines = patch.lines().peekable();
+    while let Some(line) = lines.next() {
+        let header = line.starts_with("diff --git ")
+            || (line.starts_with("--- ") && lines.peek().is_some_and(|n| n.starts_with("+++ ")));
+        if line.starts_with("@@") || header {
+            if adds == Some(false) {
+                return false;
+            }
+            adds = line.starts_with("@@").then_some(false);
+            hunks += usize::from(adds.is_some());
+        } else if line.starts_with('+') && adds.is_some() {
+            adds = Some(true);
+        }
+    }
+    hunks > 0 && adds != Some(false)
+}
+
 /// 应用（`reverse` 时撤销）一份补丁到 `root` 下。
 pub fn apply(root: &Path, patch: &str, reverse: bool) -> PatchOutcome {
     let (files, strip) = match targets(patch) {
@@ -166,21 +195,45 @@ pub fn apply(root: &Path, patch: &str, reverse: bool) -> PatchOutcome {
     }
     let dir = repo_prefix(root);
     let dir = dir.as_deref();
-    let fwd: &[&str] = if reverse { &["-R"] } else { &[] };
-    let back: &[&str] = if reverse { &[] } else { &["-R"] };
-    let check = |extra: &[&str]| {
-        let mut args = extra.to_vec();
-        args.push("--check");
-        git_apply(root, patch, strip, dir, &args)
+    let fwd: &[&'static str] = if reverse { &["-R"] } else { &[] };
+    let back: &[&'static str] = if reverse { &[] } else { &["-R"] };
+    // 先按标准规则试，`lenient_ok` 时不行再加 `--unidiff-zero` 试一次（见
+    // lenient）。返回能用的那组参数。
+    let usable = |base: &[&'static str], lenient_ok: bool| -> Result<Vec<&'static str>, String> {
+        let mut first_err = None;
+        for lenient in [false, true] {
+            if lenient && !lenient_ok {
+                break;
+            }
+            let mut args = base.to_vec();
+            if lenient {
+                args.push("--unidiff-zero");
+            }
+            let mut check = args.clone();
+            check.push("--check");
+            match git_apply(root, patch, strip, dir, &check) {
+                Ok(()) => return Ok(args),
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        Err(first_err.unwrap_or_else(|| "git apply failed".into()))
     };
-    match check(fwd) {
-        Ok(()) => match git_apply(root, patch, strip, dir, fwd) {
+    match usable(fwd, true) {
+        Ok(args) => match git_apply(root, patch, strip, dir, &args) {
             Ok(()) => PatchOutcome::Applied { files },
             Err(reason) => PatchOutcome::Failed { reason },
         },
         Err(reason) => {
             // 反方向能应用 = 已经是目标状态了（应用过 / 撤销过）。
-            if !reverse && check(back).is_ok() {
+            //
+            // `[约束]` 这一问里，宽松规则只在每一块都有新增行时才用。宽松规则
+            // 不要求改动行后面的上下文对得上：一个只删行的块，反过来就是"在前面
+            // 那几行上下文之后插入"，只要前面的上下文在文件里就算能应用 ——
+            // 要删的那行根本不在文件里的补丁，也会被说成"已经应用过了"。有新增
+            // 行的块反过来要先在文件里找到那些行，找到了才是真的应用过。
+            if !reverse && usable(back, every_hunk_adds(patch)).is_ok() {
                 PatchOutcome::AlreadyApplied { files }
             } else {
                 PatchOutcome::Failed { reason }
@@ -256,6 +309,51 @@ mod tests {
         let p = "--- /dev/null\n+++ b/link/x.txt\n@@ -0,0 +1 @@\n+x\n";
         assert!(matches!(apply(d.path(), p, false), PatchOutcome::Failed { .. }));
         assert!(!outside.path().join("x.txt").exists());
+    }
+
+    #[test]
+    fn 改动行后面没有上下文也能应用() {
+        let d = tempfile::tempdir().expect("tmp");
+        std::fs::write(d.path().join("doc.md"), "# 标题\n\n第一段。\n\n第二段。\n").expect("写");
+        // 前面两行上下文、后面一行没有：git 默认当成"贴在文件末尾"。
+        let p = "--- a/doc.md\n+++ b/doc.md\n@@ -1,3 +1,3 @@\n # 标题\n \n-第一段。\n+第一段（改）。\n";
+        assert!(matches!(apply(d.path(), p, false), PatchOutcome::Applied { .. }));
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("doc.md")).expect("读"),
+            "# 标题\n\n第一段（改）。\n\n第二段。\n"
+        );
+        assert!(matches!(apply(d.path(), p, false), PatchOutcome::AlreadyApplied { .. }));
+        assert!(matches!(apply(d.path(), p, true), PatchOutcome::Applied { .. }));
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("doc.md")).expect("读"),
+            "# 标题\n\n第一段。\n\n第二段。\n"
+        );
+    }
+
+    /// 只删行、后面没有上下文的块对不上时是"应用不上"，不是"已经应用过"。
+    ///
+    /// 宽松规则下这种块反过来就是"在前面的上下文之后插入"，前面的上下文在
+    /// 文件里就算能应用 —— 早先因此把一份根本对不上的补丁说成了已应用。
+    #[test]
+    fn 只删行的块对不上不算已应用() {
+        let d = tempfile::tempdir().expect("tmp");
+        let body = "# T\n\npara one.\n\npara two.\n";
+        std::fs::write(d.path().join("doc.md"), body).expect("写");
+        let p = "--- a/doc.md\n+++ b/doc.md\n@@ -1,3 +1,2 @@\n # T\n \n-not in file.\n";
+        assert!(matches!(apply(d.path(), p, false), PatchOutcome::Failed { .. }));
+        assert_eq!(std::fs::read_to_string(d.path().join("doc.md")).expect("读"), body);
+
+        assert!(!every_hunk_adds(p));
+        assert!(every_hunk_adds(PATCH));
+        // 两块里有一块只删行：整份都不走宽松的"已应用"判断。
+        let mixed = format!("{PATCH}@@ -9,2 +9,1 @@\n x\n-y\n");
+        assert!(!every_hunk_adds(&mixed));
+        // 第二个文件的文件头不算进上一块；`+++` 那行也不是新增行。
+        let two = format!("{PATCH}--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n");
+        assert!(every_hunk_adds(&two));
+        let two_del = format!("{PATCH}--- a/b.txt\n+++ b/b.txt\n@@ -1 +0,0 @@\n-a\n");
+        assert!(!every_hunk_adds(&two_del));
+        assert!(!every_hunk_adds("--- a/x\n+++ b/x\n"), "没有块");
     }
 
     #[test]

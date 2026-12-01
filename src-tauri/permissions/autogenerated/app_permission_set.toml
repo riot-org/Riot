@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-permission-set"
+description = "Enables the app_permission_set command without any pre-configured scope."
+commands.allow = ["app_permission_set"]
+
+[[permission]]
+identifier = "deny-app-permission-set"
+description = "Denies the app_permission_set command without any pre-configured scope."
+commands.deny = ["app_permission_set"]

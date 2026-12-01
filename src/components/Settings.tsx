@@ -130,6 +130,12 @@ const NAV: { group: MessageKey; tabs: TabDef[] }[] = [
 const tabLabel = (id: Tab): MessageKey => `settings.tab.${id}`;
 const tabTitle = (id: Tab): MessageKey => `settings.tab.${id}.title`;
 const tabDesc = (id: Tab): MessageKey => `settings.tab.${id}.desc`;
+/** 页头说明太长的分区：页头只放这句短的，原文收进标题旁的「？」。 */
+const TAB_SHORT: Partial<Record<Tab, MessageKey>> = {
+  memory: "settings.tab.memory.short",
+  plugins: "settings.tab.plugins.short",
+  remote: "settings.tab.remote.short",
+};
 
 /**
  * 设置整页。盖住主界面，不卸会话和终端 —— 回来还在。
@@ -240,7 +246,11 @@ export function Settings({
           <div className="settings-body-top" data-tauri-drag-region />
           <div className="settings-scroll">
             <div className="settings-inner">
-              <PaneHead title={t(tabTitle(tab))} desc={t(tabDesc(tab))} />
+              <PaneHead
+                title={t(tabTitle(tab))}
+                desc={t(TAB_SHORT[tab] ?? tabDesc(tab))}
+                help={TAB_SHORT[tab] ? t(tabDesc(tab)) : undefined}
+              />
               {/* 配置读不懂被回落成默认值时，用户看到的是"我配的东西全没了"。
                   不在这儿说一句，他不会知道旁边躺着一份完好的备份。放在
                   标签页外面：无论他点开哪一页都得看见。 */}

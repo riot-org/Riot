@@ -11,14 +11,18 @@
 //!
 //! 和 AskUserQuestion 同一条路：[`Tool::check_permissions`] 返回 `Ask`，
 //! 理由是 [`DecisionReason::UserChoice`]，`suggestions` 里带一条
-//! [`PermissionUpdate::SetMode`]。宿主把它渲染成对话流里的一张卡（说明 +
-//! 「切换」/「拒绝」）；用户点「切换」，宿主在放行时顺手把 SetMode 落到
-//! 会话的 mode_live 上 —— **同一轮内立即生效**，模型的下一个工具调用已经
-//! 按新模式判定（规划模式下 CreatePlan 放行、Edit 代码被拒）。拒绝时
-//! 宿主给模型一句"用户不想切，别再问"。
+//! [`PermissionUpdate::SetPlanning`]。宿主把它渲染成对话流里的一张卡（说明 +
+//! 「切换」/「拒绝」）；用户点「切换」，内核在放行时顺手把它落到会话上 ——
+//! **同一轮内立即生效**，模型的下一个工具调用已经按新的工作方式判定（规划
+//! 模式下 CreatePlan 放行、Edit 代码被拒）。拒绝时宿主给模型一句"用户不想切，
+//! 别再问"。
 //!
-//! `[约束]` 理由必须是 `UserChoice`：它让「全部放行」和无人值守也把卡片
-//! 弹出来（切模式是用户的决定，不是权限问题），也让 Auto 模式的判危不去
+//! 切的只是工作方式（规划 / agent）。权限档（每次询问 / 自动 / 全部
+//! 放行）是另一个维度，不跟着变：用户进规划前是哪一档，规划中、出规划后
+//! 还是哪一档。
+//!
+//! `[约束]` 理由必须是 `UserChoice`：它让「自动」和「全部放行」也把卡片
+//! 弹出来（切模式是用户的决定，不是权限问题），也让「自动」档的判危不去
 //! 替用户答。换成 `Consent` 的话，开着 bypass 的用户会发现模式自己变了。
 //!
 //! 切进规划模式的结果里带完整的规划准则（[`plan_mode_rules`]）：模型在
@@ -41,8 +45,8 @@ use riot_protocol::ui_text;
 use super::names::{ASK_USER_QUESTION, CREATE_PLAN, GLOB, GREP, READ, SWITCH_MODE, TODO_WRITE};
 use super::plan::plan_mode_rules;
 
-/// 能切去的两种工作方式。多任务是独立开关不在这里；权限档（默认 /
-/// 编辑放行 / 全部放行……）是用户的事，模型无权建议。
+/// 能切去的两种工作方式。多任务是独立开关不在这里；权限档（每次询问 /
+/// 自动 / 全部放行）是用户的事，模型无权建议。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TargetMode {
@@ -176,10 +180,8 @@ impl Tool for SwitchMode {
 
     /// 已经在目标模式 → 拒（不打扰用户）；否则问用户。
     ///
-    /// 建议里的 `SetMode` 是给宿主落地用的默认值：切 plan 就是 plan；切 agent
-    /// 给最严的 Default —— 前端知道用户进规划前用的是哪一档（编辑放行 /
-    /// 自动判危……），会在应答里换成那一档。这里给 Default 只是兜底，
-    /// 不能在这里替用户放宽。
+    /// 建议里的 `SetPlanning` 只说进还是出规划。权限档不在这里：它是用户的事，
+    /// 模型无权建议，进出规划也不动它。
     fn check_permissions(
         &self,
         input: &serde_json::Value,
@@ -189,8 +191,7 @@ impl Tool for SwitchMode {
         let Some(target) = target_of(input) else {
             return PermissionResult::Passthrough;
         };
-        let current = ctx.mode.get();
-        let in_plan = current == PermissionMode::Plan;
+        let in_plan = ctx.is_planning();
         let already = match target {
             TargetMode::Plan => in_plan,
             TargetMode::Agent => !in_plan,
@@ -201,17 +202,16 @@ impl Tool for SwitchMode {
                     "Already in {} mode — no switch needed. Continue with the task.",
                     target.id()
                 ),
-                reason: DecisionReason::Mode { mode: current },
+                // `Plan` 在这里是个标签（"因为已经在规划模式"），不是权限档。
+                reason: DecisionReason::Mode {
+                    mode: if in_plan { PermissionMode::Plan } else { ctx.tier() },
+                },
             };
         }
-        let mode = match target {
-            TargetMode::Plan => PermissionMode::Plan,
-            TargetMode::Agent => PermissionMode::Default,
-        };
         PermissionResult::Ask {
             message: ui_text!("tools.mode.askSwitch", mode = target.id()),
-            suggestions: vec![PermissionUpdate::SetMode {
-                mode,
+            suggestions: vec![PermissionUpdate::SetPlanning {
+                on: target == TargetMode::Plan,
                 scope: UpdateScope::Session,
             }],
             reason: DecisionReason::UserChoice { remembered: false },
@@ -302,7 +302,8 @@ mod tests {
 
     fn perm(mode: PermissionMode) -> PermissionContext {
         PermissionContext {
-            mode: PermissionModeState(Some(mode)),
+            mode: PermissionModeState(Some(mode.split().0)),
+            planning: mode.split().1,
             rules: Vec::new(),
             sandboxed: false,
             can_prompt_user: true,
@@ -314,9 +315,9 @@ mod tests {
     }
 
     /// 切 plan 的询问要带 SetMode(plan)，理由是 UserChoice —— 这是和决策链
-    /// 约好的暗号（bypass / 无人值守下也要把卡弹出来）。
+    /// 约好的暗号（bypass / 「全部放行」下也要把卡弹出来）。
     #[test]
-    fn 从_agent_切_plan_是带_set_mode_的用户选择() {
+    fn 从_agent_切_plan_是带_set_planning_的用户选择() {
         let r = SwitchMode.check_permissions(&input("plan"), &perm(PermissionMode::Default));
         let PermissionResult::Ask {
             suggestions,
@@ -328,10 +329,11 @@ mod tests {
         };
         assert_eq!(
             suggestions,
-            vec![PermissionUpdate::SetMode {
-                mode: PermissionMode::Plan,
+            vec![PermissionUpdate::SetPlanning {
+                on: true,
                 scope: UpdateScope::Session,
-            }]
+            }],
+            "只说进规划，不带权限档 —— 那是用户的事"
         );
         assert!(
             matches!(reason, DecisionReason::UserChoice { .. }),
@@ -339,26 +341,48 @@ mod tests {
         );
         assert!(
             !reason.yields_to_bypass(),
-            "切模式不能被「全部放行」替用户答"
+            "切模式不能被「自动」替用户答"
         );
+    }
+
+    /// 出规划同理：只说"不规划了"。早先这里带的是一个权限档（兜底 Default，
+    /// 等前端换成用户进规划前那一档）—— 两个维度拆开之后，权限档一直在那儿，
+    /// 进出规划都不动它。
+    #[test]
+    fn 从_plan_切_agent_只出规划不带权限档() {
+        for tier in [PermissionMode::Default, PermissionMode::BypassPermissions] {
+            let ctx = PermissionContext {
+                planning: true,
+                ..perm(tier)
+            };
+            let r = SwitchMode.check_permissions(&input("agent"), &ctx);
+            let PermissionResult::Ask { suggestions, .. } = r else {
+                panic!("该问用户：{r:?}");
+            };
+            assert_eq!(
+                suggestions,
+                vec![PermissionUpdate::SetPlanning {
+                    on: false,
+                    scope: UpdateScope::Session,
+                }]
+            );
+        }
     }
 
     #[test]
     fn 已在目标模式时拒绝而不打扰用户() {
         let r = SwitchMode.check_permissions(&input("plan"), &perm(PermissionMode::Plan));
         assert!(matches!(r, PermissionResult::Deny { .. }), "{r:?}");
-        let r = SwitchMode.check_permissions(&input("agent"), &perm(PermissionMode::AcceptEdits));
+        let r = SwitchMode.check_permissions(&input("agent"), &perm(PermissionMode::BypassPermissions));
         assert!(matches!(r, PermissionResult::Deny { .. }), "{r:?}");
     }
 
-    /// 走完整决策链：每种模式下（含规划模式的写拦截、无人值守的放行收敛）
+    /// 走完整决策链：每种模式下（含规划模式的写拦截、「全部放行」的放行收敛）
     /// 卡片都得弹出来。少一种，用户就会发现模式"自己变了"或者模型白等。
     #[test]
     fn 决策链在各模式下都把询问问出去() {
         for (mode, target) in [
             (PermissionMode::Default, "plan"),
-            (PermissionMode::AcceptEdits, "plan"),
-            (PermissionMode::Auto, "plan"),
             (PermissionMode::BypassPermissions, "plan"),
             (PermissionMode::Unattended, "plan"),
             (PermissionMode::Plan, "agent"),

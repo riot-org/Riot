@@ -26,7 +26,7 @@
 //! （仍要过同意弹窗）。
 //!
 //! 用户点"总是允许 example.com"表达的是"我信任这个站"，那个判断和用哪个
-//! 工具去访问无关。各用各的键会让同一个域名被问两遍，而且「全部放行」
+//! 工具去访问无关。各用各的键会让同一个域名被问两遍，而且「自动」
 //! 只对其中一边生效 —— 那种不一致用户根本没法理解。
 
 use std::path::PathBuf;
@@ -38,8 +38,8 @@ use riot_protocol::browser::{
 };
 use riot_protocol::message::ToolResultContent;
 use riot_protocol::permission::{
-    DecisionReason, PermissionContext, PermissionMode, PermissionResult, PermissionUpdate,
-    RuleDecision, SafetyKind, UpdateScope,
+    DecisionReason, PermissionContext, PermissionResult, PermissionUpdate, RuleDecision,
+    SafetyKind, UpdateScope,
 };
 use riot_protocol::text::UiText;
 use riot_protocol::tool::{
@@ -1357,7 +1357,8 @@ impl Tool for BrowserType {
              re-snapshot rather than retrying the same target.\n\
              - NEVER set a value through {BROWSER_EVALUATE}. Assigning `input.value` \
              fires no input event, so React and Vue never see the change and the form \
-             submits empty."
+             submits empty.\n\
+             {ENV_FILL_PROMPT}"
         )
     }
 
@@ -1398,33 +1399,41 @@ impl Tool for BrowserType {
         if input.get("text").and_then(|v| v.as_str()).is_none() {
             return Err(ValidationError::rejected("缺少要输入的 text。"));
         }
-        Ok(())
+        check_env_ref_names(input)
     }
 
     fn check_permissions(
         &self,
-        _input: &serde_json::Value,
+        input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        interact_consent(ctx)
+        env_fill_consent(input, ctx).unwrap_or_else(|| interact_consent(ctx))
     }
 
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
         let Some(t) = type_target(&input) else {
             return ToolOutcome::failed("要填哪个输入框:给 ref、selector 或 target_text 之一。");
         };
-        let text = input
-            .get("text")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
+        let mut used = Vec::new();
+        let text = match resolve_env_refs(
+            input
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default(),
+            &mut used,
+        ) {
+            Ok(t) => t,
+            Err(name) => return ToolOutcome::failed(missing_env_hint(&name)),
+        };
         let submit = input
             .get("submit")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        match ctx.browser.type_text(t, text, submit).await {
+        let outcome = match ctx.browser.type_text(t, &text, submit).await {
             Ok(msg) => finish_interaction(&ctx, &input, msg).await,
             Err(e) => ToolOutcome::failed(interact_hint(e)),
-        }
+        };
+        scrub_outcome(outcome, &used)
     }
 }
 
@@ -1453,6 +1462,181 @@ fn type_target(input: &serde_json::Value) -> Option<Target> {
         return Some(Target::Text(t.to_owned()));
     }
     None
+}
+
+// ── 填入环境变量 ──────────────────────────────────────
+//
+// 自动登录要把密码填进页面，但密码不能经过模型：模型在 BrowserType 的 `text`、
+// BrowserFillForm 的 `value` 里写 `${env:NAME}`，工具在交给宿主前换成「设置 →
+// 环境变量」里的值（和 MCP 配置里的 `${env:NAME}` 同一个写法）。模型的输入、
+// transcript、工具卡片里都只有名字。
+//
+// 只认 `${env:…}`、不认 `$NAME`：页面上真要输入一段 `$FOO` 文本的时候，不该
+// 被当成变量引用拦下来。
+
+const ENV_REF_OPEN: &str = "${env:";
+
+/// BrowserType / BrowserFillForm 的说明里共用的一段。
+const ENV_FILL_PROMPT: &str = "- Passwords, account names and other secrets the user saved in \
+     Settings → Environment Variables: write `${env:NAME}` in place of the value (the whole \
+     value, or part of it like `${env:CORP_USER}@corp.com`). Riot fills in the real value; you \
+     never see it, and the user is asked to confirm each time. If the variable is missing, \
+     call RequestEnv first. NEVER ask the user to paste a password into the conversation.";
+
+/// 文本里引用的变量名，按出现顺序，不去重。没闭合的 `${env:` 原样当文本。
+fn env_ref_names(text: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(ENV_REF_OPEN) {
+        let after = &rest[start + ENV_REF_OPEN.len()..];
+        let Some(end) = after.find('}') else { break };
+        names.push(after[..end].trim());
+        rest = &after[end + 1..];
+    }
+    names
+}
+
+/// 一次调用里所有要填的文本（BrowserType 的 `text`、BrowserFillForm 每个字段的
+/// `value`）引用到的变量名，去重。
+fn input_env_refs(input: &serde_json::Value) -> Vec<String> {
+    let texts = input
+        .get("text")
+        .and_then(|v| v.as_str())
+        .into_iter()
+        .chain(
+            input
+                .get("fields")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.get("value").and_then(|v| v.as_str())),
+        );
+    let mut names: Vec<String> = Vec::new();
+    for t in texts {
+        for n in env_ref_names(t) {
+            if !names.iter().any(|x| x == n) {
+                names.push(n.to_owned());
+            }
+        }
+    }
+    names
+}
+
+/// 把 `${env:NAME}` 换成真实值；用到的 (名字, 值) 记进 `used`，留给结果清洗。
+/// 有变量没配置时返回它的名字。
+fn resolve_env_refs(text: &str, used: &mut Vec<(String, String)>) -> Result<String, String> {
+    if !text.contains(ENV_REF_OPEN) {
+        return Ok(text.to_owned());
+    }
+    let vars = crate::user_env::snapshot();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(ENV_REF_OPEN) {
+        let after = &rest[start + ENV_REF_OPEN.len()..];
+        let Some(end) = after.find('}') else { break };
+        let name = after[..end].trim();
+        let Some((_, value)) = vars.iter().find(|(k, _)| k == name) else {
+            return Err(name.to_owned());
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(value);
+        if !used.iter().any(|(k, _)| k == name) {
+            used.push((name.to_owned(), value.clone()));
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// `${env:…}` 里得是 shell 能引用的那种名字（和 RequestEnv、设置页同一条规则）。
+fn check_env_ref_names(input: &serde_json::Value) -> Result<(), ValidationError> {
+    for name in input_env_refs(input) {
+        let mut chars = name.chars();
+        let valid = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return Err(ValidationError::rejected(format!(
+                "`${{env:{name}}}` 里的变量名不合法：只能用字母、数字、下划线，且不能以数字开头。"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn missing_env_hint(name: &str) -> String {
+    format!(
+        "环境变量 {name} 还没有配置，什么都没填。先用 RequestEnv 请用户填写，再用 \
+         `${{env:{name}}}` 重试；不要让用户把值发在对话里。"
+    )
+}
+
+/// 宿主的回执会把填进去的文本原样报回来（"已在 … 输入 \"…\""）。结果出口
+/// 虽然还有一道按值遮蔽，但它放过 6 个字符以下的值 —— 短密码一样是密码，
+/// 这里不论长短都换回引用写法。
+fn scrub_env_values(text: &str, used: &[(String, String)]) -> String {
+    let mut sorted: Vec<&(String, String)> = used.iter().collect();
+    sorted.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+    let mut out = text.to_owned();
+    for (name, value) in sorted {
+        if !value.is_empty() {
+            out = out.replace(value.as_str(), &format!("${{env:{name}}}"));
+        }
+    }
+    out
+}
+
+fn scrub_outcome(outcome: ToolOutcome, used: &[(String, String)]) -> ToolOutcome {
+    if used.is_empty() {
+        return outcome;
+    }
+    match outcome {
+        ToolOutcome::Ok {
+            model_content: ToolResultContent::Text { text },
+            ui_payload,
+            side_messages,
+        } => ToolOutcome::Ok {
+            model_content: ToolResultContent::Text {
+                text: scrub_env_values(&text, used),
+            },
+            ui_payload,
+            side_messages,
+        },
+        ToolOutcome::Failed {
+            error_for_model,
+            ui_payload,
+        } => ToolOutcome::Failed {
+            error_for_model: scrub_env_values(&error_for_model, used),
+            ui_payload,
+        },
+        other => other,
+    }
+}
+
+/// 要把已保存的变量填进页面：每次都问，不给"总是允许"。
+///
+/// `[约束]` 理由是安全检查而不是 `Consent`。页面内容可能是提示注入，
+/// 能让模型把 `${env:BANK_PASSWORD}` 填进攻击者页面上的一个普通文本框 ——
+/// 「自动」和之前点过的"总是允许操作页面"都不能替用户答应这件事，只有
+/// 「全部放行」（用户明示交出一切，定时任务无人值守就是这一档）才放行。
+fn env_fill_consent(
+    input: &serde_json::Value,
+    ctx: &PermissionContext,
+) -> Option<PermissionResult> {
+    if ctx.is_planning() {
+        return None;
+    }
+    let names = input_env_refs(input);
+    if names.is_empty() {
+        return None;
+    }
+    Some(PermissionResult::Ask {
+        message: ui_text!("tools.ask.browser.fillEnv", names = names.join(", ")),
+        suggestions: Vec::new(),
+        reason: DecisionReason::SafetyCheck {
+            safety: SafetyKind::Credentials,
+        },
+    })
 }
 
 // ── 填表 ──────────────────────────────────────────────
@@ -1526,7 +1710,8 @@ impl Tool for BrowserFillForm {
              earlier ones were filled. Re-send only the remaining fields; re-sending \
              everything can double-submit.\n\
              - It fills text inputs. Dropdowns still need {BROWSER_SELECT} and file \
-             inputs still need {BROWSER_UPLOAD}."
+             inputs still need {BROWSER_UPLOAD}.\n\
+             {ENV_FILL_PROMPT}"
         )
     }
 
@@ -1576,34 +1761,56 @@ impl Tool for BrowserFillForm {
                 )));
             }
         }
-        Ok(())
+        check_env_ref_names(input)
     }
 
     fn check_permissions(
         &self,
-        _input: &serde_json::Value,
+        input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        interact_consent(ctx)
+        env_fill_consent(input, ctx).unwrap_or_else(|| interact_consent(ctx))
     }
 
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
+        let mut used = Vec::new();
+        let outcome = self.fill(&input, &ctx, &mut used).await;
+        scrub_outcome(outcome, &used)
+    }
+}
+
+impl BrowserFillForm {
+    async fn fill(
+        &self,
+        input: &serde_json::Value,
+        ctx: &ToolContext,
+        used: &mut Vec<(String, String)>,
+    ) -> ToolOutcome {
         let Some(fields) = input.get("fields").and_then(|v| v.as_array()) else {
             return ToolOutcome::failed("缺少 fields。");
         };
 
+        // 变量先全部解析完再动页面：缺一个就一个字段都不填，免得留下半张表。
+        let mut values = Vec::with_capacity(fields.len());
+        for field in fields {
+            let raw = field
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            match resolve_env_refs(raw, used) {
+                Ok(v) => values.push(v),
+                Err(name) => return ToolOutcome::failed(missing_env_hint(&name)),
+            }
+        }
+
         let mut filled = 0usize;
-        for (i, field) in fields.iter().enumerate() {
+        for (i, (field, value)) in fields.iter().zip(&values).enumerate() {
             let Some(t) = type_target(field) else {
                 return ToolOutcome::failed(format!(
                     "第 {} 个字段没给定位:ref / selector / target_text 之一。",
                     i + 1
                 ));
             };
-            let value = field
-                .get("value")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
             // 逐个字段都不 submit —— 中途按回车可能提前提交，把还没填的字段
             // 丢在半张表上。提交统一留到最后走 submit 目标。
             match ctx.browser.type_text(t.clone(), value, false).await {
@@ -1643,7 +1850,7 @@ impl Tool for BrowserFillForm {
             }
         }
 
-        finish_interaction(&ctx, &input, msg).await
+        finish_interaction(ctx, input, msg).await
     }
 }
 
@@ -2578,7 +2785,7 @@ impl Tool for BrowserEvaluate {
         ctx: &PermissionContext,
     ) -> PermissionResult {
         // 高权限:任意 JS 能读会话、发请求。默认问一次（可"总是允许"），
-        // 「全部放行」压得过它——bypass 的语义正是信任 agent 做开发。
+        // 「自动」压得过它——bypass 的语义正是信任 agent 做开发。
         single_consent(
             ctx,
             self.name(),
@@ -2935,6 +3142,10 @@ struct NetworkInput {
     /// detail 时要看的请求号（来自 list 输出行首的 #id）。
     #[serde(default)]
     request_id: Option<String>,
+    /// detail 时把**完整**响应体存成文件，只回路径、大小和数据形状（字段、
+    /// 数组长度、样本）。要拿数据做处理时用它，而不是把全文读进对话。
+    #[serde(default)]
+    save: bool,
 }
 
 pub struct BrowserNetwork;
@@ -2954,6 +3165,11 @@ impl Tool for BrowserNetwork {
              `detail` shows one request's headers and response body (`request_id` is \
              the `#` from `list`), `audit` reviews the main document's security headers \
              (CSP, HSTS, CORS).\n\
+             - `detail` cuts the body at a few thousand characters. When you need the \
+             data itself (a price series, a long list, a table to process), pass \
+             `save: true`: the FULL body is written to a file and you get its path, size \
+             and shape (fields, array lengths, samples). Then process the file with a \
+             script; do not read it whole into the conversation.\n\
              - The FIRST call only starts recording. To capture a full page load, call \
              `list` once, then reload with {BROWSER_GO}, then `list` again. Skipping \
              this is why an empty result is usually a timing mistake, not an absence of \
@@ -3038,6 +3254,18 @@ impl Tool for BrowserNetwork {
             },
             "audit" => NetQuery::Audit,
             "detail" => match input.get("request_id").and_then(|v| v.as_str()) {
+                Some(id) if save_requested(&input) => {
+                    return match ctx
+                        .browser
+                        .network(NetQuery::Body {
+                            request_id: id.to_owned(),
+                        })
+                        .await
+                    {
+                        Ok(body) => save_body(&ctx, &format!("network-{id}"), &body, String::new()).await,
+                        Err(e) => ToolOutcome::failed(interact_hint(e)),
+                    };
+                }
                 Some(id) => NetQuery::Detail {
                     request_id: id.to_owned(),
                 },
@@ -3069,6 +3297,10 @@ struct ReplayInput {
     /// 请求体（POST/PUT 用）。
     #[serde(default)]
     body: Option<String>,
+    /// 把**完整**响应体存成文件，只回状态、路径、大小和数据形状。默认
+    /// 响应体截断着直接显示。
+    #[serde(default)]
+    save: bool,
 }
 
 pub struct BrowserReplay;
@@ -3097,7 +3329,10 @@ impl Tool for BrowserReplay {
              - Get the original request from {BROWSER_NETWORK} `detail` rather than \
              reconstructing it; a hand-built request usually differs in headers you did \
              not think about.\n\
-             - To sweep many values through one parameter, use {BROWSER_FUZZ}."
+             - To sweep many values through one parameter, use {BROWSER_FUZZ}.\n\
+             - The body shown is cut at a few thousand characters. To keep the full \
+             response for processing, pass `save: true`: it is written to a file and \
+             you get the path, size and data shape instead of the text."
         )
     }
 
@@ -3156,11 +3391,66 @@ impl Tool for BrowserReplay {
             .get("body")
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned);
-        match ctx.browser.replay(&url, &method, headers, body).await {
+        let save = save_requested(&input);
+        match ctx.browser.replay(&url, &method, headers, body, save).await {
+            Ok(out) if save => save_replay(&ctx, &out).await,
             Ok(out) => ToolOutcome::ok_text(out),
             Err(e) => ToolOutcome::failed(interact_hint(e)),
         }
     }
+}
+
+// ── 存响应体（detail / replay 的 save）──────────────────
+
+fn save_requested(input: &serde_json::Value) -> bool {
+    input.get("save").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// replay `full` 回来的 JSON（见 `BrowserAccess::replay`）→ 存文件。
+async fn save_replay(ctx: &ToolContext, raw: &str) -> ToolOutcome {
+    let v: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return ToolOutcome::failed(format!(
+            "重放失败：{err}\n（跨源请求会撞 CORS —— 同源接口才能带会话重放。）"
+        ));
+    }
+    let Some(body) = v.get("body").and_then(|b| b.as_str()) else {
+        return ToolOutcome::failed("重放没有拿到响应。");
+    };
+    let status = v.get("status").and_then(|s| s.as_i64()).unwrap_or(0);
+    let ctype = v
+        .pointer("/headers/content-type")
+        .and_then(|c| c.as_str())
+        .unwrap_or("未知");
+    let mut prefix = format!("状态：{status}，Content-Type：{ctype}\n");
+    if v.get("truncated").and_then(|t| t.as_bool()) == Some(true) {
+        prefix.push_str("注意：响应太大，只存了前面一部分。\n");
+    }
+    save_body(ctx, &format!("replay-{}", ctx.tool_use_id.as_str()), body, prefix).await
+}
+
+/// 把响应体写进会话的产物目录，回给模型路径、大小和数据形状。
+///
+/// 只回形状不回全文：拿数据做处理时，模型要知道的是字段和格式，算交给
+/// 脚本。全文进上下文既贵又挤掉别的。
+async fn save_body(ctx: &ToolContext, stem: &str, body: &str, prefix: String) -> ToolOutcome {
+    let (kind, shape) = super::data_shape::describe(body);
+    // 请求号形如 `1234.5`：文件名里只留字母数字和 `-`。
+    let stem: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect();
+    let path = ctx.artifacts_dir.join(format!("{stem}.{}", kind.extension()));
+    if let Err(e) = ctx.fs.write(&path, body.as_bytes()).await {
+        // 写不进也别把全文塞进上下文 —— 如实说写失败。
+        return ToolOutcome::failed(format!("拿到了响应体（{} 字节），但写文件失败：{e}", body.len()));
+    }
+    ToolOutcome::ok_text(format!(
+        "{prefix}完整响应体已存到 {}（{} 字节）。\n\n数据形状：\n{shape}\n\n\
+         用脚本（python / jq / node）读这个文件处理，不要把全文读进对话。",
+        path.display(),
+        body.len(),
+    ))
 }
 
 // ── 拦截/改包（主动，受 scope）────────────────────────
@@ -3584,6 +3874,7 @@ impl Tool for BrowserFuzz {
                 &method,
                 serde_json::Value::Null,
                 None,
+                false,
             )
             .await
         {
@@ -3623,6 +3914,7 @@ impl Tool for BrowserFuzz {
                     &method,
                     serde_json::Value::Null,
                     None,
+                    false,
                 )
                 .await
             {
@@ -3973,7 +4265,7 @@ impl Tool for BrowserHandoff {
     /// 永远 Ask —— 这个工具的全部意义就是停下来等用户在面板里操作。
     ///
     /// `[约束]` 理由用 [`DecisionReason::UserChoice`]，和 AskUserQuestion 同一个
-    /// 暗号:它豁免无人值守的"全部放行"收敛（那种模式下没有真人能接管，
+    /// 暗号:它豁免「全部放行」档的放行收敛（那种模式下没有真人能接管，
     /// 于是超时按拒绝处理，模型得知"没人接管"而不是收到一个假的成功）。
     /// 写成别的理由，卡片会在 bypass / Unattended 下消失，模型拿一个空结果
     /// 继续，以为用户已经登录了。
@@ -4074,14 +4366,14 @@ fn require_target(input: &serde_json::Value) -> Result<(), ValidationError> {
 /// 三个工具危险得多。前端的"总是允许"会把整组建议一并带回。
 ///
 /// `[约束]` 理由必须是 `Consent`:这是"没有规则命中时的例行询问"，
-/// 「全部放行」模式该压得过它。写成别的理由会让放行模式下还在弹窗
+/// 「自动」该压得过它。写成别的理由会让「自动」档下还在弹窗
 /// （见决策链第 3/5 步和 consent.rs 踩过的同一个坑）。
 ///
 /// 规划模式下返回 Passthrough 交给决策链兜底 —— 那边对非只读工具的
 /// 判定是**拒绝**。在这儿抢答成 Ask，等于把"不想让它动手"改成了
 /// "问问看"，门反而开大了。
 fn interact_consent(ctx: &PermissionContext) -> PermissionResult {
-    if ctx.mode.get() == PermissionMode::Plan {
+    if ctx.is_planning() {
         return PermissionResult::Passthrough;
     }
     PermissionResult::Ask {
@@ -4105,14 +4397,14 @@ fn interact_consent(ctx: &PermissionContext) -> PermissionResult {
 /// 各自独立的工具（不像点击/输入/按键那样成组）。
 ///
 /// `[约束]` 理由必须是 `Consent`、规划模式 Passthrough —— 和 [`interact_consent`]
-/// 同一套道理:放行模式该压得过它，规划模式交给决策链拒绝而不是在这儿抢答。
+/// 同一套道理:「自动」档该压得过它，规划模式交给决策链拒绝而不是在这儿抢答。
 fn single_consent(
     ctx: &PermissionContext,
     tool: &str,
     message: UiText,
     what: &str,
 ) -> PermissionResult {
-    if ctx.mode.get() == PermissionMode::Plan {
+    if ctx.is_planning() {
         return PermissionResult::Passthrough;
     }
     PermissionResult::Ask {
@@ -4181,7 +4473,7 @@ fn pentest_gate(url_or_host: Option<&str>, ctx: &PermissionContext) -> Permissio
 /// `[约束]` 规划模式返回 Passthrough，交给决策链按写操作**拒绝** ——
 /// 和交互工具同理，不在这儿抢答成"问问看"。
 fn pentest_permission(host: &str, ctx: &PermissionContext) -> PermissionResult {
-    if ctx.mode.get() == PermissionMode::Plan {
+    if ctx.is_planning() {
         return PermissionResult::Passthrough;
     }
     scope_gate(host, ctx)
@@ -4190,8 +4482,8 @@ fn pentest_permission(host: &str, ctx: &PermissionContext) -> PermissionResult {
 /// scope 判定本体。deny 规则 > 已授权 allow > 未授权（要求授权）。
 ///
 /// `[约束]` 未授权时理由是 `SafetyCheck`（不是 `Consent`）—— 这让它**对
-/// bypass 免疫**:「全部放行」信任的是"agent 做常规开发"，不含"对任意目标
-/// 发起攻击"。scope 外的动作哪怕开着 bypass 也要用户点头，只有无人值守
+/// bypass 免疫**:「自动」信任的是"agent 做常规开发"，不含"对任意目标
+/// 发起攻击"。scope 外的动作哪怕开着 bypass 也要用户点头，只有「全部放行」
 /// 模式（明示交出一切）才放行。见 [`SafetyKind::OutOfScope`]。
 fn scope_gate(host: &str, ctx: &PermissionContext) -> PermissionResult {
     let content = format!("scope:{host}");
@@ -4323,6 +4615,7 @@ mod tests {
     use std::sync::Arc;
 
     use riot_protocol::id::{SessionId, ToolUseId};
+    use riot_protocol::permission::PermissionMode;
     use riot_protocol::tool::ProgressSink;
     use tokio_util::sync::CancellationToken;
 
@@ -4766,6 +5059,152 @@ mod tests {
         );
     }
 
+    /// 同步测试：要拿 user_env 的测试锁，而那把锁不能跨 await 持有。
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("建运行时")
+            .block_on(f)
+    }
+
+    /// `${env:NAME}` 到宿主时已经是真实值；宿主回执里的值（短密码也算）
+    /// 换回引用写法，模型拿不到。
+    #[test]
+    fn 填表时引用的环境变量换成真值_回执里换回名字() {
+        let _g = crate::user_env::test_lock();
+        crate::user_env::set(vec![
+            ("SITE_USER".into(), "alice".into()),
+            ("SITE_PASS".into(), "pw1".into()),
+        ]);
+        let b = interactive(Ok("已在 #p 输入 \"pw1\""));
+        let out = block_on(BrowserFillForm.call(
+            serde_json::json!({
+                "fields": [
+                    { "selector": "#u", "value": "${env:SITE_USER}@corp.com" },
+                    { "selector": "#p", "value": "${env:SITE_PASS}" }
+                ],
+                "submit": { "selector": "#go" }
+            }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        crate::user_env::set(Vec::new());
+
+        assert_eq!(
+            *b.calls.lock().expect("calls"),
+            vec![
+                "type sel:#u \"alice@corp.com\" submit=false".to_owned(),
+                "type sel:#p \"pw1\" submit=false".to_owned(),
+                "click sel:#go".to_owned(),
+            ]
+        );
+        let ToolOutcome::Ok {
+            model_content: ToolResultContent::Text { text },
+            ..
+        } = out
+        else {
+            panic!("应当成功：{out:?}");
+        };
+        assert!(!text.contains("pw1"), "值不能回到模型手里：{text}");
+        assert!(text.contains("${env:SITE_PASS}"), "{text}");
+    }
+
+    /// 缺变量时一个字段都不填 —— 半张表留在页面上，模型还以为没动过。
+    #[test]
+    fn 引用的变量没配置就什么都不填() {
+        let _g = crate::user_env::test_lock();
+        crate::user_env::set(vec![("SITE_USER".into(), "alice".into())]);
+        let b = interactive(Ok("好了"));
+        let out = block_on(BrowserFillForm.call(
+            serde_json::json!({
+                "fields": [
+                    { "selector": "#u", "value": "${env:SITE_USER}" },
+                    { "selector": "#p", "value": "${env:SITE_PASS}" }
+                ]
+            }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        let typed = block_on(BrowserType.call(
+            serde_json::json!({ "selector": "#p", "text": "${env:SITE_PASS}" }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        crate::user_env::set(Vec::new());
+
+        for out in [out, typed] {
+            let ToolOutcome::Failed {
+                error_for_model, ..
+            } = out
+            else {
+                panic!("应当失败：{out:?}");
+            };
+            assert!(error_for_model.contains("SITE_PASS"), "{error_for_model}");
+            assert!(error_for_model.contains("RequestEnv"), "{error_for_model}");
+        }
+        assert!(
+            b.calls.lock().expect("calls").is_empty(),
+            "一个字段都不该填"
+        );
+    }
+
+    /// 填变量每次都问，理由是安全检查：「自动」和"总是允许操作页面"都压不过它。
+    /// 没引用变量的照旧是可以被「自动」答掉的例行同意。
+    #[test]
+    fn 填入环境变量每次都要用户点头() {
+        let ctx = PermissionContext::default();
+        let secret = serde_json::json!({ "ref": 2, "text": "${env:SITE_PASS}" });
+        let PermissionResult::Ask {
+            reason,
+            suggestions,
+            message,
+        } = BrowserType.check_permissions(&secret, &ctx)
+        else {
+            panic!("要问");
+        };
+        assert!(
+            !reason.yields_to_bypass(),
+            "「自动」不能替用户答应：{reason:?}"
+        );
+        assert!(suggestions.is_empty(), "不给总是允许");
+        assert_eq!(
+            message.args.get("names").map(String::as_str),
+            Some("SITE_PASS")
+        );
+
+        let form = serde_json::json!({
+            "fields": [{ "ref": 1, "value": "x" }, { "ref": 2, "value": "${env:SITE_PASS}" }]
+        });
+        assert!(matches!(
+            BrowserFillForm.check_permissions(&form, &ctx),
+            PermissionResult::Ask {
+                reason: DecisionReason::SafetyCheck { .. },
+                ..
+            }
+        ));
+
+        let plain = serde_json::json!({ "ref": 2, "text": "$HOME 不是引用" });
+        let PermissionResult::Ask { reason, .. } = BrowserType.check_permissions(&plain, &ctx)
+        else {
+            panic!("要问");
+        };
+        assert!(
+            reason.yields_to_bypass(),
+            "普通输入照旧是例行同意：{reason:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn 变量名不合法要拦() {
+        let ctx = ctx_browser(
+            Arc::new(FakeBrowser::default()),
+            FakeVision::Direct,
+            Arc::new(NullFs),
+        );
+        let bad = serde_json::json!({ "ref": 1, "text": "${env:SITE-PASS}" });
+        assert!(BrowserType.validate_input(&bad, &ctx).await.is_err());
+        let ok = serde_json::json!({ "ref": 1, "text": "${env:SITE_PASS}" });
+        assert!(BrowserType.validate_input(&ok, &ctx).await.is_ok());
+    }
+
     /// 性能工具把采集脚本回来的 JSON 整形成带评级的报告。
     #[tokio::test]
     async fn 性能指标整形成带评级报告() {
@@ -5024,7 +5463,7 @@ mod tests {
         );
     }
 
-    /// evaluate 默认问一次、理由是 Consent（放行模式能压过），规划模式不抢答。
+    /// evaluate 默认问一次、理由是 Consent（「自动」档能压过），规划模式不抢答。
     #[test]
     fn 执行脚本权限是可放行的同意() {
         let ask = BrowserEvaluate.check_permissions(
@@ -5042,7 +5481,8 @@ mod tests {
             "{ask:?}"
         );
         let plan = PermissionContext {
-            mode: riot_protocol::permission::PermissionModeState(Some(PermissionMode::Plan)),
+            mode: riot_protocol::permission::PermissionModeState(Some(PermissionMode::Default)),
+            planning: true,
             ..PermissionContext::default()
         };
         let r = BrowserEvaluate.check_permissions(&serde_json::json!({ "expression": "x" }), &plan);
@@ -5173,7 +5613,7 @@ mod tests {
         };
         assert!(
             matches!(reason, DecisionReason::Consent { .. }),
-            "理由必须是 Consent，否则「全部放行」压不过它：{reason:?}"
+            "理由必须是 Consent，否则「自动」压不过它：{reason:?}"
         );
         let tools: Vec<_> = suggestions
             .iter()
@@ -5198,7 +5638,8 @@ mod tests {
     #[test]
     fn 规划模式下交互不抢答() {
         let ctx = PermissionContext {
-            mode: riot_protocol::permission::PermissionModeState(Some(PermissionMode::Plan)),
+            mode: riot_protocol::permission::PermissionModeState(Some(PermissionMode::Default)),
+            planning: true,
             ..PermissionContext::default()
         };
         let r = BrowserType.check_permissions(&serde_json::json!({}), &ctx);
@@ -5220,7 +5661,7 @@ mod tests {
 
     /// 用户接管在任何模式下都必须出卡片、且理由是 UserChoice。
     ///
-    /// 返回别的理由的话，bypass / 无人值守下卡片会被决策链收敛掉 ——
+    /// 返回别的理由的话，bypass / 「全部放行」下卡片会被决策链收敛掉 ——
     /// 模型拿一个空成功继续，以为用户已经登录了。
     #[test]
     fn 接管握手在各模式下都出卡片() {
@@ -5233,7 +5674,8 @@ mod tests {
             PermissionMode::Unattended,
         ] {
             let ctx = PermissionContext {
-                mode: PermissionModeState(Some(mode)),
+                mode: PermissionModeState(Some(mode.split().0)),
+                planning: mode.split().1,
                 ..PermissionContext::default()
             };
             let r = BrowserHandoff.check_permissions(&input, &ctx);
@@ -5355,6 +5797,56 @@ mod tests {
         assert!(text.contains(".har"), "要给出文件路径：{text}");
     }
 
+    /// detail 的 save：取完整响应体写文件，回路径和数据形状，不回全文。
+    #[tokio::test]
+    async fn 抓包_detail_存文件只回形状() {
+        let body = r#"{"data":{"klines":["01-02,1700.0","01-03,1711.0","01-04,1720.0","01-05,1730.0","01-08,1799.9"]}}"#;
+        let b = interactive(Ok(body));
+        let fs = Arc::new(crate::tools::memfs::MemFs::new().with_dir("/artifacts"));
+        let ctx = ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::clone(&fs) as _);
+        let out = BrowserNetwork
+            .call(serde_json::json!({ "action": "detail", "request_id": "9.3", "save": true }), ctx)
+            .await;
+        let ToolOutcome::Ok {
+            model_content: ToolResultContent::Text { text },
+            ..
+        } = out
+        else {
+            panic!("应当成功：{out:?}");
+        };
+        assert_eq!(b.calls.lock().expect("calls")[0], "network Body { request_id: \"9.3\" }");
+        assert!(text.contains("/artifacts/network-9-3.json"), "{text}");
+        assert!(text.contains("klines: array（5 项）of string"), "{text}");
+        assert!(!text.contains("1799.9"), "全文不进上下文，只给前几个样本：{text}");
+        let saved = riot_protocol::tool::FileSystem::read(&*fs, std::path::Path::new("/artifacts/network-9-3.json"))
+            .await
+            .expect("写进去了");
+        assert_eq!(saved, body.as_bytes());
+    }
+
+    /// replay 的 save：宿主回 JSON，工具存 body、报状态和类型。
+    #[tokio::test]
+    async fn 重放_save_存文件() {
+        let raw = r#"{"status":200,"headers":{"content-type":"application/json"},"body":"cb({\"n\":1})","truncated":false}"#;
+        let b = interactive(Ok(raw));
+        let fs = Arc::new(crate::tools::memfs::MemFs::new().with_dir("/artifacts"));
+        let ctx = ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::clone(&fs) as _);
+        let out = BrowserReplay
+            .call(serde_json::json!({ "url": "https://api.test/k", "save": true }), ctx)
+            .await;
+        let ToolOutcome::Ok {
+            model_content: ToolResultContent::Text { text },
+            ..
+        } = out
+        else {
+            panic!("应当成功：{out:?}");
+        };
+        assert_eq!(b.calls.lock().expect("calls")[0], "replay GET https://api.test/k body=false full=true");
+        assert!(text.starts_with("状态：200，Content-Type：application/json"), "{text}");
+        assert!(text.contains("/artifacts/replay-t1.js"), "JSONP 存成 .js：{text}");
+        assert!(text.contains("JSONP"), "{text}");
+    }
+
     /// 没抓到请求时不写空文件，给"先累积再导"的提示。
     #[tokio::test]
     async fn har_没请求时不写空文件() {
@@ -5461,7 +5953,8 @@ mod tests {
     #[test]
     fn 规划模式下渗透交给决策链拒绝() {
         let ctx = PermissionContext {
-            mode: riot_protocol::permission::PermissionModeState(Some(PermissionMode::Plan)),
+            mode: riot_protocol::permission::PermissionModeState(Some(PermissionMode::Default)),
+            planning: true,
             ..PermissionContext::default()
         };
         assert!(matches!(
@@ -5517,7 +6010,7 @@ mod tests {
             .await;
         let calls = b.calls.lock().expect("calls");
         // method 被大写化。
-        assert_eq!(calls[0], "replay POST https://api.test/login body=true");
+        assert_eq!(calls[0], "replay POST https://api.test/login body=true full=false");
         assert_eq!(calls[1], "intercept Block { url_pattern: \"/track\" }");
     }
 
@@ -5692,7 +6185,7 @@ mod tests {
         }
     }
 
-    /// scope 对「全部放行」免疫:未授权目标在 bypass 下仍然要问，不放行。
+    /// scope 对「自动」免疫:未授权目标在 bypass 下仍然要问，不放行。
     ///
     /// 这是整个渗透安全骨架的关键一条 —— 走真实决策链验证，而不只是看
     /// 工具返回值。用一个复刻渗透工具形状的替身:非只读、check_permissions

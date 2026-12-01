@@ -1,4 +1,5 @@
 import app from "./app";
+import apps from "./apps";
 import common from "./common";
 import composer from "./composer";
 import errors from "./errors";
@@ -18,6 +19,7 @@ export default {
   ...transcript,
   ...panels,
   ...schedules,
+  ...apps,
   ...settings,
   ...settingsExt,
   ...errors,

@@ -23,6 +23,7 @@ export default {
   "settings.mcp.empty.hint":
     "通过 MCP 接入外部工具（文件、数据库、API……）。服务器跑在本机的独立进程里，工具和内置工具走同一套权限询问。",
   "settings.mcp.json.title": "JSON 配置",
+  "settings.mcp.json.short": "标准格式，和 Claude Desktop / Cursor / Cline 通用。",
   "settings.mcp.json.desc":
     "标准格式，和 Claude Desktop / Cursor / Cline 通用。README 里的 {code} 片段可以整段粘贴。保存会整体替换当前列表。",
   "settings.mcp.leave.title": "放弃未保存的 JSON 配置？",
@@ -52,11 +53,13 @@ export default {
   "settings.mcp.args.desc": "一行一个。",
   "settings.mcp.args.placeholder": "如：\n-y\n@modelcontextprotocol/server-filesystem\n/tmp",
   "settings.mcp.env": "环境变量",
+  "settings.mcp.env.short": "一行一个 KEY=VALUE。",
   "settings.mcp.env.desc": "一行一个 KEY=VALUE。密钥建议先存进「环境变量」，这里写 ${env:名字} 引用，配置文件里就不留明文。",
   "settings.mcp.env.placeholder": "如：\nGITHUB_TOKEN=${env:GITHUB_TOKEN}",
   "settings.mcp.env.format": "环境变量要写成 KEY=VALUE：「{line}」",
 
 
+  "settings.skills.howTo.short": "写成 {skillMd}，模型按需加载。",
   "settings.skills.howTo.desc":
     "写成 {skillMd}，模型按需加载：名字和描述每轮都在上下文里，正文用到才读，所以描述要写「什么时候用」。优先级 {priority}，同名即可盖掉内置。只想自己敲 {slash} 调用、不想占上下文的，去「命令」页。",
   "settings.skills.howTo.priority": "项目 > 全局 > 内置",
@@ -69,6 +72,7 @@ export default {
   "settings.skills.example":
     "---\nname: 发布流程\ndescription: 发布新版本时用。跑测试、打 tag、更新 changelog。\n---\n1. 跑 cargo test --workspace\n2. ……",
 
+  "settings.commands.howTo.short": "文件名是命令名，正文是敲 {slash} 后发出的提示词。",
   "settings.commands.howTo.desc":
     "文件名是命令名，正文是敲 {slash} 后发出去的提示词。{args} 换整段参数，{positional} 换第 N 个；子目录是命名空间（{example}）。优先级 {priority}。",
   "settings.commands.howTo.priority": "内置命令 > 命令文件 > 技能",
@@ -82,6 +86,7 @@ export default {
   "settings.commands.skill": "技能",
   "settings.commands.skillTier": "{tier}技能",
 
+  "settings.hooks.howTo.short": "脚本从 stdin 收事件 JSON，可以拦下工具调用。",
   "settings.hooks.howTo.desc":
     "脚本从 stdin 收一行事件 JSON：{block}这次调用（stderr 给模型看），exit 0 的 stdout 作为补充上下文。事件有 PreToolUse / PostToolUse / Stop / UserPromptSubmit，matcher 支持工具名、{alt} 和正则。",
   "settings.hooks.howTo.block": "exit 2 拦下",
@@ -108,9 +113,11 @@ export default {
     "这台机器上跑的是无界面的 riot-server，远程访问一直开着。要改监听地址，用 --listen 参数重启它。",
   "settings.remote.service": "服务",
   "settings.remote.enable": "允许远程访问",
+  "settings.remote.enable.short": "让其他设备用浏览器访问。只在自己的网络里开。",
   "settings.remote.enable.desc":
     "宿主开一个 HTTP 服务，浏览器里加载同一套界面。拿到令牌的人能做你在这台机器前能做的一切 —— 只在自己的网络里开。",
   "settings.remote.bind": "监听范围",
+  "settings.remote.bind.short": "「局域网」让同一 Wi-Fi 下的设备直连。",
   "settings.remote.bind.desc": "「仅本机」配 SSH 隧道、Tailscale Serve 或反向代理；「局域网」让同一 Wi-Fi 下的手机直连。",
   "settings.remote.bind.loopback": "仅本机（127.0.0.1）",
   "settings.remote.bind.lan": "局域网（所有网卡）",
@@ -123,6 +130,7 @@ export default {
   "settings.remote.status.noConnections": "暂无连接",
   "settings.remote.status.off": "未开启。",
   "settings.remote.connect": "连接",
+  "settings.remote.connect.short": "手机扫码即可登录。",
   "settings.remote.connect.desc": "手机扫二维码即登录；或把链接发到另一台设备打开（链接里带着令牌，别公开分享）。",
   "settings.remote.qrAlt": "登录二维码",
   "settings.remote.copyLink": "复制登录链接",
@@ -131,6 +139,7 @@ export default {
     "当前只听本机。别的设备要连，得先把 127.0.0.1:{port} 通过隧道或代理转出去，或者把监听范围改成「局域网」。",
   "settings.remote.token": "令牌",
   "settings.remote.token.title": "访问令牌",
+  "settings.remote.token.short": "登录用的密码，泄露了就换一枚。",
   "settings.remote.token.desc": "登录用的密码。存在 auth.json（只有你能读），不进 config.json。泄露了就换一枚。",
   "settings.remote.token.placeholder": "开启后自动生成",
   "settings.remote.token.show": "显示",
@@ -232,5 +241,6 @@ export default {
   "settings.plugins.howTo.desc": "一个目录、一份 plugin.json，按固定位置放 skills/、commands/、hooks/hooks.json、mcp.json。链接本地目录边写边试；推到 Git 仓库就能被别人安装。对 Riot 说 /create-plugin 可以让它搭骨架。",
 
   "settings.mcp.fromPlugins": "来自插件的服务器",
+  "settings.mcp.fromPlugins.short": "由启用中的插件带进来。",
   "settings.mcp.fromPlugins.desc": "由启用中的插件带进来，不在上面的配置里。要停掉它，去「插件」页停用那个插件。",
 };

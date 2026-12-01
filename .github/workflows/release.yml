@@ -70,9 +70,11 @@ jobs:
 
           # 草稿必须扫列表。同一 tag 若已经拆成多份，拿资产最多的那份。
           # 用 awk 收齐，不用 head：pipefail 下提前关管道会 SIGPIPE。
+          # max 从 -1 起：从 0 起的话没有资产的草稿（0 > 0 不成立）永远选不上，
+          # 每跑一次就多建一份空草稿。
           id=$(gh api --paginate "repos/${{ github.repository }}/releases" \
             --jq ".[] | select(.tag_name == \"$tag\") | \"\(.id)\t\(.assets | length)\"" \
-            | awk -F'\t' '$2+0 > max+0 { max=$2; id=$1 } END { if (id != "") print id }')
+            | awk -F'\t' 'BEGIN { max = -1 } $2+0 > max { max = $2+0; id = $1 } END { if (id != "") print id }')
 
           if [[ -z "${id}" ]]; then
             id=$(gh api "repos/${{ github.repository }}/releases" \

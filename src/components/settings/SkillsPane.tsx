@@ -47,7 +47,8 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
     <>
       <Group
         title={t("settings.ext.howTo")}
-        desc={tx("settings.skills.howTo.desc", {
+        desc={tx("settings.skills.howTo.short", { skillMd: <code>SKILL.md</code> })}
+        help={tx("settings.skills.howTo.desc", {
           skillMd: <code>SKILL.md</code>,
           priority: <strong>{t("settings.skills.howTo.priority")}</strong>,
           slash: <code>/</code>,

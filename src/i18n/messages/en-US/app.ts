@@ -224,11 +224,10 @@ export default {
   "app.onboarding.form.vision": "This model can see images",
   "app.onboarding.form.visionHint": "it can read screenshots and designs directly",
   "app.onboarding.mode.ask": "Ask every time",
-  "app.onboarding.mode.ask.desc": "Asks before running commands or changing files. Safest, and the most interruptions.",
+  "app.onboarding.mode.ask.desc":
+    "Asks before changing files or running commands that change things. Safest, and the most interruptions.",
   "app.onboarding.mode.auto": "Auto",
-  "app.onboarding.mode.auto.desc": "Clearly safe actions run on their own; the rest ask you.",
-  "app.onboarding.mode.bypass": "Allow all",
-  "app.onboarding.mode.bypass.desc": "Stops asking for each action and relies on the command sandbox: commands can only write to the project, and sensitive actions still ask.",
+  "app.onboarding.mode.auto.desc": "Routine actions just run; only dangerous ones ask you first.",
   "app.onboarding.model.addAnother": "Add another provider",
   "app.onboarding.model.current": "In use",
   "app.onboarding.model.desc": "Pick a model service and paste its API key. The URL and a recommended model are filled in; change them anytime in Settings.",
@@ -241,8 +240,10 @@ export default {
   "app.onboarding.recommended": "Recommended",
   "app.onboarding.safety.modeNote": "New sessions start at this level; each session can switch on its own.",
   "app.onboarding.safety.modeTitle": "Default permissions",
-  "app.onboarding.safety.sandboxInstall": "The command sandbox isn't installed on this machine. On Windows it needs a one-time install (the system will ask to confirm). Until then, Auto is recommended.",
-  "app.onboarding.safety.sandboxNone": "This platform has no command sandbox. Auto or Ask every time is recommended.",
+  "app.onboarding.safety.sandboxInstall":
+    "The command sandbox isn't installed on this machine. On Windows it needs a one-time install (the system will ask to confirm). Until then, Auto also asks before commands that change things.",
+  "app.onboarding.safety.sandboxNone":
+    "This platform has no command sandbox, so Auto also asks before commands that change things.",
   "app.onboarding.safety.sandboxReady": "Ready: commands the agent runs can only write to the project.",
   "app.onboarding.safety.title": "Safety",
   "app.onboarding.skip": "Skip for now, just look around",

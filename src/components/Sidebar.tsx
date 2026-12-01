@@ -12,6 +12,7 @@ import { useT } from "../i18n";
 import { shortcut } from "../lib/keys";
 import { basename } from "../pathDisplay";
 import { Chevron } from "./Chevron";
+import { AppGridIcon } from "./Workbench";
 import {
   BranchIcon,
   ClockIcon,
@@ -77,6 +78,10 @@ export interface SidebarProps {
   schedulesActive: boolean;
   /** 启动时发现的错过运行条数。>0 时菜单项挂红点。 */
   missedSchedules: number;
+  /** 打开主区的应用页（一级菜单项，在定时任务下面）。 */
+  onApps: () => void;
+  /** 应用页正在前台 —— 菜单项高亮，会话行不高亮。 */
+  appsActive: boolean;
   onSessionMenu: (e: React.MouseEvent, s: SessionInfo) => void;
   onProjectMenu: (e: React.MouseEvent, root: string) => void;
   /** 右键 / … 菜单正对着的行。菜单在文档别处，行要靠这个保住 hover。 */
@@ -138,7 +143,7 @@ export function Sidebar(props: SidebarProps) {
   // 整个「项目」区收起时，其它项目逐个折走，当前会话所在的项目留在原位、
   // 自己也收起来（只露当前会话那一行）—— 和 Claude 侧栏一样：折起来的
   // 是其它的，不是你正在看的那个。
-  const activeSession = props.schedulesActive
+  const activeSession = props.schedulesActive || props.appsActive
     ? undefined
     : sessions.find((s) => s.id === active);
   const activeRoot = activeSession ? projectRootOf(activeSession) : null;
@@ -185,6 +190,13 @@ export function Sidebar(props: SidebarProps) {
             </span>
           ) : null}
         </button>
+        <button
+          className={props.appsActive ? "side-item side-nav active" : "side-item side-nav"}
+          onClick={props.onApps}
+        >
+          <AppGridIcon />
+          <span className="side-label">{t("apps.title")}</span>
+        </button>
 
         {roots.length ? (
           <div className="section-head">
@@ -216,6 +228,8 @@ export function Sidebar(props: SidebarProps) {
               <FoldRow key={root} folded={projectsFolded && !pinned}>
                 <ProjectGroup
                   {...props}
+                  // 会话行的高亮只在会话页：任务页、应用页都占着主区时一行都不亮。
+                  schedulesActive={props.schedulesActive || props.appsActive}
                   root={root}
                   gone={props.missing.has(root)}
                   sessions={sessions.filter((s) => projectRootOf(s) === root)}

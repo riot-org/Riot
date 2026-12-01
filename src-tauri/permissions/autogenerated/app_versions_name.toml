@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-versions-name"
+description = "Enables the app_versions_name command without any pre-configured scope."
+commands.allow = ["app_versions_name"]
+
+[[permission]]
+identifier = "deny-app-versions-name"
+description = "Denies the app_versions_name command without any pre-configured scope."
+commands.deny = ["app_versions_name"]

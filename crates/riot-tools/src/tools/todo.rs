@@ -297,7 +297,8 @@ mod tests {
         // 弹窗确认一个待办清单只会训练用户无脑点允许；规划模式里列清单
         // 更是该鼓励的行为。走完整决策链断言,不只断言工具自己的返回值。
         let ctx = PermissionContext {
-            mode: PermissionModeState(Some(riot_protocol::permission::PermissionMode::Plan)),
+            mode: PermissionModeState(Some(riot_protocol::permission::PermissionMode::Default)),
+            planning: true,
             rules: Vec::new(),
             sandboxed: false,
             can_prompt_user: true,

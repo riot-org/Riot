@@ -379,7 +379,7 @@ pub struct TurnCapabilities {
     pub vision: Arc<dyn riot_protocol::vision::VisionAccess>,
     /// 只读侦察档的便宜模型。None = 没配，子 agent 全跟主模型。
     pub subagent_cheap: Option<crate::subagent::CheapModel>,
-    /// Auto 模式的判危分类器。每轮现装 —— 换了便宜档模型下一轮生效。
+    /// 「自动」档的判危分类器。每轮现装 —— 换了便宜档模型下一轮生效。
     pub classifier: Arc<dyn riot_protocol::permission::SafetyClassifier>,
     /// 本轮追加的外部工具（MCP、Skill）。每轮现装，和 web/vision 同一条
     /// 规矩：配置或 SKILL.md 中途改了，下一轮生效。
@@ -647,10 +647,14 @@ pub struct Session {
     /// 拿快照的话，用户点了"总是允许 npm run *"，十秒后模型跑
     /// `npm run build` 还会弹窗 —— 用户会认为按钮坏了。
     rules: Arc<Mutex<Vec<PermissionRule>>>,
-    /// 权限模式。`Arc` 的理由和 `rules` 完全一样：用户在 SwitchMode 的卡片
-    /// 上点「切换」会在**轮次中间**改模式，同一轮的下一个工具调用就要按
-    /// 新模式判定 —— 快照做不到这一点。
+    /// 权限档（动手之前问不问）。从不是 `Plan` —— 规划是另一个维度，见下面的
+    /// `planning`。`Arc` 的理由和 `rules` 完全一样：用户在轮次中间换了档，
+    /// 同一轮的下一个工具调用就要按新档判定 —— 快照做不到这一点。
     mode: Arc<Mutex<PermissionMode>>,
+    /// 在不在规划模式（工作方式）。和权限档各管各的：规划管"能不能动手"，
+    /// 权限档管"问不问"，进出规划不动权限档。`Arc` 的理由同上 —— 用户在
+    /// SwitchMode 的卡片上点「切换」是在**轮次中间**。
+    planning: Arc<Mutex<bool>>,
     /// 上一轮**结束时**的模式（对照 Cursor 的 `prevTurnMode`）。规划模式的
     /// 提醒据此换版：上一轮就在规划、计划也在，这一轮讲"改计划还是执行"；
     /// 否则讲"怎么调研、怎么提交"。取轮末而不是轮首：模型在轮中经
@@ -761,13 +765,60 @@ pub struct Session {
     test_provider: std::sync::OnceLock<Arc<dyn Provider>>,
 }
 
-/// 标题截断规则：去空白、取前 40 个字符。
+/// 标题截断规则：应用标记换成 `@名称`（见 [`map_app_marks`]），去空白、取前
+/// 40 个字符。
 ///
 /// 提出来共享是因为三处要用同一条规则（自动标题、索引重建、历史推导）——
 /// 各写一遍的话，重建出来的标题和原来的差一个字符宽度都算 bug。
 pub fn title_excerpt(text: &str) -> Option<String> {
-    let t = text.trim();
+    let plain = map_app_marks(text, |name| format!("@{name}"));
+    let t = plain.trim();
     (!t.is_empty()).then(|| t.chars().take(40).collect())
+}
+
+/// 把正文里的应用标记换成 `f(名称)`。
+///
+/// 界面把输入框里的应用块发成一句给模型看的话（前端 promptText 的 `appMark`）：
+/// `the Riot app “名称” (目录 — read its AGENTS.md first; to show it, write a
+/// ```app block containing this directory)`。给人看的地方（会话标题、应用的
+/// 版本说明）原样用它，就是一长串路径。
+///
+/// `[约束]` 格式和前端 `extractAppSpans` 的正则是同一份约定，改一边要改另一边。
+/// 后半句（`; to show it…`）可有可无：早先发出去的标记没有它。
+pub fn map_app_marks(text: &str, f: impl Fn(&str) -> String) -> String {
+    const HEAD: &str = "the Riot app “";
+    const MID: &str = " — read its AGENTS.md first";
+    const TAIL: &str = "; to show it, write a ```app block containing this directory";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(HEAD) {
+        let after = &rest[at + HEAD.len()..];
+        let parsed = (|| {
+            let (name, tail) = after.split_once('”')?;
+            let tail = tail.strip_prefix(" (")?;
+            let mid = tail.find(MID)?;
+            if mid == 0 || name.contains('\n') || tail[..mid].contains('\n') {
+                return None;
+            }
+            let tail = &tail[mid + MID.len()..];
+            let tail = tail.strip_prefix(TAIL).unwrap_or(tail);
+            Some((name, tail.strip_prefix(')')?))
+        })();
+        match parsed {
+            Some((name, tail)) => {
+                out.push_str(&rest[..at]);
+                out.push_str(&f(name));
+                rest = tail;
+            }
+            // 只是恰好出现了这几个词：原样留着，从它后面接着找。
+            None => {
+                out.push_str(&rest[..at + HEAD.len()]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// 进行中的半截流：正在流式生成、还没落成完整消息的正文和思考。
@@ -1133,6 +1184,7 @@ impl Session {
             thinking_override: Mutex::new(riot_protocol::ThinkingPolicy::default()),
             rules: Arc::new(Mutex::new(Vec::new())),
             mode: Arc::new(Mutex::new(PermissionMode::Default)),
+            planning: Arc::new(Mutex::new(false)),
             prev_turn_mode: Mutex::new(None),
             sandbox: Mutex::new(None),
             custom_title: Mutex::new(None),
@@ -1202,7 +1254,9 @@ impl Session {
             system_prompt_extra: Mutex::new(settings.system_prompt.clone()),
             thinking_override: Mutex::new(settings.thinking),
             rules: Arc::new(Mutex::new(Vec::new())),
-            mode: Arc::new(Mutex::new(settings.mode)),
+            // 旧数据里"规划"写在权限档的位置上：拆开。
+            mode: Arc::new(Mutex::new(settings.mode.split().0)),
+            planning: Arc::new(Mutex::new(settings.mode.split().1)),
             prev_turn_mode: Mutex::new(None),
             sandbox: Mutex::new(None),
             custom_title: Mutex::new(settings.custom_title.clone()),
@@ -1591,8 +1645,33 @@ impl Session {
         (g.text.clone(), g.thinking.clone())
     }
 
+    /// 换权限档。传 `Plan` 是旧写法（规划曾经挤在权限档里）：当成"进规划"，
+    /// 权限档不动。
     pub async fn set_mode(&self, m: PermissionMode) {
-        *self.mode.lock().await = m;
+        if m == PermissionMode::Plan {
+            *self.planning.lock().await = true;
+        } else {
+            *self.mode.lock().await = m;
+        }
+    }
+
+    /// 进 / 出规划模式。权限档不动。
+    pub async fn set_planning(&self, on: bool) {
+        *self.planning.lock().await = on;
+    }
+
+    pub async fn planning(&self) -> bool {
+        *self.planning.lock().await
+    }
+
+    /// 给提示词用的"工作方式"：规划中是 `Plan`，否则是权限档。提醒文本只关心
+    /// "在不在规划"，`Plan` 在这里是个标签，不是权限档。
+    async fn work_mode(&self) -> PermissionMode {
+        if *self.planning.lock().await {
+            PermissionMode::Plan
+        } else {
+            *self.mode.lock().await
+        }
     }
 
     /// 开/关多任务模式。宿主每轮现设（和 mode 同一条规矩）。
@@ -2682,10 +2761,21 @@ impl Session {
 
     /// 手动设置标题。None 或空串表示清除，回退到自动标题。
     ///
-    /// 标题在摘录头部和 INDEX 里都有，改了要跟上 —— 这是唯一一个不在
-    /// `running` 保护下的触发点，写入器的"锁里取快照"就是为它准备的。
+    /// 标题在摘录头部和 INDEX 里都有，改了要跟上 —— 这和下面的
+    /// [`Self::set_auto_title`] 是仅有的两个不在 `running` 保护下的触发点，
+    /// 写入器的"锁里取快照"就是为它们准备的。
     pub async fn set_title(&self, title: Option<String>) {
         *self.custom_title.lock().await = title.filter(|t| !t.trim().is_empty());
+        self.refresh_digest().await;
+    }
+
+    /// 宿主换上了新的自动标题（模型起的名字，见 [`crate::naming`]）。
+    ///
+    /// 多半到得比第一轮结束早（起名只要一两秒），那时摘录会在轮次结束时
+    /// 带着新名字重写；但第一轮很短、起名的模型又慢的话，名字到的时候轮次
+    /// 已经结束了 —— 所以这里和手动改名一样当场重写一次，不等下一轮。
+    pub async fn set_auto_title(&self, title: Option<String>) {
+        *self.auto_title.lock().await = title.filter(|t| !t.trim().is_empty());
         self.refresh_digest().await;
     }
 
@@ -2700,8 +2790,9 @@ impl Session {
         self.auto_title.lock().await.clone()
     }
 
-    /// 会话标题：手动改过的优先，其次自动标题（第一句用户输入的截断）。
-    /// 都没有就是 None（还没说过话）。
+    /// 会话标题：手动改过的优先，其次自动标题（第一句用户输入的截断，或者
+    /// 模型按那句话起的名字，见 [`crate::naming`]）。都没有就是 None（还没
+    /// 说过话）。
     pub async fn title(&self) -> Option<String> {
         if let Some(t) = self.custom_title.lock().await.clone() {
             return Some(t);
@@ -3354,7 +3445,7 @@ impl Session {
         }
         // 这一轮收场时的模式，给下一轮的规划提醒换版用（见 `plan_turn`）。
         // 取轮末：轮中经 SwitchMode 切进规划的那一轮，结束时已经是规划模式。
-        *self.prev_turn_mode.lock().await = Some(*self.mode.lock().await);
+        *self.prev_turn_mode.lock().await = Some(self.work_mode().await);
         // 一轮的历史定下来了，摘录跟上。放在 running 释放之后：写摘录要
         // 拿历史锁，不该让"这一轮结束了"的判定多等一次磁盘。
         self.refresh_digest().await;
@@ -4570,19 +4661,23 @@ impl Session {
         }
 
         // 权限闸先装：工具装配就要用它（Task 子 agent 与父共用同一个闸）。
-        let mode = *self.mode.lock().await;
+        // `mode` 是给下面的提示词用的工作方式（规划中是 `Plan`）；闸拿到的是
+        // 拆开的两样 —— 权限档和在不在规划。
+        let mode = self.work_mode().await;
         let gate = Arc::new(HostGate {
             sink: sink.clone(),
             pending: Arc::clone(&self.pending_asks),
             ids: Arc::clone(&self.ids) as Arc<dyn IdGenerator>,
             ctx: PermissionContext {
-                mode: PermissionModeState(Some(mode)),
+                mode: PermissionModeState(Some(*self.mode.lock().await)),
+                planning: *self.planning.lock().await,
                 rules: self.rules.lock().await.clone(),
                 sandboxed: sandbox.is_some(),
                 can_prompt_user: true,
             },
             rules_live: Arc::clone(&self.rules),
             mode_live: Arc::clone(&self.mode),
+            planning_live: Arc::clone(&self.planning),
             cwd: self.cwd.clone(),
             // 再夹一次。配置加载时已经夹过，但这里是唯一真正用到它的
             // 地方 —— 上游多一条没走 normalize 的路，这里就是最后一道。
@@ -5743,7 +5838,7 @@ mod tests {
         apply_remember(
             &mut rules,
             vec![PermissionUpdate::SetMode {
-                mode: PermissionMode::AcceptEdits,
+                mode: PermissionMode::BypassPermissions,
                 scope: UpdateScope::Session,
             }],
         );
@@ -6252,12 +6347,14 @@ mod tests {
             ids: Arc::clone(&s.ids) as Arc<dyn IdGenerator>,
             ctx: PermissionContext {
                 mode: PermissionModeState(Some(PermissionMode::Default)),
+                planning: false,
                 rules: Vec::new(),
                 sandboxed: false,
                 can_prompt_user: true,
             },
             rules_live: Arc::clone(&s.rules),
             mode_live: Arc::clone(&s.mode),
+            planning_live: Arc::clone(&s.planning),
             cwd: s.cwd.clone(),
             // 短超时：hook 要真卡住，测试该很快失败而不是挂十分钟。
             ask_timeout: Duration::from_secs(2),
@@ -6281,9 +6378,10 @@ mod tests {
         }
     }
 
-    /// Auto 模式 + 有求必应的分类器。
+    /// 「自动」档 + 有求必应的分类器。闸的上下文里没有沙箱 —— 小模型判危
+    /// 只在这种会话里有活干（有沙箱时例行询问在决策链里就放行了）。
     async fn gate_auto(s: &Session) -> HostGate {
-        s.set_mode(PermissionMode::Auto).await;
+        s.set_mode(PermissionMode::BypassPermissions).await;
         HostGate {
             classifier: Arc::new(AlwaysSafe),
             ..gate_with_hooks(s, serde_json::json!({}))
@@ -6309,12 +6407,12 @@ mod tests {
         }
     }
 
-    /// 回归：Auto 模式下用户抢答曾经让整轮 panic。
+    /// 回归：小模型判危时用户抢答曾经让整轮 panic。
     ///
     /// 竞速的 `tokio::select!` 用 `_ = &mut *rx` **消费**掉了 oneshot 的值，
     /// 然后返回"继续等"，于是 `ask` 又对同一个 receiver poll 了一次 ——
     /// 而 tokio 的 oneshot 取空之后再 poll 是 `panic!("called after
-    /// complete")`，不是返回 Err。触发条件很日常：Auto 模式 + 实现了
+    /// complete")`，不是返回 Err。触发条件很日常：会交给小模型判 + 实现了
     /// `classifier_input` 的工具（Bash / WebFetch / 浏览器 evaluate 都有）
     /// + 用户在判危模型返回之前（约一秒的窗口）点了"允许"。
     ///
@@ -6358,11 +6456,11 @@ mod tests {
         );
     }
 
-    /// **Auto 模式的安全边界。**
+    /// **小模型判危的安全边界。**
     ///
-    /// 分类器的权力不能超过 bypass 模式：安全检查（写 SSH 密钥、shell 启动
-    /// 脚本）和用户亲手写下的 ask 规则，它一律碰不到。把 classify_race 里
-    /// 那句 `yields_to_bypass()` 判断删掉，只有这个用例会红。
+    /// 它只碰例行询问：安全检查（写 SSH 密钥、shell 启动脚本）、用户亲手写下
+    /// 的 ask 规则、hook、提问，它一律碰不到。把 classify_race 里那句
+    /// `is_routine_ask()` 判断删掉，只有这个用例会红。
     #[tokio::test]
     async fn 分类器压不过安全检查和用户规则() {
         let s = Session::new(SessionId::from_raw("s1"), std::env::temp_dir(), None);
@@ -6381,42 +6479,52 @@ mod tests {
                 source: riot_protocol::permission::RuleSource::User,
                 pattern: "rm *".into(),
             },
+            DecisionReason::Hook { name: "h".into() },
+            DecisionReason::UserChoice { remembered: false },
         ] {
             assert!(
                 race(&gate, bash.as_ref(), &input, &reason).await.is_none(),
-                "{reason:?} 触发的询问被分类器放行了 —— 这是 Auto 模式的安全边界"
+                "{reason:?} 触发的询问被分类器放行了 —— 这是小模型判危的安全边界"
             );
         }
     }
 
-    /// 例行同意请求可以被判危放行 —— 这是 Auto 模式存在的意义。
-    /// 一个什么都放不过的 Auto 模式等于 Default，白加一档。
+    /// 例行询问可以被判危放行 —— 没有沙箱的机器上，「自动」靠它才不至于
+    /// 每条 `cargo check` 都来问。三种来历都算：例行同意、分析器看不懂、
+    /// 权限档兜底（「自动」没有沙箱时不替用户放行命令的那一次）。
     #[tokio::test]
     async fn 例行询问可以被判危放行() {
         let s = Session::new(SessionId::from_raw("s1"), std::env::temp_dir(), None);
         let gate = gate_auto(&s).await;
         let bash = tool_named("Bash");
 
-        let got = race(
-            &gate,
-            bash.as_ref(),
-            &serde_json::json!({ "command": "cargo check" }),
-            &DecisionReason::Consent {
+        for reason in [
+            DecisionReason::Consent {
                 what: "跑一条命令".into(),
             },
-        )
-        .await;
-
-        assert!(
-            matches!(got, Some(DecisionReason::Classifier { .. })),
-            "该被自动放行，且理由要记成 Classifier（日志和界面要解释得清是谁批的）：{got:?}"
-        );
+            DecisionReason::Unverifiable { what: "$X".into() },
+            DecisionReason::Mode {
+                mode: PermissionMode::BypassPermissions,
+            },
+        ] {
+            let got = race(
+                &gate,
+                bash.as_ref(),
+                &serde_json::json!({ "command": "cargo check" }),
+                &reason,
+            )
+            .await;
+            assert!(
+                matches!(got, Some(DecisionReason::Classifier { .. })),
+                "{reason:?}：该被自动放行，且理由要记成 Classifier（日志和界面要解释得清是谁批的）：{got:?}"
+            );
+        }
     }
 
-    /// 只有 Auto 模式才问分类器。别的模式下它装了也不该被咨询 ——
-    /// 用户选 Default 就是要自己看每一个。
+    /// 只有「自动」才问分类器。别的档下它装了也不该被咨询 —— 用户选「每次
+    /// 询问」就是要自己看每一个。
     #[tokio::test]
-    async fn 非_auto_模式不咨询分类器() {
+    async fn 不是自动档不咨询分类器() {
         let s = Session::new(SessionId::from_raw("s1"), std::env::temp_dir(), None);
         let gate = gate_auto(&s).await;
         let bash = tool_named("Bash");
@@ -6425,8 +6533,8 @@ mod tests {
 
         for mode in [
             PermissionMode::Default,
-            PermissionMode::AcceptEdits,
-            PermissionMode::Plan,
+            PermissionMode::Unattended,
+            PermissionMode::DontAsk,
         ] {
             s.set_mode(mode).await;
             assert!(
@@ -6434,6 +6542,63 @@ mod tests {
                 "{mode:?} 下不该咨询分类器"
             );
         }
+    }
+
+    /// 「自动」的前提是有东西兜着（真的 Bash 工具、真的闸）。
+    ///
+    /// 有沙箱：会改东西的命令直接跑。没有沙箱：不替用户放行，问出去 ——
+    /// 配了小模型就由它先筛，明显安全的不打断人。少了这一条，「自动」在没有
+    /// 沙箱的机器上就是"任意命令不问就跑"，而它是所有平台的默认档。
+    #[tokio::test]
+    async fn 自动档没有沙箱时命令由小模型先筛() {
+        let s = Session::new(SessionId::from_raw("s1"), std::env::temp_dir(), None);
+        s.set_mode(PermissionMode::BypassPermissions).await;
+        let cmd = serde_json::json!({ "command": "rm -rf build" });
+        let check = |gate: HostGate| {
+            let cmd = cmd.clone();
+            async move {
+                gate.check(
+                    tool_named("Bash").as_ref(),
+                    &cmd,
+                    &riot_protocol::id::ToolUseId::from_raw("tu1"),
+                    &CancellationToken::new(),
+                )
+                .await
+            }
+        };
+
+        // 有沙箱：直接做，不问任何人。
+        let mut boxed = gate_with_hooks(&s, serde_json::json!({}));
+        boxed.ctx.sandboxed = true;
+        assert!(matches!(check(boxed).await, GateOutcome::Allow { .. }));
+
+        // 没有沙箱、没配小模型：问出去；没人答，到点按拒绝处理。
+        let mut bare = gate_with_hooks(&s, serde_json::json!({}));
+        bare.ask_timeout = Duration::from_millis(50);
+        assert!(
+            matches!(check(bare).await, GateOutcome::Deny { .. }),
+            "没有沙箱时不该不问就跑"
+        );
+
+        // 没有沙箱、配了小模型：它判安全的直接放行。
+        let judged = HostGate {
+            classifier: Arc::new(AlwaysSafe),
+            ..gate_with_hooks(&s, serde_json::json!({}))
+        };
+        assert!(matches!(check(judged).await, GateOutcome::Allow { .. }));
+
+        // 「每次询问」：有沙箱也问，小模型也不替他答。
+        s.set_mode(PermissionMode::Default).await;
+        let mut ask = HostGate {
+            classifier: Arc::new(AlwaysSafe),
+            ..gate_with_hooks(&s, serde_json::json!({}))
+        };
+        ask.ctx.sandboxed = true;
+        ask.ask_timeout = Duration::from_millis(50);
+        assert!(
+            matches!(check(ask).await, GateOutcome::Deny { .. }),
+            "每次询问：会改东西的命令先让用户看一眼"
+        );
     }
 
     /// 没覆盖 classifier_input 的工具等于"不参与自动判定"，照常问人。
@@ -6471,6 +6636,126 @@ mod tests {
             .into_iter()
             .find(|t| t.name() == name)
             .expect("内置工具")
+    }
+
+    /// 权限档和规划是两个维度（真的 Bash / Write 工具、真的闸）。
+    ///
+    /// 回归：用户开着放行（现在的「自动」），模型建议先规划、他点了同意。进
+    /// 规划把权限档覆盖成了"规划"，于是侦察阶段每一条带循环、变量、heredoc
+    /// 的命令都来问 —— 而顶栏写着放行。拆开之后：规划管住不许改文件，要不要
+    /// 问照权限档来；出规划时权限档原样还在，不用谁替它记着。
+    #[tokio::test]
+    async fn 规划中权限档照常生效_规划的限制也照常生效() {
+        let s = Session::new(
+            SessionId::from_raw("s1"),
+            std::path::PathBuf::from("/tmp"),
+            None,
+        );
+        s.set_mode(PermissionMode::BypassPermissions).await;
+        s.set_planning(true).await;
+        assert_eq!(s.mode().await, PermissionMode::BypassPermissions, "进规划不动权限档");
+        // 有沙箱的会话（「自动」直接跑命令的前提）。
+        let mut gate = gate_with_hooks(&s, serde_json::json!({}));
+        gate.ctx.sandboxed = true;
+        let check = |tool: &'static str, input: serde_json::Value| {
+            let gate = &gate;
+            async move {
+                gate.check(
+                    tool_named(tool).as_ref(),
+                    &input,
+                    &riot_protocol::id::ToolUseId::from_raw("tu1"),
+                    &CancellationToken::new(),
+                )
+                .await
+            }
+        };
+        // 分析器看不懂的命令（循环、变量、heredoc）：「自动」管的就是这类询问。
+        let probe = serde_json::json!({
+            "command": "for u in a b; do curl -s \"$u\"; done; python3 - <<'EOF'\nprint(1)\nEOF"
+        });
+        assert!(
+            matches!(check("Bash", probe.clone()).await, GateOutcome::Allow { .. }),
+            "规划 + 自动：侦察用的命令不该再问"
+        );
+        // 规划要能验证假设：构建、测试、写进临时目录的一次性脚本照常跑。
+        for cmd in ["cargo check", "cat > /tmp/riot-probe.py <<'EOF'\nprint(1)\nEOF"] {
+            assert!(
+                matches!(
+                    check("Bash", serde_json::json!({ "command": cmd })).await,
+                    GateOutcome::Allow { .. }
+                ),
+                "规划 + 自动：{cmd:?} 不该被拦"
+            );
+        }
+        // 用命令改项目里的文件：规划不许，和 Write 一个待遇。
+        match check("Bash", serde_json::json!({ "command": "echo x > src/a.rs" })).await {
+            GateOutcome::Deny { message } => assert!(message.contains("规划模式"), "{message}"),
+            _ => panic!("规划中不该能用命令改项目文件"),
+        }
+        // 改代码：规划不许，放行压不过它。
+        let write = serde_json::json!({ "path": "/tmp/riot-plan-probe/a.rs", "content": "x" });
+        match check("Write", write.clone()).await {
+            GateOutcome::Deny { message } => assert!(message.contains("规划模式"), "{message}"),
+            _ => panic!("规划中不该动得了代码"),
+        }
+        // 出规划（闸读的是会话上那一份，轮次中间切也立刻生效）：权限档还是
+        // 「自动」，写文件直接过。
+        s.set_planning(false).await;
+        assert!(matches!(check("Write", write).await, GateOutcome::Allow { .. }));
+        // 旧写法 `set_mode(Plan)` 当成进规划，权限档不动。
+        s.set_mode(PermissionMode::Plan).await;
+        assert!(s.planning().await);
+        assert_eq!(s.mode().await, PermissionMode::BypassPermissions);
+    }
+
+    /// SwitchMode 的卡片上点了「切换」：只动"在不在规划"，权限档原样，界面
+    /// 收到的事件两样都带。
+    #[tokio::test]
+    async fn 切换规划不动权限档_事件两样都报() {
+        use riot_protocol::permission::{PermissionUpdate, UpdateScope};
+        struct Capture(std::sync::Mutex<Vec<AgentEvent>>);
+        impl EventSink for Capture {
+            fn send(&self, event: AgentEvent) -> Result<(), SinkClosed> {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+                Ok(())
+            }
+        }
+        let s = Session::new(SessionId::from_raw("s1"), std::env::temp_dir(), None);
+        s.set_mode(PermissionMode::BypassPermissions).await;
+        let seen = Arc::new(Capture(std::sync::Mutex::new(Vec::new())));
+        let sink = SessionSink::default();
+        sink.attach(Arc::clone(&seen) as Arc<dyn EventSink>);
+        let gate = HostGate {
+            sink,
+            ..gate_with_hooks(&s, serde_json::json!({}))
+        };
+        let answer = |on: bool| PermissionResponse::Allow {
+            remember: vec![PermissionUpdate::SetPlanning {
+                on,
+                scope: UpdateScope::Session,
+            }],
+            choice: Vec::new(),
+        };
+        let switch = tool_named(riot_tools::tools::names::SWITCH_MODE);
+        let input = serde_json::json!({ "target_mode_id": "plan", "explanation": "先定方案" });
+        gate.apply_answer(switch.as_ref(), &input, answer(true)).await;
+        assert!(s.planning().await, "进了规划");
+        assert_eq!(s.mode().await, PermissionMode::BypassPermissions, "权限档不动");
+        gate.apply_answer(switch.as_ref(), &input, answer(false)).await;
+        assert!(!s.planning().await, "出了规划");
+        assert_eq!(s.mode().await, PermissionMode::BypassPermissions);
+        let events = seen.0.lock().unwrap_or_else(|e| e.into_inner());
+        let modes: Vec<(PermissionMode, bool)> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ModeChanged { mode, planning } => Some((*mode, *planning)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            modes,
+            vec![(PermissionMode::BypassPermissions, true), (PermissionMode::BypassPermissions, false)]
+        );
     }
 
     #[cfg(unix)]
@@ -6670,12 +6955,14 @@ mod tests {
             ids: Arc::clone(&s.ids) as Arc<dyn IdGenerator>,
             ctx: PermissionContext {
                 mode: PermissionModeState(Some(PermissionMode::Default)),
+                planning: false,
                 rules: Vec::new(),
                 sandboxed: false,
                 can_prompt_user: true,
             },
             rules_live: Arc::clone(&s.rules),
             mode_live: Arc::clone(&s.mode),
+            planning_live: Arc::clone(&s.planning),
             cwd: s.cwd.clone(),
             ask_timeout: Duration::from_secs(60),
             suspendable: true,
@@ -7886,7 +8173,7 @@ mod tests {
         assert!(compacted[1].contains("still active"), "{}", compacted[1]);
 
         // 构建后（不在规划模式）：只附内容，讲"照着做、别改它"，没有规划提醒。
-        let building = texts(s.plan_turn(PermissionMode::AcceptEdits, &history).await);
+        let building = texts(s.plan_turn(PermissionMode::BypassPermissions, &history).await);
         assert_eq!(building.len(), 1, "{building:?}");
         assert!(building[0].contains("Plan mode is over"), "{}", building[0]);
         assert!(building[0].contains("用户改过的一步"));
@@ -7902,7 +8189,7 @@ mod tests {
             meta: MessageMeta::default(),
         });
         assert!(
-            s.plan_turn(PermissionMode::AcceptEdits, &attached)
+            s.plan_turn(PermissionMode::BypassPermissions, &attached)
                 .await
                 .is_empty(),
             "没变就不重附"
@@ -8402,6 +8689,16 @@ mod tests {
         assert_eq!(s.title().await.as_deref(), Some("手动名"));
         s.set_title(None).await;
         assert_eq!(s.title().await.as_deref(), Some("你好，世界"));
+
+        // 模型起的名字换掉首句截断（宿主定的，这里只是跟上）；它仍然是自动
+        // 标题 —— 压不过手动名，清掉手动名回退到的是它。
+        s.set_auto_title(Some("问候".into())).await;
+        assert_eq!(s.title().await.as_deref(), Some("问候"));
+        s.set_title(Some("手动名".into())).await;
+        s.set_auto_title(Some("别的名字".into())).await;
+        assert_eq!(s.title().await.as_deref(), Some("手动名"));
+        s.set_title(None).await;
+        assert_eq!(s.title().await.as_deref(), Some("别的名字"));
     }
 
     fn hist_user(id: &str, text: &str) -> Message {
@@ -9269,6 +9566,25 @@ mod tests {
         assert_eq!(title_excerpt(" 你好 ").as_deref(), Some("你好"));
         let long: String = "字".repeat(50);
         assert_eq!(title_excerpt(&long).map(|t| t.chars().count()), Some(40));
+    }
+
+    /// 输入框里的应用块发出去是一句带目录的话；标题里只留 `@名称`。
+    #[test]
+    fn 标题里的应用标记只留名称() {
+        let dir = "/Users/x/Library/Application Support/riot/apps/app-mwx92dbl";
+        let full = format!(
+            "the Riot app “看盘程序” ({dir} — read its AGENTS.md first; to show it, write a ```app block containing this directory) 分时图加上均线"
+        );
+        assert_eq!(title_excerpt(&full).as_deref(), Some("@看盘程序 分时图加上均线"));
+        // 早先的标记没有后半句。
+        let old = format!("改一下 the Riot app “K” ({dir} — read its AGENTS.md first)：换个颜色");
+        assert_eq!(map_app_marks(&old, |_| String::new()), "改一下 ：换个颜色");
+        // 只是提到这几个词，不是标记：原样。
+        let not = "the Riot app “K” is nice, the Riot app “";
+        assert_eq!(map_app_marks(not, |n| format!("@{n}")), not);
+        // 一句里两个。
+        let two = "the Riot app “A” (/a — read its AGENTS.md first) 和 the Riot app “B” (/b — read its AGENTS.md first)";
+        assert_eq!(map_app_marks(two, |n| format!("@{n}")), "@A 和 @B");
     }
 
     #[tokio::test]

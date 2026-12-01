@@ -252,6 +252,43 @@ pub async fn dispatch(
         // ── 会话与项目 ──
         "session_changes" => ok(crate::session_changes(st, a.take("sessionId")?).await),
         "apply_patch" => ok(crate::apply_patch(st, a.take("sessionId")?, a.take("patch")?, a.take("reverse")?).await),
+        "widget_fetch" => ok(crate::widget_fetch(st, a.take("url")?, a.take("headers")?, a.take("app")?).await),
+        "app_permissions" => ok(crate::app_permissions(st, a.take("id")?).await),
+        "app_permission_set" => ok(crate::app_permission_set(st, a.take("id")?, a.take("key")?, a.take("on")?).await),
+        "app_server_scope" => ok(crate::app_server_scope(st).await),
+        "app_perm_news" => ok(crate::app_perm_news(st, a.take("id")?).await),
+        "app_perm_ack" => ok(crate::app_perm_ack(st, a.take("id")?).await),
+        "app_trust" => ok(crate::app_trust(st, a.take("id")?).await),
+        "app_opened" => ok(crate::app_opened(st, a.take("id")?).await),
+        "app_updates" => ok(crate::app_updates(st, a.take("sessionId")?).await),
+        "app_activity" => ok(crate::app_activity(st, a.take("id")?, a.take("offset")?, a.take("limit")?).await),
+        "app_server_log" => ok(crate::app_server_log(st, a.take("id")?, a.take("page")?, a.take("perPage")?).await),
+        "app_log_clear" => ok(crate::app_log_clear(st, a.take("id")?, a.take("which")?).await),
+        "app_cover" => ok(crate::app_cover(st, a.take("id")?).await),
+        "app_cover_set" => ok(crate::app_cover_set(st, a.take("id")?, a.take("data")?).await),
+        "app_usage" => ok(crate::app_usage(st, a.take("id")?).await),
+        "app_storage_clear" => ok(crate::app_storage_clear(st, a.take("id")?).await),
+        "app_running" => ok(crate::app_running(st).await),
+        "apps_list" => ok(crate::apps_list(st).await),
+        "app_create" => ok(crate::app_create(st, a.take("name")?, a.take("description")?, a.take("source")?, a.take("domains")?, a.take("origin")?).await),
+        "app_get" => ok(crate::app_get(st, a.take("id")?).await),
+        "app_update" => ok(crate::app_update(st, a.take("id")?, a.take("name")?, a.take("description")?).await),
+        "app_delete" => ok(crate::app_delete(st, a.take("id")?).await),
+        "app_storage_get" => ok(crate::app_storage_get(st, a.take("id")?).await),
+        "app_storage_set" => ok(crate::app_storage_set(st, a.take("id")?, a.take("key")?, a.take("value")?).await),
+        "app_snapshot" => ok(crate::app_snapshot(st, a.take("id")?).await),
+        "app_versions" => ok(crate::app_versions(st, a.take("id")?).await),
+        "app_versions_name" => ok(crate::app_versions_name(st, a.take("id")?).await),
+        "app_restore" => ok(crate::app_restore(st, a.take("id")?, a.take("version")?).await),
+        // 导出 / 导入读写的是宿主那台机器上的路径，不开放给远程；网页版前端
+        // 也不会调它们（没有保存 / 打开对话框）。照 open_local_path 的写法
+        // 明着拒：落到"未知命令"的话，看着像是漏接了。
+        "app_export" => Err(ui_error!("host.apps.remoteTransfer")),
+        "app_import" => Err(ui_error!("host.apps.remoteTransfer")),
+        "app_frame_token" => ok(crate::app_frame_token(st, a.take("id")?).await),
+        "app_server_status" => ok(crate::app_server_status(st, a.take("id")?).await),
+        "app_server_start" => ok(crate::app_server_start(st, a.take("id")?).await),
+        "app_server_stop" => ok(crate::app_server_stop(st, a.take("id")?).await),
         "session_git_changes" => {
             ok(crate::session_git_changes(st, a.take("sessionId")?, a.take("base")?).await)
         }
@@ -260,6 +297,9 @@ pub async fn dispatch(
         }
         "set_permission_mode" => {
             ok(crate::set_permission_mode(st, a.take("sessionId")?, a.take("mode")?).await)
+        }
+        "set_session_planning" => {
+            ok(crate::set_session_planning(st, a.take("sessionId")?, a.take("planning")?).await)
         }
         "set_session_sampling" => {
             ok(crate::set_session_sampling(st, a.take("sessionId")?, a.take("sampling")?).await)

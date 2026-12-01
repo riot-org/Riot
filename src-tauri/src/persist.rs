@@ -49,8 +49,13 @@ pub struct PersistedSession {
     pub provider: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// 权限档（动手之前问不问）。旧索引里这里可能是 `plan` —— 那时规划挤在
+    /// 权限档里；恢复会话时拆开（见 `AppState::restore`）。
     #[serde(default = "default_mode")]
     pub mode: PermissionMode,
+    /// 在不在规划模式。和权限档是两个维度。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub planning: bool,
     #[serde(default, skip_serializing_if = "Sampling::is_empty")]
     pub sampling: Sampling,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +195,7 @@ fn from_scan(s: riot_store::ScannedTranscript) -> PersistedSession {
         provider: String::new(),
         model: String::new(),
         mode: PermissionMode::Default,
+        planning: false,
         sampling: Sampling::default(),
         python_venv: None,
         system_prompt: None,
@@ -260,6 +266,7 @@ mod tests {
             provider: String::new(),
             model: String::new(),
             mode: PermissionMode::Default,
+            planning: false,
             sampling: Sampling::default(),
             python_venv: None,
             system_prompt: None,
@@ -465,7 +472,7 @@ mod tests {
         let mut known = one("known", 0);
         known.created_at_ms = 1_000;
         known.custom_title = Some("我自己起的名字".into());
-        known.mode = PermissionMode::AcceptEdits;
+        known.mode = PermissionMode::Unattended;
         save(
             d.path(),
             &SessionIndex {
@@ -481,7 +488,7 @@ mod tests {
             .find(|s| s.id == "known")
             .expect("已有条目还在");
         assert_eq!(kept.custom_title.as_deref(), Some("我自己起的名字"));
-        assert_eq!(kept.mode, PermissionMode::AcceptEdits);
+        assert_eq!(kept.mode, PermissionMode::Unattended);
     }
 
     /// 没有孤儿时不该有任何动静 —— 每次启动都走这条路。

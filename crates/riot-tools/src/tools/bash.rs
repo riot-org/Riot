@@ -102,7 +102,8 @@ impl Tool for Bash {
             let writes = if ctx.platform == "windows" {
                 "the working directory, the session temp directory and build caches"
             } else {
-                "the working directory, temp directories, Desktop, Downloads and build caches"
+                "the working directory, temp directories, Desktop, Downloads, build caches \
+                 and Riot apps with their data directories (except each app's `.git`)"
             };
             let channels = if ctx.platform == "linux" {
                 "Connecting to unix sockets is denied, so tools that talk to a local \
@@ -161,8 +162,8 @@ impl Tool for Bash {
                  rejected or based on content you never saw.\n"
             ),
         );
-        // 单文件删除走 Delete：弹窗里能看到要删的正文，且 acceptEdits 不自动
-        // 放行。字面路径的 rm 现在也记基线（bash_effects），但目录 / 二进制 /
+        // 单文件删除走 Delete：弹窗里能看到要删的正文，而不是只有一行
+        // 命令。字面路径的 rm 现在也记基线（bash_effects），但目录 / 二进制 /
         // 批量仍是 rm 的活 —— Delete 自己的描述里说清了。
         let delete_note = sib.line(
             DELETE,
@@ -301,76 +302,14 @@ impl Tool for Bash {
         input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        let Some(cmd) = input.get("command").and_then(|v| v.as_str()) else {
-            // schema 校验会先拦住这种输入。走到这里说明有人绕过了管线,
-            // 那就按最保守的处理。
-            return PermissionResult::Deny {
-                message: "Bash 缺少 `command` 参数".to_owned(),
-                reason: DecisionReason::SafetyCheck {
-                    safety: SafetyKind::UnparseableCommand,
-                },
-            };
-        };
-
-        let rules = RuleSet::new(ctx.rules.clone());
-
-        // `[约束]` 有三类命令不经过沙箱,对它们**必须**抹掉 sandboxed。否则
-        // 决策链会基于"OS 挡着文件系统和网络"放行一批写命令,而它们实际在无
-        // 沙箱的宿主上裸跑(正是 sandbox.rs 模块头 [约束] 说的:谎报 sandboxed
-        // 会静默放行本该询问的命令)。抹掉之后它们退回逐条询问 / 通用决策链。
-        //
-        // - background:走 spawn_service → 宿主终端面板(见 `call`),而
-        //   `SandboxedRunner` 只套在 `ctx.proc` 上。
-        // - 模型显式申请出沙箱(`sandbox: false`)。
-        // - 已知在沙箱内必然失败的命令(`bash::escapes_sandbox`),省掉一次
-        //   注定失败的往返。
-        //
-        // 后两类由 `call` 给 spec 打上 `sandbox_exempt`,判定必须和这里同源,
-        // 所以读的是同一个函数 / 同一个字段。
-        //
-        // 用 as_bool():非法值(如字符串)当成没给,不误放宽 —— 真要执行时
-        // `call` 的 serde 解析会先拒掉它。
-        let background = input
-            .get("background")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let escapes = wants_out_of_sandbox(input) || bash::escapes_sandbox(cmd);
-
-        if !ctx.sandboxed || !(background || escapes) {
-            return bash::decide(cmd, ctx, &rules);
+        let verdict = command_verdict(input, ctx);
+        // 规划模式的规矩套在**最终**结论上：按字面要改项目文件的拒掉，没人表态
+        // 的改成例行询问交给权限档。套早了，下面"出沙箱要问"那一步就认不出
+        // 规划中的命令了 —— 见 `bash::in_planning` 的 `[约束]`。
+        match input.get("command").and_then(|v| v.as_str()) {
+            Some(cmd) if ctx.is_planning() => bash::in_planning(cmd, verdict),
+            _ => verdict,
         }
-
-        let mut relaxed = ctx.clone();
-        relaxed.sandboxed = false;
-        let verdict = bash::decide(cmd, &relaxed, &rules);
-
-        // `[约束]` 出沙箱这件事本身要用户点头,而且**对「全部放行」免疫**。
-        //
-        // 开着沙箱的会话里,沙箱是最后一道边界。让模型自己关掉它、还不用问
-        // 一声,等于 bypass 模式下根本没有边界 —— 而用户选 bypass 的意思是
-        // "信任你做常规开发",不是"你可以自行退出隔离"。所以只把**兜底**
-        // 那一档(Passthrough,即没有规则命中、也不是只读)升级成安全询问:
-        // 只读查询照常免打扰,用户写过的 allow 规则照常生效(那是他自己给的
-        // 常设豁免,等价于 Claude Code 的 excludedCommands)。
-        //
-        // background 不进这一档:它历来就在宿主上跑,而且跑在用户看得见的
-        // 终端面板里,退出边界是副作用不是目的。给 dev server 每次弹窗只会
-        // 让人把沙箱关掉。
-        if escapes && matches!(verdict, PermissionResult::Passthrough) {
-            return PermissionResult::Ask {
-                message: ui_text!("tools.ask.sandboxEscape", command = cmd),
-                suggestions: vec![PermissionUpdate::AddRule {
-                    tool: "Bash".to_owned(),
-                    pattern: Some(cmd.to_owned()),
-                    decision: RuleDecision::Allow,
-                    scope: UpdateScope::Session,
-                }],
-                reason: DecisionReason::SafetyCheck {
-                    safety: SafetyKind::SandboxEscape,
-                },
-            };
-        }
-        verdict
     }
 
     async fn validate_input(
@@ -778,6 +717,81 @@ fn clamp_chars(s: &str, n: usize) -> String {
         return s.to_owned();
     }
     format!("{}…", s.chars().take(n).collect::<String>())
+}
+
+/// 这次调用本身怎么判。规划模式的规矩另算，由 `check_permissions` 套在这个
+/// 结论上。
+fn command_verdict(input: &serde_json::Value, ctx: &PermissionContext) -> PermissionResult {
+    let Some(cmd) = input.get("command").and_then(|v| v.as_str()) else {
+        // schema 校验会先拦住这种输入。走到这里说明有人绕过了管线,
+        // 那就按最保守的处理。
+        return PermissionResult::Deny {
+            message: "Bash 缺少 `command` 参数".to_owned(),
+            reason: DecisionReason::SafetyCheck {
+                safety: SafetyKind::UnparseableCommand,
+            },
+        };
+    };
+
+    let rules = RuleSet::new(ctx.rules.clone());
+
+    // `[约束]` 有三类命令不经过沙箱,对它们**必须**抹掉 sandboxed。否则
+    // 决策链会基于"OS 挡着文件系统和网络"放行一批写命令,而它们实际在无
+    // 沙箱的宿主上裸跑(正是 sandbox.rs 模块头 [约束] 说的:谎报 sandboxed
+    // 会静默放行本该询问的命令)。抹掉之后它们退回逐条询问 / 通用决策链。
+    //
+    // - background:走 spawn_service → 宿主终端面板(见 `call`),而
+    //   `SandboxedRunner` 只套在 `ctx.proc` 上。
+    // - 模型显式申请出沙箱(`sandbox: false`)。
+    // - 已知在沙箱内必然失败的命令(`bash::escapes_sandbox`),省掉一次
+    //   注定失败的往返。
+    //
+    // 后两类由 `call` 给 spec 打上 `sandbox_exempt`,判定必须和这里同源,
+    // 所以读的是同一个函数 / 同一个字段。
+    //
+    // 用 as_bool():非法值(如字符串)当成没给,不误放宽 —— 真要执行时
+    // `call` 的 serde 解析会先拒掉它。
+    let background = input
+        .get("background")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let escapes = wants_out_of_sandbox(input) || bash::escapes_sandbox(cmd);
+
+    if !ctx.sandboxed || !(background || escapes) {
+        return bash::decide(cmd, ctx, &rules);
+    }
+
+    let mut relaxed = ctx.clone();
+    relaxed.sandboxed = false;
+    let verdict = bash::decide(cmd, &relaxed, &rules);
+
+    // `[约束]` 出沙箱这件事本身要用户点头,而且**对「自动」免疫**。
+    //
+    // 开着沙箱的会话里,沙箱是最后一道边界。让模型自己关掉它、还不用问
+    // 一声,等于 bypass 模式下根本没有边界 —— 而用户选 bypass 的意思是
+    // "信任你做常规开发",不是"你可以自行退出隔离"。所以只把**兜底**
+    // 那一档(Passthrough,即没有规则命中、也不是只读)升级成安全询问:
+    // 只读查询照常免打扰,用户写过的 allow 规则照常生效(那是他自己给的
+    // 常设豁免,等价于 Claude Code 的 excludedCommands)。
+    //
+    // background 不进这一档:它历来就在宿主上跑,而且跑在用户看得见的
+    // 终端面板里,退出边界是副作用不是目的。给 dev server 每次弹窗只会
+    // 让人把沙箱关掉。
+    if escapes && matches!(verdict, PermissionResult::Passthrough) {
+        return PermissionResult::Ask {
+            message: ui_text!("tools.ask.sandboxEscape", command = cmd),
+            suggestions: vec![PermissionUpdate::AddRule {
+                tool: "Bash".to_owned(),
+                pattern: Some(cmd.to_owned()),
+                decision: RuleDecision::Allow,
+                scope: UpdateScope::Session,
+            }],
+            reason: DecisionReason::SafetyCheck {
+                safety: SafetyKind::SandboxEscape,
+            },
+        };
+    }
+    verdict
 }
 
 /// 模型有没有在这次输入里申请出沙箱。

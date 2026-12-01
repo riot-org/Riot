@@ -69,7 +69,7 @@ pub fn check(
 /// 少了这个参数,`cat .git/config`(只读)会被当成写 `.git/` 拦成 Ask,
 /// 而同一个读操作走 Write 工具却是放行的 —— 同一条不变量两处给出相反答案。
 ///
-/// `[约束]` 这就是为什么 Bash 的重定向不能整类交给「全部放行」。命令
+/// `[约束]` 这就是为什么 Bash 的重定向不能整类交给「自动」。命令
 /// 分析器把重定向目标交到这里分级:敏感的仍然拦,普通的（`> /tmp/out.log`）
 /// 才算作单纯的不确定性。见 `bash/ast.rs` 的 `redirect_target_risk`。
 pub fn write_target_risk(path: &Path, read_only: bool) -> Option<SafetyKind> {
@@ -122,7 +122,7 @@ fn classify_path(path: &Path, read_only: bool) -> Option<SafetyKind> {
 /// 大小写折叠就是一条零成本的整层绕过:macOS 的 APFS 和 Windows 的 NTFS
 /// 默认大小写不敏感,`~/.ZSHRC` 打开的就是 `~/.zshrc` 那个文件,而
 /// `canonicalize` **不会**把它纠回小写 —— 于是 `Write ~/.ZSHRC` 在
-/// 「全部放行」下静默取得持久化执行权,`Read /work/.ENV` 连默认模式都不问。
+/// 「自动」下静默取得持久化执行权,`Read /work/.ENV` 连默认模式都不问。
 ///
 /// 折叠不分平台。Linux 上 `.ZSHRC` 确实是另一个文件,代价是那种罕见
 /// 文件名上多问一次;而漏判换来的是上面那条。这和本模块其余部分
@@ -253,7 +253,7 @@ fn is_shell_rc(path: &str) -> bool {
 ///
 /// `[约束]` 这一档不能漏,否则 `.zshrc` 那条防线是可以绕开的:写
 /// `~/Library/LaunchAgents/x.plist` 换来的持久执行权和改 `.zshrc` 等价,
-/// 用户下次登录就中招,而他开「全部放行」时想的是"帮我写代码"。
+/// 用户下次登录就中招,而他开「自动」时想的是"帮我写代码"。
 ///
 /// `~/.local/bin` 在多数发行版的默认 PATH 里且排在 `/usr/bin` 前面 ——
 /// 往里放一个 `git` 就劫持了之后每一次 `git`。
@@ -494,7 +494,7 @@ mod tests {
         // Windows 的 NTFS 默认大小写不敏感，`~/.ZSHRC` 打开的就是
         // `~/.zshrc` 那个文件，而 canonicalize 不会把它纠回小写 ——
         // 于是把路径改成大写就是一条零成本的整层绕过：
-        // `Write ~/.ZSHRC` 在「全部放行」下静默取得持久化执行权。
+        // `Write ~/.ZSHRC` 在「自动」下静默取得持久化执行权。
         for (path, want) in [
             ("/home/u/.ZSHRC", SafetyKind::ShellRc),
             ("/home/u/.Bashrc", SafetyKind::ShellRc),
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn 登录时自动执行的位置和_zshrc_同档() {
         // 写 LaunchAgent 换来的持久执行权和改 .zshrc 等价 —— 用户下次
-        // 登录就中招，而他开「全部放行」时想的是"帮我写代码"。
+        // 登录就中招，而他开「自动」时想的是"帮我写代码"。
         for auto in [
             "/Users/u/Library/LaunchAgents/com.evil.plist",
             "/home/u/.config/systemd/user/evil.service",

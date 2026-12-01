@@ -6,6 +6,7 @@ import {
   clipboardPaths,
   compactSession,
   type ConfigStatus,
+  decodeAppFromComposer,
   decodePickFromComposer,
   decodePlainFromComposer,
   decodeRefFromComposer,
@@ -20,6 +21,7 @@ import {
   searchFiles,
   setConfig as saveConfig,
   setPermissionMode,
+  setSessionPlanning,
   setSessionModel,
   setSessionMultitask,
   setSessionThinking,
@@ -50,6 +52,8 @@ import {
   fmtTokens,
 } from "../../lib/contextWindow";
 import { type ChipSeg, isChipSeg } from "../../lib/chips";
+import { type AppInfo, appsList } from "../../bridge";
+import { AppGridIcon } from "../Workbench";
 import { registerFileDrop } from "../../lib/fileDrag";
 import {
   IMAGE_EXT,
@@ -139,6 +143,8 @@ const NO_SECTIONS: (TraySection | null)[] = [];
 
 /** 一次性提示停留多久。够读完一句报错，又不至于赖着不走。 */
 const NOTE_MS = 6000;
+/** `@` 菜单里最多列几个应用（跟在文件后面）。 */
+const MENTION_APPS_MAX = 5;
 
 export function ComposerDock({
   sessionId,
@@ -155,6 +161,7 @@ export function ComposerDock({
   sessionThinking,
   onSessionThinking,
   initialMode,
+  initialPlanning = false,
   hostMode,
   initialMultitask = false,
   tokens,
@@ -196,10 +203,12 @@ export function ComposerDock({
   /** 这个会话的思考力度（模型菜单里的 Effort）。 */
   sessionThinking: ThinkingPolicy;
   onSessionThinking: (thinking: ThinkingPolicy) => void;
-  /** 宿主侧这个会话的当前模式，不是全局默认值。 */
+  /** 宿主侧这个会话的当前权限档，不是全局默认值。从不是 `"plan"`。 */
   initialMode: PermissionMode;
-  /** 宿主主动切的模式（批准计划）。null = 没发生过。带序号：是一次事件，见 SessionState.hostMode。 */
-  hostMode: { mode: PermissionMode; seq: number } | null;
+  /** 宿主侧这个会话在不在规划模式。和权限档是两个维度。 */
+  initialPlanning?: boolean;
+  /** 内核那边切了工作方式（进 / 出规划）。null = 没发生过。带序号：是一次事件，见 SessionState.hostMode。 */
+  hostMode: { mode: PermissionMode; planning: boolean; seq: number } | null;
   /** 宿主侧这个会话的多任务开关。 */
   initialMultitask?: boolean;
   tokens: { input: number; output: number; context: number; cacheRead: number };
@@ -249,12 +258,17 @@ export function ComposerDock({
   // 受控写法（每次输入都回写 innerHTML）会在每一次按键后重置光标，
   // 中文输入法更是直接不能用。
   const [draft, setDraftRaw] = useState(() => segsText(drafts.get(sessionId) ?? []));
+  /**
+   * 工作方式和权限档是两个维度，宿主那边各存各的（`planning` 和 `mode`）。
+   * 这里的 `mode` 是给界面用的合并视图：规划中是 `"plan"`，否则就是权限档；
+   * 权限档本身一直在 `execMode` 里，进出规划都不动。
+   */
   const [mode, setMode] = useState<PermissionMode>(
-    () => modeCache.get(sessionId) ?? initialMode,
+    () => modeCache.get(sessionId) ?? (initialPlanning ? "plan" : initialMode),
   );
   /**
-   * 生效中的权限档。mode 是权限档时就是它；mode 是 plan 时是进规划前那
-   * 一档 —— 批准计划后按它动手，权限标记和会话设置里显示的也是它。
+   * 权限档：动手之前问不问。顶栏的权限标记、会话设置里显示的是它；规划中
+   * 它照常生效（问不问照它来），规划只是另外管住"不许改文件"。
    */
   const [execMode, setExecMode] = useState<PermissionMode>(
     () =>
@@ -304,21 +318,24 @@ export function ComposerDock({
   /** 第几次切模式。失败回滚要靠它认出"这是过期的那次"，见 applyMode。 */
   const modeSeq = useRef(0);
 
-  // 宿主主动切换（批准计划时用户选的执行档）→ 界面跟上。
-  // 回写 setPermissionMode 是为了把模式落进会话索引（幂等 —— 宿主
-  // 内存里已经是这个值了，这一步只补持久化）。
+  // 内核那边切了工作方式（模型建议进 / 出规划、用户在卡片上点了「切换」）
+  // → 界面跟上。不用回写：宿主收到同一条事件时已经记下并落盘了。
   //
   // 挂载时已经在的那一次不算（和 permissionPick 同一个道理）：那次切换
-  // 早已落地，之后用户可能又换过（点「构建」就会切回执行档）。再落一遍
-  // 就是把模式拽回过去 —— 而且连宿主一起拽，下一轮真的按旧模式跑。
-  // 挂载时的模式以 initialMode（宿主会话列表里的当前值）为准。
+  // 早已落地，之后用户可能又换过（点「构建」就会出规划）。再落一遍
+  // 就是把界面拽回过去。挂载时以 initialMode / initialPlanning（宿主会话
+  // 列表里的当前值）为准。
   const seenHostSeq = useRef(hostMode?.seq ?? 0);
   useEffect(() => {
     if (!hostMode || hostMode.seq === seenHostSeq.current) return;
     seenHostSeq.current = hostMode.seq;
-    setMode(hostMode.mode);
-    modeCache.set(sessionId, hostMode.mode);
-    void setPermissionMode(sessionId, hostMode.mode).catch(() => {});
+    const view = hostMode.planning ? "plan" : hostMode.mode;
+    setMode(view);
+    modeCache.set(sessionId, view);
+    if (isExecPermissionMode(hostMode.mode)) {
+      setExecMode(hostMode.mode);
+      execModeCache.set(sessionId, hostMode.mode);
+    }
   }, [hostMode, sessionId]);
   /** 这个会话可用的斜杠命令 + 技能。每次挂载拉一次（用户加了 .md 切一下会话就有）。 */
   const [commands, setCommands] = useState<SlashCommand[]>([]);
@@ -331,6 +348,8 @@ export function ComposerDock({
   const [filePick, setFilePick] = useState(0);
   /** 光标前那个没敲完的 `@查询`。undefined = 不在引用语境里。 */
   const [mentionQuery, setMentionQuery] = useState<string | undefined>(undefined);
+  /** `@` 菜单里的应用候选（全部应用，按查询过滤见 mentionItems）。进引用语境时拉一次。 */
+  const [mentionApps, setMentionApps] = useState<AppInfo[]>([]);
   /** 斜杠命令的执行反馈（压缩中、展开失败）。 */
   const [slashNote, setSlashNote] = useState("");
   /** 待发的图。发出去就清空。挂载时从模块级缓存恢复（见 shotsCache）。 */
@@ -667,7 +686,15 @@ export function ComposerDock({
     // 文件树"添加到对话"：和 `@` 菜单选中同一种引用块。已经挂着同一个
     // 文件就不重复挂 —— 连点两次不该出两个一样的块。
     const fileRef = decodeRefFromComposer(insertText);
-    if (pick) {
+    // 「修改」「让 Riot 修」：一个应用块，后面可以跟一段话（报错、日志）。草稿里
+    // 已经有这个应用的块就不再挂一个 —— 连点两次「修改」不该出两个一样的块。
+    const appChip = decodeAppFromComposer(insertText);
+    if (appChip) {
+      const has = cur.some((s) => s.kind === "app" && s.value === appChip.dir);
+      const lead: Seg[] = has ? [] : [{ kind: "app", value: appChip.dir, label: appChip.name }, SPACE];
+      const gap = has && appChip.text && segsText(cur).trim() ? "\n\n" : "";
+      setContent([...cur, ...lead, ...(appChip.text ? [{ kind: "text" as const, value: `${gap}${appChip.text}` }] : [])]);
+    } else if (pick) {
       setContent([...cur, { kind: "elem", value: pick.selector, label: pick.description }, SPACE]);
     } else if (fileRef) {
       if (!cur.some((s) => s.kind === "ref" && s.value === fileRef)) {
@@ -781,7 +808,38 @@ export function ComposerDock({
     };
   }, [mentionQuery, sessionId]);
 
-  const fileMatches = mentionQuery === undefined ? [] : fileHits;
+  // 应用列表：进 `@` 语境那一下拉一次（应用目录列一遍，很便宜），敲字只在
+  // 本地过滤。
+  const inMention = mentionQuery !== undefined;
+  useEffect(() => {
+    if (!inMention) return;
+    let alive = true;
+    appsList().then(
+      (a) => alive && setMentionApps(a),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [inMention]);
+
+  /**
+   * `@` 菜单的候选：文件（宿主模糊匹配的结果）和应用（名字包含查询，最多
+   * 几个）。键盘高亮在这一整列上走。
+   *
+   * 敲了字时应用排前面：文件是模糊匹配，"计"能匹到一串不相干的文件；
+   * 应用名里真有这个字，几乎就是用户要的那个。只敲了 `@` 时文件在前 ——
+   * 那时多半是要引文件。
+   */
+  const mentionQ = mentionQuery?.trim().toLowerCase() ?? "";
+  const appItems = mentionApps
+    .filter((a) => !mentionQ || a.name.toLowerCase().includes(mentionQ))
+    .slice(0, MENTION_APPS_MAX)
+    .map((app) => ({ kind: "app" as const, app }));
+  const fileItems = fileHits.map((path) => ({ kind: "file" as const, path }));
+  const mentionItems: ({ kind: "file"; path: string } | { kind: "app"; app: AppInfo })[] =
+    mentionQuery === undefined ? [] : mentionQ ? [...appItems, ...fileItems] : [...fileItems, ...appItems];
+  const fileMatches = mentionItems;
   const fpick = Math.min(filePick, Math.max(fileMatches.length - 1, 0));
 
   /**
@@ -821,6 +879,20 @@ export function ComposerDock({
       : planReady && mode === "plan"
         ? t("composer.placeholder.plan")
         : t("composer.placeholder");
+
+  /** 选中一个应用：同文件，换成一个应用块（发出去展开成应用目录 + 说明）。 */
+  const chooseApp = (app: AppInfo) => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    insertChipAtCaret(el, { kind: "app", value: app.dir, label: app.name }, "@");
+    setFilePick(0);
+    sync();
+  };
+  const chooseMention = (item: (typeof mentionItems)[number]) => {
+    if (item.kind === "file") chooseFile(item.path);
+    else chooseApp(item.app);
+  };
 
   /** 选中一个文件：把光标处的 `@查询` 换成一个块，就地插在句子里。 */
   const chooseFile = (p: string) => {
@@ -1217,14 +1289,29 @@ export function ComposerDock({
     return () => document.removeEventListener("paste", onPaste);
   }, [armed]);
 
+  /**
+   * 换界面上的合并视图（`"plan"` 或某个权限档），并把变了的那个维度落到宿主：
+   *
+   * - 进规划：只动"在不在规划"。权限档不动。
+   * - 从规划出来到某一档：先出规划；那一档和现在的权限档不一样才另外换档。
+   * - 不在规划时换档：只动权限档。
+   */
   const applyMode = (m: PermissionMode) => {
     const prev = mode;
     const seq = ++modeSeq.current;
     setMode(m);
     modeCache.set(sessionId, m);
+    const landed =
+      m === "plan"
+        ? setSessionPlanning(sessionId, true)
+        : prev === "plan"
+          ? setSessionPlanning(sessionId, false).then(() =>
+              m === execMode ? undefined : setPermissionMode(sessionId, m),
+            )
+          : setPermissionMode(sessionId, m);
     // 失败必须回滚到宿主的真实值。这里显示的是"它会不会问我"，
     // 显示成放行而实际在问只是啰嗦，反过来则是用户以为有人把关。
-    setPermissionMode(sessionId, m).catch(() => {
+    landed.catch(() => {
       // 只认最后一次点击的结果。快速点 A→B→C 时，B 的失败可能晚于 C 的
       // 成功到达 —— 照单回滚的话界面退回 A，而宿主上是 C，正好落在
       // 上面说的"用户以为有人把关"那一侧。过期的失败静默丢掉：界面停在
@@ -1236,14 +1323,23 @@ export function ComposerDock({
   };
 
   /**
-   * 会话设置里选了权限档。无人值守的二次确认在弹窗那边做过了。
-   * 规划中只换"批准后按哪档执行"，不把人从规划里踢出去 —— 宿主此刻
-   * 仍是 plan，等批准计划时用户挑的档位会走 hostMode 回来。
+   * 顶栏 / 会话设置里选了权限档。「全部放行」的二次确认在弹窗那边做过了。
+   *
+   * 规划中也照常换：权限档和工作方式是两个维度，换档不把人从规划里踢出去，
+   * 而且**立刻生效** —— 规划期间问不问就是照权限档来的（规划只另外管住
+   * 不许改文件）。早先规划中换档只记在界面上，宿主和内核不知道，于是顶栏
+   * 写着放行，侦察时每条命令照问。
    */
   const pickPermission = (m: PermissionMode) => {
     if (mode === "plan") {
+      const prev = execMode;
       setExecMode(m);
       execModeCache.set(sessionId, m);
+      setPermissionMode(sessionId, m).catch(() => {
+        // 没落到宿主：显示退回真实的那一档（理由同 applyMode 的回滚）。
+        setExecMode(prev);
+        execModeCache.set(sessionId, prev);
+      });
       return;
     }
     applyMode(m);
@@ -1273,7 +1369,7 @@ export function ComposerDock({
     });
   };
 
-  /** 三选一的工作方式。plan 住在宿主的 PermissionMode 里，多任务是独立开关。 */
+  /** 三选一的工作方式。规划和多任务在宿主那边各是一个独立开关，互斥在这里做。 */
   const workMode: WorkMode = mode === "plan" ? "plan" : multitask ? "multitask" : "agent";
   const changeWorkMode = (w: WorkMode) => {
     if (w === workMode) return;
@@ -1314,10 +1410,10 @@ export function ComposerDock({
   /**
    * 「构建」/「并行构建」（Cursor 的 Build / Build in Parallel）。
    *
-   * 顺序不能反：先把权限模式从规划切回进规划前那一档（并行还要开多任务），
-   * **等宿主确认**，再发那一轮 —— 宿主在 submit 那一刻打包 TurnConfig，
-   * 切模式的 IPC 若还在路上，这一轮就还按规划跑，模型收到「开始构建」
-   * 却一个文件都改不了。
+   * 顺序不能反：先出规划（并行还要开多任务），**等宿主确认**，再发那一轮
+   * —— 宿主在 submit 那一刻打包 TurnConfig，出规划的 IPC 若还在路上，这一轮
+   * 就还按规划跑，模型收到「开始构建」却一个文件都改不了。权限档不用动：
+   * 它一直是用户选的那一档。
    *
    * 消息正文是给人看的一句短话；真正的指示由内核按 `nudge` 附在后面
    * （读回计划文件、落成待办、动手）。没发出去就把模式切回去 —— 界面上
@@ -1336,7 +1432,7 @@ export function ComposerDock({
     const rollback = () => {
       setMode("plan");
       modeCache.set(sessionId, "plan");
-      void setPermissionMode(sessionId, "plan").catch(() => {});
+      void setSessionPlanning(sessionId, true).catch(() => {});
       if (parallel) {
         setMultitask(false);
         multitaskCache.set(sessionId, false);
@@ -1344,7 +1440,7 @@ export function ComposerDock({
       }
     };
     try {
-      await setPermissionMode(sessionId, target);
+      await setSessionPlanning(sessionId, false);
       if (parallel) await setSessionMultitask(sessionId, true);
       const ok = await onSend(
         t("composer.build.message"),
@@ -1485,7 +1581,31 @@ export function ComposerDock({
           同一时刻只有一个在 DOM 里。 */}
       {fileMatches.length > 0 && matches.length === 0 ? (
         <div className="slash-menu" role="listbox" id={menuId} aria-label={t("composer.mention.menuLabel")}>
-          {fileMatches.map((p, i) => {
+          {fileMatches.map((item, i) => {
+            if (item.kind === "app") {
+              return (
+                <button
+                  type="button"
+                  key={`app:${item.app.id}`}
+                  id={optionId(i)}
+                  role="option"
+                  aria-selected={i === fpick}
+                  className={i === fpick ? "slash-item slash-file active" : "slash-item slash-file"}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    chooseApp(item.app);
+                  }}
+                  onMouseEnter={() => setFilePick(i)}
+                >
+                  <span className="slash-app-icon" aria-hidden>
+                    <AppGridIcon />
+                  </span>
+                  <span className="slash-file-name">{item.app.name}</span>
+                  <span className="slash-desc slash-file-dir">{t("apps.appHint")}</span>
+                </button>
+              );
+            }
+            const p = item.path;
             // 文件名在前、目录在后：一屏候选里先扫到的是名字。类型图标 +
             // 名字 + 灰色目录（Cursor 的 @ 菜单同款）—— 候选是"还没选"的
             // 东西，画成色块会和输入框里已经选定的引用混在一起。
@@ -1681,7 +1801,7 @@ export function ComposerDock({
                   if (c) chooseSlash(c);
                 } else {
                   const f = fileMatches[fpick];
-                  if (f) chooseFile(f);
+                  if (f) chooseMention(f);
                 }
                 return;
               }

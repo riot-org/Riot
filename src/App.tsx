@@ -9,6 +9,13 @@ import {
 
 import {
   addProject,
+  type AppInfo,
+  appCreate,
+  appDelete,
+  appSnapshot,
+  appsList,
+  encodeAppForComposer,
+  onAppsChanged,
   browserCloseTab,
   browserNavigate,
   browserNewTab,
@@ -84,6 +91,7 @@ import { trackChatColWidth } from "./lib/chatColWidth";
 import { isModKey, terminalOwnsKey } from "./lib/keys";
 import { planPanelOpen, subscribePanelBrowser } from "./lib/linkIntent";
 import { type PlanState, samePlan, sameTodos, subscribePlanOpen } from "./lib/plan";
+import { titleExcerpt } from "./lib/promptText";
 import { newPresetId } from "./lib/prompts";
 import { inheritedSampling } from "./lib/sampling";
 import { subscribeSessionOpen } from "./lib/sessionLink";
@@ -103,6 +111,19 @@ import {
   TopBar,
   WindowControls,
 } from "./components/chrome";
+import { type AppEditTarget, AppPickDialog, AppRunner, AppsPage } from "./components/AppsPage";
+import { bindApp, boundApp } from "./lib/appBindings";
+import {
+  type OpenAppView,
+  appDirOfIndex,
+  notifyAppsChanged,
+  sameAppDir,
+  subscribeAppFix,
+  subscribeAppMention,
+  subscribeAppsReload,
+  subscribeOpenApp,
+} from "./lib/appsBus";
+import { emitWidgetPrompt } from "./lib/widgetPrompt";
 import {
   EMPTY_WORKBENCH,
   tabId,
@@ -147,6 +168,7 @@ import {
 } from "./lib/sessionList";
 import { Chat } from "./components/Chat";
 import { revealInFileManagerLabel } from "./lib/platform";
+import { subscribeDiskChanged } from "./lib/diskChanged";
 
 /**
  * 布局照着 Codex 桌面端：左侧按项目分组的会话列表（可拖宽、可收起），
@@ -161,6 +183,9 @@ import { revealInFileManagerLabel } from "./lib/platform";
  */
 /** 同时保活的会话树上限。切走不卸 DOM，切回才不是白屏。 */
 const KEEP_CHATS = 4;
+
+/** "盘上的文件可能变了"连着来时，最多这么久推一次 changesRev。 */
+const DISK_BUMP_MS = 1000;
 
 /**
  * 分叉会话的来源：原会话还在就能点回去（落到分叉点那条消息）；删了只剩一句
@@ -267,8 +292,60 @@ export function App() {
       setShowOnboarding(true);
     }
   }, [config]);
-  /** 定时任务页在主区前台（侧栏一级菜单进入，选会话退出）。 */
-  const [schedulePage, setSchedulePage] = useState(false);
+  /**
+   * 主区在前台的是哪一页：会话（chat）、定时任务页、应用页。后两者从侧栏
+   * 一级菜单进入，选会话退出。
+   */
+  const [page, setPage] = useState<"chat" | "schedules" | "apps">("chat");
+  const schedulePage = page === "schedules";
+  const appsPage = page === "apps";
+  /** 主区被整页占用（任务页 / 应用页），会话不在前台。 */
+  const offChat = page !== "chat";
+  /**
+   * 刚换了页、还没画完第一帧。这一拍右侧栏（抽屉 / 任务详情）跟着页面开合
+   * 时不播动画，直接到位：切页是整块换内容，新页面一边出来、主区一边被
+   * 抽屉慢慢让宽，应用库的卡片网格会跟着一帧帧重排，看着是在抽动。
+   *
+   * `[约束]` 必须在渲染里算、和面板尺寸同一次提交上 DOM（见 .shell.page-switch）。
+   * 放到 effect 里再加类就晚了：尺寸先变，过渡已经起跑。
+   */
+  const [settledPage, setSettledPage] = useState(page);
+  const pageSwitching = settledPage !== page;
+  useEffect(() => {
+    if (!pageSwitching) return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setSettledPage(page));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [page, pageSwitching]);
+  /** 应用（应用页的列表、修改会话的归属）。见 components/AppsPage。 */
+  const [apps, setApps] = useState<AppInfo[]>([]);
+  /** 应用页上正在运行的应用。null = 列表。 */
+  const [selectedApp, setSelectedApp] = useState<string | null>(null);
+  /** 别处（对话旁边、对话里的应用）要求看某个应用详情的哪一页。见 AppsPage 的 requested。 */
+  const [appView, setAppView] = useState<{ id: string; view: OpenAppView; seq: number } | null>(null);
+  const reloadApps = useCallback(() => {
+    appsList().then(
+      (list) => {
+        setApps(list);
+        // 对话里的应用卡片、应用更新条不在这棵树上，靠总线跟着重读。
+        notifyAppsChanged();
+      },
+      () => {},
+    );
+  }, []);
+  useEffect(() => {
+    reloadApps();
+  }, [reloadApps]);
+  // 宿主在一轮结束、给改过的应用存完版本之后说一声：应用列表、对话里的应用
+  // 更新条都要等版本存完才读得到（存版本在「一轮结束」之后才开始）。
+  useEffect(() => onAppsChanged(() => reloadApps()), [reloadApps]);
+  // 界面自己改了应用（对话里撤销了一次修改、版本页恢复、信任、开关权限）。
+  useEffect(() => subscribeAppsReload(reloadApps), [reloadApps]);
   /**
    * 切过去之后要定位到的那条消息（分叉会话点回原会话）。`nonce` 让连点
    * 同一条也重新滑一次。切去别的会话就作废 —— 不然那边历史晚到，回来时
@@ -283,12 +360,12 @@ export function App() {
   const clearJump = useCallback(() => setJump(null), []);
   const openAt = useCallback((sessionId: string, messageId: string) => {
     setActive(sessionId);
-    setSchedulePage(false);
+    setPage("chat");
     setJump({ sessionId, messageId, nonce: Date.now() });
   }, []);
   const openSession = useCallback((sessionId: string) => {
     setActive(sessionId);
-    setSchedulePage(false);
+    setPage("chat");
   }, []);
   /** 详情面板正看着的任务。详情占用系统右侧栏（工作台抽屉的位置）。 */
   const [selectedSchedule, setSelectedSchedule] = useState<string | null>(null);
@@ -341,6 +418,57 @@ export function App() {
   const [permPick, setPermPick] = useState<{ id: string; pick: PermissionPick } | null>(null);
   /** 递增一次，改动面板 / 预览抽屉重新读盘。编辑落盘、轮次结束、回退时推。 */
   const [changesRev, setChangesRev] = useState(0);
+  // 盘上可能变了（agent 改了文件、一轮改完、切回窗口）就重新拉应用列表：名称、
+  // 说明、封面、声明的域名都在清单里，agent 随时会改 —— 对话旁边的预览要按新
+  // 声明的域名放行请求，不能等到切去应用页。拉完经 appsBus 通知对话里的
+  // ```app 块（它们拿不到 changesRev）。
+  useEffect(() => {
+    if (changesRev) reloadApps();
+  }, [changesRev, reloadApps]);
+  // 别处报"盘上的文件可能变了"（补丁应用、终端命令跑完、切回窗口），
+  // 也推一次 changesRev。见 lib/diskChanged.ts。
+  //
+  // 切回窗口只认真的离开过：焦点进了页面里的 iframe（回答里的组件）
+  // 也会让 window 失焦，再点回来不算。连着来的按 DISK_BUMP_MS 并成一次 ——
+  // 推一次就是一次 App 重渲染加几次读盘。
+  useEffect(() => {
+    let last = 0;
+    let timer = 0;
+    const bump = () => {
+      const wait = last + DISK_BUMP_MS - Date.now();
+      if (wait > 0) {
+        if (!timer) timer = window.setTimeout(() => ((timer = 0), bump()), wait);
+        return;
+      }
+      last = Date.now();
+      setChangesRev((n) => n + 1);
+    };
+    let away = false;
+    const onBlur = () => {
+      // 失焦那一刻 activeElement 还没换好，下一拍再看焦点去了哪。
+      window.setTimeout(() => {
+        away = !(document.activeElement instanceof HTMLIFrameElement);
+      }, 0);
+    };
+    const onFocus = () => {
+      if (away) bump();
+      away = false;
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") bump();
+    };
+    const off = subscribeDiskChanged(bump);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      off();
+      window.clearTimeout(timer);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
   /** 每个会话的计划（从对话条目派生，由 Chat 上报）。右侧抽屉的计划
    *  面板、标签上的标题都从这里取。 */
   const [plans, setPlans] = useState<Record<string, PlanState>>({});
@@ -401,7 +529,8 @@ export function App() {
   const scheduleDetailOpen = Boolean(
     schedulePage && selectedSchedule && schedules.some((t) => t.id === selectedSchedule),
   );
-  const rightDrawerOpen = Boolean(active && wb.open && !scheduleDetailOpen);
+  // 应用页整页给应用：工作台抽屉不出来（不收起，回到会话时原样还在）。
+  const rightDrawerOpen = Boolean(active && wb.open && !scheduleDetailOpen && !appsPage);
   /** 抽屉还在画面上（含收起动画）。内容要留着，否则是空壳在滑。 */
   const drawerPresent = usePresence(rightDrawerOpen);
   /** 收起动画那 500ms 里，空状态定格在收起前的样子。关掉最后一个标签是
@@ -469,12 +598,10 @@ export function App() {
   const activeSession = sessions.find((s) => s.id === active) ?? null;
   /** 当前会话里模型起的、还在跑的终端数。顶栏终端按钮上的计数。 */
   const agentTermsHere = runningAgentTerms.filter((x) => x.sessionId === active).length;
-  /** 当前会话生效中的权限档，顶栏标记和会话设置弹窗共用。Composer 还没
-   *  上报时退到宿主侧的值；那时它是 plan 的话说明还没有人记得进规划前
-   *  那一档，按最严的算。 */
+  /** 当前会话的权限档，顶栏标记和会话设置弹窗共用。Composer 还没上报时用
+   *  宿主侧的值 —— 宿主那边权限档和在不在规划是分开存的，这里一直是权限档。 */
   const activePermission: PermissionMode | null = activeSession
-    ? (execModes[activeSession.id] ??
-      (activeSession.mode === "plan" ? "default" : activeSession.mode))
+    ? (execModes[activeSession.id] ?? activeSession.mode)
     : null;
   /** 顶栏下拉选了新档 → 排给当前会话的 Composer 落地。 */
   const pickPermission = (m: PermissionMode) => {
@@ -773,7 +900,7 @@ export function App() {
       subscribeSessionOpen((id) => {
         if (!sessions.some((s) => s.id === id)) return false;
         setActive(id);
-        setSchedulePage(false);
+        setPage("chat");
         return true;
       }),
     [sessions],
@@ -962,7 +1089,7 @@ export function App() {
       setSessions((prev) => [...prev, info]);
       setActive(info.id);
       touchSession(info.id);
-      setSchedulePage(false);
+      setPage("chat");
     } catch (e) {
       // 目录被删是可恢复的：问要不要从列表拿掉或另选，别整页「出错了」。
       if (isMissingProjectError(e)) {
@@ -973,6 +1100,213 @@ export function App() {
       noteError(t("app.error.createSession"), e);
     }
   }, [active, noteError, touchSession, t]);
+
+  /**
+   * 修改应用：在用户选的对话里改（和定时任务的「运行在」同一套：某个项目
+   * 的新会话，或一个现有会话）。工作台挂上这个应用的实时预览，边说边看；
+   * 输入框里放好应用块（`@名称`），光标在后面，用户直接说要改什么 —— 应用块
+   * 发给模型时自带目录和「先读 AGENTS.md」，不用再预填一句带路径的话
+   * （docs/APPS_PRODUCT.md §9.3）。`text` 是要跟在应用块后面的话：应用里
+   * sendPrompt 的那句、「让 Riot 修」的报错和日志。都不自动发送。
+   */
+  const editApp = useCallback(
+    async (app: AppInfo, target: AppEditTarget, text?: string) => {
+      // 改之前没记录的改动先收进一版：这一轮改坏了能回到这里。
+      void appSnapshot(app.id).catch(() => {});
+      let sid: string;
+      if (target.kind === "session") {
+        sid = target.id;
+      } else {
+        try {
+          let info = await createSession(target.root);
+          // 选了和全局默认不同的模型：建好就换（和定时任务、「新会话」同一种做法）。
+          const m = target.model;
+          if (m && (m.provider !== info.provider || m.model !== info.model)) {
+            try {
+              await setSessionModel(info.id, m.provider, m.model);
+              info = { ...info, provider: m.provider, model: m.model };
+            } catch {
+              // 会话已经建好了，模型停在创建时的全局默认上。
+            }
+          }
+          setSessions((prev) => [...prev, info]);
+          sid = info.id;
+        } catch (e) {
+          noteError(t("app.error.createSession"), e);
+          return;
+        }
+      }
+      const tab: WorkbenchTab = { kind: "app", appId: app.id, title: app.name };
+      const id = tabId(tab);
+      const put = (st: WorkbenchState): WorkbenchState => ({
+        ...st,
+        tabs: st.tabs.some((x) => tabId(x) === id)
+          ? st.tabs.map((x) => (tabId(x) === id ? tab : x))
+          : [...st.tabs, tab],
+        active: id,
+        open: true,
+      });
+      // 工作台按会话整存整取（见切会话的 effect）：目标不是当前会话时，
+      // 先把标签写进它存着的那份，切过去时一起换上。
+      if (sid === active) setWb(put);
+      else workbenchBySession.current.set(sid, put(workbenchBySession.current.get(sid) ?? EMPTY_WORKBENCH));
+      // 记下这个对话在改它：再回来（包括重启后）工作台里补回它的标签，「+」里排最前。
+      bindApp(sid, app.id);
+      setActive(sid);
+      touchSession(sid);
+      setPage("chat");
+      const chip = encodeAppForComposer({ dir: app.dir, name: app.name, ...(text ? { text } : {}) });
+      // 等会话挂上之后再预填：新会话挂载那一刻就带着 insertText 的话，开发
+      // 模式（StrictMode 挂两次）会插两遍；晚一拍是"已挂好的输入框收到一段
+      // 新文本"，和终端引用同一条路径。
+      window.setTimeout(() => setSchedSnippet(chip), 50);
+    },
+    [active, noteError, t, touchSession],
+  );
+
+  // 对话里就地跑着的应用出错了，点了「让 Riot 修」：应用块和报错填进当前对话的
+  // 输入框（不发送）。
+  useEffect(
+    () => subscribeAppFix((app, text) => setSchedSnippet(encodeAppForComposer({ ...app, text }))),
+    [],
+  );
+
+  /** 在当前对话旁边打开一个应用（工作台「+」菜单、空状态里选的）。 */
+  const openAppTab = useCallback(
+    (app: AppInfo) => openTab({ kind: "app", appId: app.id, title: app.name }),
+    [openTab],
+  );
+
+  /**
+   * 打开一个在改应用的对话时，工作台里没有这个应用的标签就补上。
+   *
+   * 只补标签，不打开抽屉：切个会话抽屉就自己弹出来、把对话挤窄，用户没要。
+   * 抽屉开着的话标签就在那里；关着的话等用户自己打开时它已经在了（工作台
+   * 本来没有选中的标签才选中它，不抢用户正在看的那个）。
+   *
+   * 只在"换到这个对话"那一下做一次：同一次打开里用户自己关掉了这个标签，
+   * 不追着再补。应用列表是异步拉的 —— 还没到就先不算处理过，等它到了再补。
+   */
+  const appRestoredFor = useRef<string | null>(null);
+  useEffect(() => {
+    const sid = activeSession?.id ?? null;
+    if (!sid || appRestoredFor.current === sid) return;
+    const appId = boundApp(sid);
+    if (!appId) {
+      appRestoredFor.current = sid;
+      return;
+    }
+    const app = apps.find((a) => a.id === appId);
+    if (!app) {
+      if (apps.length) appRestoredFor.current = sid; // 列表到了还没有：应用已删
+      return;
+    }
+    appRestoredFor.current = sid;
+    const tab: WorkbenchTab = { kind: "app", appId: app.id, title: app.name };
+    setWb((prev) =>
+      prev.tabs.some((x) => tabId(x) === tabId(tab))
+        ? prev
+        : { ...prev, tabs: [...prev.tabs, tab], active: prev.active ?? tabId(tab) },
+    );
+  }, [activeSession?.id, apps]);
+
+  // 对话里 `@` 了一个应用：和从应用页「修改」进来一样 —— 记下这个对话在用
+  // 它，工作台挂上它的预览。发消息的不一定是当前会话（排队、切走得快），
+  // 不是的话写进它存着的那份工作台，切过去时一起换上。
+  const appsRef = useRef(apps);
+  appsRef.current = apps;
+  useEffect(
+    () =>
+      subscribeAppMention((sid, dir) => {
+        const app = appsRef.current.find((a) => sameAppDir(a.dir, dir));
+        if (!app) {
+          reloadApps();
+          return;
+        }
+        bindApp(sid, app.id);
+        const tab: WorkbenchTab = { kind: "app", appId: app.id, title: app.name };
+        const id = tabId(tab);
+        const put = (st: WorkbenchState): WorkbenchState =>
+          st.tabs.some((x) => tabId(x) === id)
+            ? { ...st, active: id, open: true }
+            : { ...st, tabs: [...st.tabs, tab], active: id, open: true };
+        if (sid === prevSessionId.current) setWb(put);
+        else workbenchBySession.current.set(sid, put(workbenchBySession.current.get(sid) ?? EMPTY_WORKBENCH));
+      }),
+    [reloadApps],
+  );
+
+  /** 工作台「+」菜单 / 空状态里列的应用：这个对话在改的那个排最前，其余按最近修改，最多几个。 */
+  const appChoices = useMemo(() => {
+    const bound = activeSession ? boundApp(activeSession.id) : null;
+    const first = apps.filter((a) => a.id === bound);
+    const rest = apps.filter((a) => a.id !== bound);
+    return [...first, ...rest].slice(0, 6).map((a) => ({ app: a, editing: a.id === bound }));
+  }, [apps, activeSession]);
+  /** 「全部应用…」弹窗：挑一个挂到当前对话旁边。 */
+  const [appPick, setAppPick] = useState(false);
+  const openAppsPage = useCallback(() => {
+    reloadApps();
+    setSelectedApp(null);
+    setAppView(null);
+    setPage("apps");
+  }, [reloadApps]);
+
+  /**
+   * 新建一个空应用，直接去选好的对话里把它做出来。用户先选了位置才建 ——
+   * 在「在哪里」那一步取消，盘上不会留下一个空壳。
+   */
+  const createApp = useCallback(
+    async (target: AppEditTarget) => {
+      try {
+        const app = await appCreate({
+          name: t("apps.untitled"),
+          description: "",
+          source: `<div style="padding:32px;color:var(--text-dim);font-size:14px">${t("apps.templateBody")}</div>`,
+          domains: [],
+          origin: "new",
+        });
+        reloadApps();
+        await editApp(app, target);
+      } catch (e) {
+        noteError(t("host.apps.failed"), e);
+      }
+    },
+    [editApp, noteError, reloadApps, t],
+  );
+
+  const deleteApp = useCallback(
+    (app: AppInfo) => {
+      setConfirm({
+        title: t("apps.deleteTitle", { name: app.name }),
+        body: t("apps.deleteBody"),
+        confirmLabel: t("apps.delete"),
+        action: () =>
+          void appDelete(app.id)
+            .then(() => {
+              setSelectedApp(null);
+              reloadApps();
+            })
+            .catch((e: unknown) => noteError(t("host.apps.failed"), e)),
+      });
+    },
+    [noteError, reloadApps, t],
+  );
+
+  // 对话里的组件「存为应用」之后点「打开」、待确认的应用点「查看并确认」：
+  // 跳到应用页运行它（待确认的在那里先过确认页）。带了 `view` 的是要看详情的
+  // 某一页（对话旁边的应用点了「查看日志」「查看权限」）。
+  const appViewSeq = useRef(0);
+  useEffect(
+    () =>
+      subscribeOpenApp((id, view) => {
+        reloadApps();
+        setSelectedApp(id);
+        setAppView(view ? { id, view, seq: ++appViewSeq.current } : null);
+        setPage("apps");
+      }),
+    [reloadApps],
+  );
 
   /** 分叉先过确认框（共用工作区还是开 worktree），框里点了才真的分。 */
   const forkFrom = useCallback((sessionId: string, messageId: string) => {
@@ -1011,7 +1345,7 @@ export function App() {
       setSessions((prev) => (prev.some((s) => s.id === info.id) ? prev : [...prev, info]));
       setActive(info.id);
       touchSession(info.id);
-      setSchedulePage(false);
+      setPage("chat");
       setForkReq(null);
       const notes = forkNotes(out);
       if (notes.length) {
@@ -1072,11 +1406,15 @@ export function App() {
     }
   }, [newSession, noteError, pickDir, t]);
 
-  /** 会话发出第一条消息后补标题。宿主的 title 来自历史，UI 上要即时。 */
+  /**
+   * 会话发出第一条消息后补标题。宿主那边同时定下同一个首句截断，随后请模型
+   * 按这句话起个名字换上（`sessions_changed` 到了侧栏就跟上）；这里只为发出
+   * 的那一瞬间侧栏不空着。
+   */
   const onFirstMessage = useCallback((sessionId: string, text: string) => {
     setSessions((prev) =>
       prev.map((s) =>
-        s.id === sessionId && !s.title ? { ...s, title: text.slice(0, 40) } : s,
+        s.id === sessionId && !s.title ? { ...s, title: titleExcerpt(text) } : s,
       ),
     );
   }, []);
@@ -1174,6 +1512,12 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (!isModKey(e) || e.altKey || terminalOwnsKey(e.target)) return;
       const k = e.key.toLowerCase();
+      // 应用页上不画工作台抽屉，但 `wb` 原样留着（回到对话时还是原来那几个
+      // 标签）。开关抽屉、关标签的键在那里都不该生效 —— 画面上什么都没变，
+      // 被关掉的却是当前会话看不见的浏览器页和预览。该拦的键照样拦下
+      // （⌘W 不能去关窗口、⌘P 不能去打印）。
+      const drawerHidden = appsPage;
+      const drawerOpen = wb.open && !drawerHidden;
       switch (k) {
         case "n": {
           if (e.shiftKey) return;
@@ -1201,7 +1545,7 @@ export function App() {
           // ⌘T 浏览器（空状态菜单里标着同一个键）。已在前台就收起。
           if (e.shiftKey) return;
           e.preventDefault();
-          if (!activeSession) return;
+          if (!activeSession || drawerHidden) return;
           if (activeKind === "browser") collapseDrawer();
           else openTab({ kind: "browser" });
           return;
@@ -1209,7 +1553,7 @@ export function App() {
           // ⌘⇧G Git 改动。不带 shift 的 ⌘G 留给"查找下一个"这类惯例。
           if (!e.shiftKey) return;
           e.preventDefault();
-          if (!activeSession) return;
+          if (!activeSession || drawerHidden) return;
           if (activeKind === "changes") collapseDrawer();
           else openTab({ kind: "changes" });
           return;
@@ -1218,7 +1562,7 @@ export function App() {
           // "用选区查找"这类惯例。
           if (!e.shiftKey) return;
           e.preventDefault();
-          if (!activeSession) return;
+          if (!activeSession || drawerHidden) return;
           if (activeKind === "files") collapseDrawer();
           else openTab({ kind: "files" });
           return;
@@ -1227,7 +1571,7 @@ export function App() {
           // 直接敲文件名。必须拦下 —— webview 的默认行为是打印。
           if (e.shiftKey) return;
           e.preventDefault();
-          if (!activeSession) return;
+          if (!activeSession || drawerHidden) return;
           openTab({ kind: "files" });
           setTreeFilterFocus((n) => n + 1);
           return;
@@ -1236,7 +1580,7 @@ export function App() {
           // 走 ⌘P 更快，这条留给项目外的文件。
           if (e.shiftKey) return;
           e.preventDefault();
-          if (activeSession) pickAndPreview();
+          if (activeSession && !drawerHidden) pickAndPreview();
           return;
         case "w":
           // 永远拦下，绝不让它冒泡去关窗口。浏览器在前台时关的是当前
@@ -1244,11 +1588,11 @@ export function App() {
           // 情况关激活的工作台标签；空状态收抽屉；没抽屉就收终端；
           // 都没有就静默吃掉（绝不关窗）。
           e.preventDefault();
-          if (wb.open && wb.active === "browser" && browserPages.tabs.length > 0) {
+          if (drawerOpen && wb.active === "browser" && browserPages.tabs.length > 0) {
             closeBrowserPage(browserPages.active);
-          } else if (wb.open && wb.active) {
+          } else if (drawerOpen && wb.active) {
             closeTab(wb.active);
-          } else if (wb.open) {
+          } else if (drawerOpen) {
             collapseDrawer();
           } else {
             setShowTerm((v) => (v ? false : v));
@@ -1273,6 +1617,7 @@ export function App() {
     closeTab,
     browserPages,
     closeBrowserPage,
+    appsPage,
   ]);
 
   /* ── 会话 / 项目操作 ──────────────────────── */
@@ -1424,7 +1769,7 @@ export function App() {
         action: () => {
           // 终端跟着前台会话开在它的目录里。
           setActive(s.id);
-          setSchedulePage(false);
+          setPage("chat");
           setShowTerm(true);
         },
       },
@@ -1595,7 +1940,7 @@ export function App() {
         label: t("app.scheduleMenu.viewLastRun"),
         action: () => {
           setActive(sid);
-          setSchedulePage(false);
+          setPage("chat");
         },
       });
     }
@@ -1623,7 +1968,7 @@ export function App() {
   const scheduleCompose = (snippet: string) => {
     if (!activeSession) return;
     setSchedSnippet(encodePlainForComposer(snippet));
-    setSchedulePage(false);
+    setPage("chat");
   };
 
   /** 任务页「创建」按钮的菜单：手动填表，或交给对话里的 agent。
@@ -1684,6 +2029,13 @@ export function App() {
         },
         { label: t("app.workbench.changes"), action: () => openTab({ kind: "changes" }) },
         { label: t("app.workbench.files"), action: () => openTab({ kind: "files" }) },
+        // 应用和浏览器、文件同一级：挂在对话旁边边用边看。在改的那个标出来。
+        ...appChoices.map(({ app, editing }) => ({
+          label: app.name,
+          hint: editing ? t("apps.editingHint") : t("apps.appHint"),
+          action: () => openAppTab(app),
+        })),
+        { label: t("apps.allApps"), action: () => setAppPick(true) },
       ],
     });
   };
@@ -1741,7 +2093,10 @@ export function App() {
   return (
     <ProjectRootContext.Provider value={activeSession?.root ?? ""}>
     <SessionIdContext.Provider value={activeSession?.id ?? ""}>
-    <div className="shell" data-fullscreen={fullscreen ? "" : undefined}>
+    <div
+      className={pageSwitching ? "shell page-switch" : "shell"}
+      data-fullscreen={fullscreen ? "" : undefined}
+    >
       {/* anchor=end：内层贴壳的**右**缘。侧栏的左缘钉死在窗口左边，
           收起时动的是右缘 —— 内层跟着右缘走，整条侧栏才是被主区往左
           推出屏幕；贴左缘的话它原地不动、只是被从右往左啃掉，而主区
@@ -1770,7 +2125,7 @@ export function App() {
             renaming={renaming}
             onSelect={(id) => {
               setActive(id);
-              setSchedulePage(false);
+              setPage("chat");
               closeSidebarIfMobile();
             }}
             recency={recency}
@@ -1789,10 +2144,17 @@ export function App() {
               collapseDrawer();
               setSelectedSchedule(null);
               setSchedCreating(false);
-              setSchedulePage(true);
+              setPage("schedules");
               closeSidebarIfMobile();
             }}
             schedulesActive={schedulePage}
+            onApps={() => {
+              reloadApps();
+              setSelectedApp(null);
+              setPage("apps");
+              closeSidebarIfMobile();
+            }}
+            appsActive={appsPage}
             missedSchedules={missedSchedules.length}
             onSessionMenu={sessionMenu}
             onProjectMenu={projectMenu}
@@ -1853,7 +2215,7 @@ export function App() {
       <div className="main">
         {/* 任务页不要这条会话工具栏 —— 标题、设置、面板开关管的都是
             会话。侧栏收起时开关由任务页顶部区承接，开着时在侧栏顶栏。 */}
-        {schedulePage ? null : (
+        {offChat ? null : (
           <TopBar
             sidebarOpen={sidebarVisual}
             onToggleSidebar={toggleSidebar}
@@ -1927,9 +2289,43 @@ export function App() {
                 onDismissMissed={dismissAllMissed}
               />
             ) : null}
+            {appsPage ? (
+              <AppsPage
+                apps={apps}
+                selected={selectedApp}
+                requested={appView}
+                onSelect={(id) => {
+                  setSelectedApp(id);
+                  // 用户自己换了地方：之前"去看详情的某一页"的请求作废，不然应用页
+                  // 下次挂载（从对话切回来）会把那一页又打开一遍。
+                  setAppView(null);
+                }}
+                onCreate={createApp}
+                onEdit={(a, target, text) => void editApp(a, target, text)}
+                projects={projects}
+                sessions={sessions}
+                defaultRoot={activeSession?.root ?? projects[0] ?? null}
+                providers={config?.config.providers ?? []}
+                defaultModel={
+                  activeSession?.provider && activeSession.model
+                    ? { provider: activeSession.provider, model: activeSession.model }
+                    : null
+                }
+                onDelete={deleteApp}
+                onChanged={reloadApps}
+                onImported={(a) => {
+                  reloadApps();
+                  setSelectedApp(a.id);
+                }}
+                onError={noteError}
+                refreshKey={changesRev}
+                sidebarOpen={sidebarVisual}
+                onToggleSidebar={toggleSidebar}
+              />
+            ) : null}
             {activeSession ? (
               mountedSessions.map((s) => {
-                const visible = !schedulePage && s.id === activeSession.id;
+                const visible = !offChat && s.id === activeSession.id;
                 const kids = forksBySession.get(s.id);
                 return (
                   <div
@@ -1952,6 +2348,7 @@ export function App() {
                           : setGoneRoot(s.root)
                       }
                       initialMode={s.mode}
+                      initialPlanning={s.planning}
                       initialMultitask={s.multitask}
                       sessionProvider={s.provider ?? ""}
                       sessionModel={s.model ?? ""}
@@ -1966,7 +2363,7 @@ export function App() {
                       onPermissionChange={(m) =>
                         setExecModes((prev) => (prev[s.id] === m ? prev : { ...prev, [s.id]: m }))
                       }
-                      execMode={execModes[s.id] ?? (s.mode === "plan" ? "default" : s.mode)}
+                      execMode={execModes[s.id] ?? s.mode}
                       onFirstMessage={onFirstMessage}
                       onSessionEmptied={onSessionEmptied}
                       onAgentBrowser={() => {
@@ -1982,6 +2379,9 @@ export function App() {
                         const abs = looksAbsPath(p)
                           ? p
                           : `${s.root.replace(/[\\/]+$/, "")}/${p}`;
+                        // 开的是应用的源码：对话里那张卡下面已经在就地跑它了
+                        // （见 ToolCard），右侧不再开一个画错的网页预览。
+                        if (appDirOfIndex(abs)) return;
                         openFilePreview(abs);
                       }}
                       onFork={(messageId) => forkFrom(s.id, messageId)}
@@ -2005,7 +2405,7 @@ export function App() {
                   </div>
                 );
               })
-            ) : !schedulePage ? (
+            ) : !offChat ? (
               <Welcome
                 projects={projects}
                 missing={missing}
@@ -2122,7 +2522,7 @@ export function App() {
             onOpenSession={(id) => {
               setActive(id);
               setSelectedSchedule(null);
-              setSchedulePage(false);
+              setPage("chat");
             }}
           />
         ) : schedulePage && schedCreating ? (
@@ -2232,6 +2632,12 @@ export function App() {
                 onChanges={() => openTab({ kind: "changes" })}
                 onBrowser={() => openTab({ kind: "browser" })}
                 onFiles={() => openTab({ kind: "files" })}
+                apps={appChoices.map(({ app, editing }) => ({ id: app.id, name: app.name, editing }))}
+                onApp={(id) => {
+                  const app = apps.find((a) => a.id === id);
+                  if (app) openAppTab(app);
+                }}
+                onAllApps={() => setAppPick(true)}
               />
             ) : null}
             {/* 浏览器和改动只在前台时挂载：浏览器切走要停帧流（宿主
@@ -2284,6 +2690,30 @@ export function App() {
             ) : null}
             {/* 子 agent 的只读会话。只挂激活的那个：切走就卸，回来重拉 ——
                 一个子 agent 的会话几十 KB，重拉比保活一排轮询便宜。 */}
+            {activeTab?.kind === "app" && shownKind === "app"
+              ? (() => {
+                  const app = apps.find((a) => a.id === activeTab.appId);
+                  return app ? (
+                    <div className="wb-app">
+                      <AppRunner
+                        key={`app:${activeSession.id}:${app.id}`}
+                        app={app}
+                        surface="side"
+                        refreshKey={changesRev}
+                        // 挂在对话旁边：和对话里的组件一样，作为这个对话的下一条消息发出。
+                        onPrompt={emitWidgetPrompt}
+                        onChanged={reloadApps}
+                        // 让 Riot 修：应用块和报错填进这个对话的输入框（不发送）。
+                        onFix={(text) =>
+                          setSchedSnippet(encodeAppForComposer({ dir: app.dir, name: app.name, text }))
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <div className="plan-panel plan-panel-none">{t("apps.noMatch")}</div>
+                  );
+                })()
+              : null}
             {activeTab?.kind === "subagent" && shownKind === "subagent" ? (
               <SubagentPanel
                 key={`subagent:${activeSession.id}:${activeTab.agentId}`}
@@ -2319,7 +2749,23 @@ export function App() {
       </SlidePanel>
 
       {/* 钉在窗口右上角。任务页没有这条会话工具栏，开关也不露。 */}
-      {schedulePage ? null : windowControls}
+      {offChat ? null : windowControls}
+
+      {appPick && activeSession ? (
+        <AppPickDialog
+          apps={apps}
+          editingId={boundApp(activeSession.id)}
+          onPick={(app) => {
+            setAppPick(false);
+            openAppTab(app);
+          }}
+          onManage={() => {
+            setAppPick(false);
+            openAppsPage();
+          }}
+          onClose={() => setAppPick(false)}
+        />
+      ) : null}
 
       {showOnboarding && config ? (
         <Onboarding

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { extractSlashSpans, isLongPaste, promptToSegs, type Seg, segsToPrompt } from "./promptText";
+import {
+  extractSlashSpans,
+  isLongPaste,
+  promptToSegs,
+  type Seg,
+  segsToPrompt,
+  titleExcerpt,
+} from "./promptText";
 
 describe("isLongPaste", () => {
   it("folds pastes of 20+ lines or 2000+ characters", () => {
@@ -90,5 +97,59 @@ describe("promptToSegs：文本 → 块只有这一个入口", () => {
     for (const segs of cases) {
       expect(chips(promptToSegs(segsToPrompt(segs), { slashNames }))).toEqual(chips(segs));
     }
+  });
+});
+
+describe("应用块", () => {
+  it("发出去展开成应用目录和说明，原位不动", () => {
+    const out = segsToPrompt([
+      { kind: "text", value: "看看 " },
+      { kind: "app", value: "/data/apps/app-x1", label: "K线" },
+      { kind: "text", value: " 的均线怎么算的" },
+    ]);
+    expect(out).toBe(
+      "看看 the Riot app “K线” (/data/apps/app-x1 — read its AGENTS.md first; to show it, write a ```app block containing this directory) 的均线怎么算的",
+    );
+  });
+
+  it("早先没有展示说明的标记也认得回来", () => {
+    expect(promptToSegs("看 the Riot app “K” (/a/apps/app-1 — read its AGENTS.md first) 吧")).toEqual([
+      { kind: "text", value: "看 " },
+      { kind: "app", value: "/a/apps/app-1", label: "K" },
+      { kind: "text", value: " 吧" },
+    ]);
+  });
+});
+
+describe("应用块往返", () => {
+  it("发出去的标记认得回来（气泡、放回输入框）", () => {
+    const segs: Seg[] = [
+      { kind: "text", value: "对比 " },
+      { kind: "app", value: "/Users/me/Library/Application Support/riot/apps/app-1", label: "K 线" },
+      { kind: "text", value: " 和 " },
+      { kind: "elem", value: "#chart", label: "图表" },
+    ];
+    expect(promptToSegs(segsToPrompt(segs))).toEqual(segs);
+  });
+});
+
+describe("titleExcerpt：会话标题的首句截断", () => {
+  // 和宿主的 title_excerpt 同一条规则（crates/riot-kernel/src/session.rs）。
+  // 两边不一样的话，发出第一句的瞬间侧栏会先闪一下给模型看的那串标记。
+  it("应用块换成 @名称，不露出给模型看的标记和路径", () => {
+    const sent = segsToPrompt([
+      { kind: "app", label: "看盘程序", value: "/Users/u/Library/Application Support/riot/apps/kanpan" },
+      { kind: "text", value: " 把当前demo改成正式应用" },
+    ]);
+    expect(sent).toContain("the Riot app");
+    expect(titleExcerpt(sent)).toBe("@看盘程序 把当前demo改成正式应用");
+  });
+
+  it("去首尾空白，取前 40 个字符；空的没有标题", () => {
+    expect(titleExcerpt("  你好，世界  ")).toBe("你好，世界");
+    expect(titleExcerpt("一".repeat(50))).toBe("一".repeat(40));
+    expect(titleExcerpt("   ")).toBeNull();
+    // 按码点截：表情不会被截成半个。
+    expect(titleExcerpt("😀".repeat(50))).toBe("😀".repeat(40));
   });
 });

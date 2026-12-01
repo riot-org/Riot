@@ -1,6 +1,6 @@
 //! 宿主侧的权限闸：决策链算出 allow/ask/deny 之后，ask 那一支在这里
 //! 落地 —— 弹窗、挂起回合（主 agent）或原地等待加超时（子 agent）、
-//! Auto 模式的判危竞速，以及"总是允许"的落实。
+//! 「自动」档的判危竞速，以及"总是允许"的落实。
 //!
 //! 从 session.rs 拆出来的独立职责。会话只负责在每轮开工时装配
 //! [`HostGate`]（共享 rules/mode 的活引用），其余都发生在这里。
@@ -214,9 +214,12 @@ pub(crate) struct HostGate {
     /// 和 Session.rules 是同一份。"总是允许"写进这里，同一轮内的
     /// 下一次调用立即生效。
     pub(crate) rules_live: Arc<Mutex<Vec<PermissionRule>>>,
-    /// 和 Session.mode 是同一份。批准计划把模式切到执行档之后，
-    /// 同一轮的下一个工具调用就要按新模式判定。
+    /// 和 Session.mode 是同一份：权限档。用户在轮次中间换了档，同一轮的
+    /// 下一个工具调用就要按新档判定。
     pub(crate) mode_live: Arc<Mutex<PermissionMode>>,
+    /// 和 Session.planning 是同一份：在不在规划。用户在 SwitchMode 的卡片上点了
+    /// 「切换」，同一轮的下一个工具调用就要按新的工作方式判定。
+    pub(crate) planning_live: Arc<Mutex<bool>>,
     pub(crate) cwd: std::path::PathBuf,
     /// 等用户回应的上限，来自配置。见 `crate::session` 的 ASK_TIMEOUT_RANGE。
     /// 只管不挂起的那几条闸（子 agent）。
@@ -231,9 +234,9 @@ pub(crate) struct HostGate {
     /// PreToolUse hooks。deny 一票否决、ask 强制询问、allow 只把
     /// "要问"升级成"放行" —— 内置决策链的 Deny 不可被 hook 压过。
     pub(crate) hooks: Arc<crate::hooks::HookEngine>,
-    /// Auto 模式的判危分类器。没配便宜档模型时是
+    /// 「自动」档的判危分类器。没配便宜档模型时是
     /// [`riot_protocol::permission::NoClassifier`]（永远 Hold），
-    /// Auto 模式于是退化成 Default —— 不会静默放行。
+    /// 该问的照常弹给用户 —— 不会静默放行。
     pub(crate) classifier: Arc<dyn riot_protocol::permission::SafetyClassifier>,
     /// 弹窗预览要读盘：Delete 的预览是**要删掉的正文**前若干行，只给
     /// 路径等于让用户盲签。和工具用的是同一个抽象，不在这里直接碰 std::fs。
@@ -302,6 +305,7 @@ impl PermissionGate for HostGate {
         let rules = RuleSet::new(self.rules_live.lock().await.clone());
         let mut ctx = self.ctx.clone();
         ctx.mode = PermissionModeState(Some(*self.mode_live.lock().await));
+        ctx.planning = *self.planning_live.lock().await;
 
         let decided = riot_permissions::decide(tool, input, &ctx, &rules);
 
@@ -464,6 +468,7 @@ impl HostGate {
             ctx: self.ctx.clone(),
             rules_live: Arc::clone(&self.rules_live),
             mode_live: Arc::clone(&self.mode_live),
+            planning_live: Arc::clone(&self.planning_live),
             cwd: self.cwd.clone(),
             ask_timeout: self.ask_timeout,
             suspendable: false,
@@ -486,16 +491,35 @@ impl HostGate {
         if updates.is_empty() {
             return;
         }
-        // 模式切换先落。用户在 SwitchMode 的卡片上点「切换」之后，模型的
-        // **下一个**工具调用就要按新模式判定 —— check() 每次都从 mode_live
-        // 现读，这里写完立即可见。
+        // 工作方式 / 权限档的切换先落。用户在 SwitchMode 的卡片上点「切换」
+        // 之后，模型的**下一个**工具调用就要按新的判定 —— check() 每次都从
+        // mode_live / planning_live 现读，这里写完立即可见。
         for u in &updates {
-            if let riot_protocol::permission::PermissionUpdate::SetMode { mode, .. } = u {
-                *self.mode_live.lock().await = *mode;
-                tracing::info!(mode = ?mode, "权限模式已切换（用户在卡片上同意）");
-                // 告诉界面。不发的话 composer 还显示「规划模式」，而宿主
-                // 已经按新档放行 —— 显示得比实际更严是最坏的一种错。
-                let _ = self.sink.send(AgentEvent::ModeChanged { mode: *mode });
+            use riot_protocol::permission::PermissionUpdate;
+            let changed = match u {
+                // 进 / 出规划。权限档不动：那是用户的事。
+                PermissionUpdate::SetPlanning { on, .. } => {
+                    *self.planning_live.lock().await = *on;
+                    true
+                }
+                // 旧写法：规划挤在权限档里。`Plan` 当成"进规划"，别的是换档。
+                PermissionUpdate::SetMode { mode, .. } => {
+                    if *mode == PermissionMode::Plan {
+                        *self.planning_live.lock().await = true;
+                    } else {
+                        *self.mode_live.lock().await = *mode;
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                let mode = *self.mode_live.lock().await;
+                let planning = *self.planning_live.lock().await;
+                tracing::info!(?mode, planning, "工作方式已切换（用户在卡片上同意）");
+                // 告诉界面。不发的话 composer 还显示「规划模式」，而内核
+                // 已经放行编辑 —— 显示得比实际更严是最坏的一种错。
+                let _ = self.sink.send(AgentEvent::ModeChanged { mode, planning });
             }
         }
         apply_remember(&mut *self.rules_live.lock().await, updates);
@@ -575,7 +599,7 @@ impl HostGate {
         // 这里等的是**用户**，用真实时钟而不是注入的 Clock。黄金回放里
         // 走不到这条路径（那些用例不弹窗），注入只会多一层没人用的间接。
         //
-        // Auto 模式下弹窗和判危并行跑，先有结果的算（见 classify_race）。
+        // 「自动」档下弹窗和判危并行跑，先有结果的算（见 classify_race）。
         tokio::pin!(rx);
         let answer = match self
             .classify_race(tool, input, &reason, &mut rx, cancel)
@@ -596,7 +620,7 @@ impl HostGate {
             // 回归：这一支曾经和 Pending 一样返回"继续等"，于是下面又对同一个
             // receiver `timeout(&mut rx)` poll 了一次 —— 而 oneshot 取空之后
             // 再 poll 是 `panic!("called after complete")`，不是返回 Err。
-            // 触发条件很日常:Auto 模式 + Bash 这类实现了 classifier_input 的
+            // 触发条件很日常:「自动」档 + Bash 这类实现了 classifier_input 的
             // 工具 + 用户在判危模型返回之前点了"允许"。那一 panic 会让整轮
             // 连 Done 都发不出去，会话永久卡在"忙"。
             RaceOutcome::Answered(resp) => resp,
@@ -716,7 +740,7 @@ impl HostGate {
         }
     }
 
-    /// Auto 模式：判危与弹窗竞速。
+    /// 「自动」档：判危与弹窗竞速。
     ///
     /// `[约束]` 竞速期间从 `rx` 里取出来的答案必须由 [`RaceOutcome::Answered`]
     /// 交回调用方。丢掉它（哪怕只是 `_ = &mut *rx`）会留下两个坑:调用方
@@ -727,10 +751,12 @@ impl HostGate {
     ///
     /// # 三道闸
     ///
-    /// 1. **模式**：只有 [`PermissionMode::Auto`]。
-    /// 2. **理由**：只有 `yields_to_bypass()` 为真的询问。安全检查和用户
-    ///    亲手写的 ask 规则对它免疫 —— 和 bypass 模式共用同一个谓词，
-    ///    不是另立一套。**这是整个 Auto 模式的安全边界。**
+    /// 1. **权限档**：只有「自动」（[`PermissionMode::BypassPermissions`]）。
+    ///    「每次询问」的人就是要自己看每一个；「全部放行」根本不会问到这里。
+    ///    「自动」平时也问不到这里（例行询问在决策链里就放行了），问到这里的
+    ///    例行询问只有一种来历：这个会话没有沙箱，命令没有东西兜着。
+    /// 2. **理由**：只有例行询问（`is_routine_ask()`）。安全检查、用户亲手写
+    ///    的 ask 规则、hook、提问对它免疫。**这是小模型判危的安全边界。**
     /// 3. **工具**：只有覆盖了 `classifier_input()` 的工具。没覆盖的返回
     ///    None，等于"这个工具不打算被自动判"，照常问人。
     ///
@@ -749,12 +775,12 @@ impl HostGate {
         rx: &mut std::pin::Pin<&mut oneshot::Receiver<PermissionResponse>>,
         cancel: &CancellationToken,
     ) -> RaceOutcome {
-        if *self.mode_live.lock().await != PermissionMode::Auto {
+        if *self.mode_live.lock().await != PermissionMode::BypassPermissions {
             return RaceOutcome::Pending;
         }
-        // 这一行是安全边界。改成 `true` 会让 Auto 模式能自动放行写 SSH
+        // 这一行是安全边界。改成 `true` 会让便宜档模型能替用户批准写 SSH
         // 密钥和 shell 启动脚本 —— 而全套测试里只有守着它的那几个会红。
-        if !reason.yields_to_bypass() {
+        if !reason.is_routine_ask() {
             return RaceOutcome::Pending;
         }
         let Some(what) = tool.classifier_input(input) else {
@@ -781,7 +807,7 @@ impl HostGate {
         tracing::info!(
             tool = tool.name(),
             confidence,
-            "判危通过，自动放行（Auto 模式）"
+            "判危通过，自动放行"
         );
         RaceOutcome::Classified(DecisionReason::Classifier { confidence })
     }

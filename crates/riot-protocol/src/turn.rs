@@ -180,15 +180,18 @@ pub struct TurnLimits {
 pub struct TurnConfig {
     /// 主模型端点。
     pub model: ModelEndpoint,
-    /// 只读侦察子 agent 的便宜档;也用于 Auto 模式的判危分类器。
+    /// 只读侦察子 agent 的便宜档;也用于「自动」档的判危分类器。
     /// None = 跟主模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cheap_model: Option<ModelEndpoint>,
     pub web: WebSetup,
     pub vision: VisionSetup,
     pub limits: TurnLimits,
-    /// 会话权限模式。
+    /// 会话的权限档（动手之前问不问）。
     pub mode: PermissionMode,
+    /// 会话在不在规划模式。和权限档是两个维度。
+    #[serde(default)]
+    pub planning: bool,
     /// 会话内累积的权限规则("总是允许"等)。
     #[serde(default)]
     pub rules: Vec<PermissionRule>,

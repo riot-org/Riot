@@ -548,6 +548,11 @@ html[data-host='web'] *::-webkit-scrollbar {
   transition-duration: 0.05s;
 }
 
+/* 容器在变形（面板开合、改尺寸）时直接消失，不淡出：见 main.tsx 的 hideNow。 */
+.riot-osb.snap {
+  transition: none;
+}
+
 html,
 body,
 #root {
@@ -895,9 +900,13 @@ pre {
    - 拖窗口：App 的 fit() 每次 resize 都 clamp 右侧面板宽度（见那处
      注释），慢一拍的话面板右缘会被 .shell 的 overflow 裁掉。
    两个开关都已经在 DOM 上了（Resizer 自己挂 .dragging，窗口那个由
-   App 在 resize 时打在 html 上），CSS 直接读，不用再走一轮 React。 */
+   App 在 resize 时打在 html 上），CSS 直接读，不用再走一轮 React。
+   另外切页那一拍右侧栏也不过渡（.page-switch，理由见 App 的
+   pageSwitching）。左侧栏不在此列，它的开合不跟着页面走。 */
 .shell:has(.rz.dragging) .slide-panel,
 .shell:has(.rz.dragging) .slide-panel > .slide-panel-inner,
+.shell.page-switch .slide-panel.rail,
+.shell.page-switch .slide-panel.rail > .slide-panel-inner,
 html[data-resizing] .slide-panel,
 html[data-resizing] .slide-panel > .slide-panel-inner {
   transition: none;
@@ -2434,6 +2443,14 @@ html[data-host='web'] body {
   padding: 24px;
   background: var(--bg);
   overflow-y: auto;
+}
+
+/* 空状态里「应用」那一组的小标题。 */
+.wb-empty-caption {
+  margin: 10px 0 2px;
+  padding: 0 10px;
+  font-size: 11px;
+  color: var(--text-faint);
 }
 
 .wb-empty-item {
@@ -4728,6 +4745,23 @@ html[data-host='web'] body {
   --chip-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.3'%3E%3Ccircle cx='8' cy='8' r='3'/%3E%3Cpath d='M8 1v2.4M8 12.6V15M1 8h2.4M12.6 8H15' stroke-linecap='round'/%3E%3C/svg%3E");
 }
 
+/* 应用块：`@` 选中的应用（见 promptText 的 `app`）。和文件引用同一档中性
+   底色，图标换成应用的四方格。 */
+.chip-app {
+  color: var(--text-soft);
+  background: var(--lift-2);
+  border: 1px solid transparent;
+  --chip-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.3'%3E%3Crect x='2.5' y='2.5' width='4.5' height='4.5' rx='1.2'/%3E%3Crect x='9' y='2.5' width='4.5' height='4.5' rx='1.2'/%3E%3Crect x='2.5' y='9' width='4.5' height='4.5' rx='1.2'/%3E%3Crect x='9' y='9' width='4.5' height='4.5' rx='1.2'/%3E%3C/svg%3E");
+}
+
+/* `@` 菜单里应用候选的图标：和文件图标同宽，对齐名字。 */
+.slash-app-icon {
+  display: inline-flex;
+  width: 16px;
+  justify-content: center;
+  color: var(--text-dim);
+}
+
 /* 粘贴块：一大段粘贴收成的块（见 promptText 的 `paste`）。点一下还原成文字。 */
 .chip-paste {
   color: var(--text-soft);
@@ -6900,6 +6934,23 @@ body.file-dragging.file-drop-hot * {
 }
 
 /* 头部里的树开关：开着时常亮，和其它两个瞬时动作的按钮区分开。 */
+/* 预览的手动刷新：点一下图标转一圈。 */
+.preview-refresh-spin {
+  animation: preview-refresh-spin 0.5s var(--ease-out);
+}
+
+@keyframes preview-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-refresh-spin {
+    animation: none;
+  }
+}
+
 .preview-panel-head .icon.on {
   color: var(--text);
   background: var(--bg-nav-active);
@@ -7686,6 +7737,9 @@ button.chip-ref.clickable:hover,
 }
 
 .pane-head h1 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
   font-size: 20px;
   font-weight: 600;
@@ -7774,6 +7828,12 @@ button.chip-ref.clickable:hover,
   gap: 5px;
   font-size: 13px;
   color: var(--text);
+}
+
+.set-row-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .set-row-desc {
@@ -12158,6 +12218,54 @@ button.field-slider-state:hover {
   color: var(--danger);
 }
 
+/* 组件要联网取数（riot.fetch）：问用户同不同意这个域名。和代码块底部
+   的确认条同一档：一行字 + 两个小按钮，不弹窗。 */
+.widget-consent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-card);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.widget-consent-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 「存为应用」借用同意条的版式：一行输入 + 两个小按钮，在标题条下面。 */
+.widget-save {
+  margin: 0 0 8px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+
+.widget-save .widget-consent-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.widget-save-name {
+  width: 220px;
+  font-size: 12px;
+  padding: 3px 8px;
+}
+
+.widget-save-hint {
+  color: var(--text-faint);
+}
+
+.widget-save-error {
+  color: var(--danger);
+}
+
 /* 组件还在写：一行占位，不刷源码。 */
 .widget-pending {
   display: flex;
@@ -12291,6 +12399,10 @@ button.field-slider-state:hover {
 
 /* 「运行」和复制同一档：都是代码块的附属操作，不抢代码本身的视线。
    图标和字之间同样 4px。 */
+.codeblock-run {
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+
 .codeblock-run svg {
   flex: none;
 }
@@ -12303,6 +12415,16 @@ button.field-slider-state:hover {
 .codeblock-run:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* 补丁应用中：前 300ms 外观不变（快的话根本看不到），慢了才淡下去，
+   淡入淡出都带过渡，不会一闪。见 PatchApply.tsx 的 slow。 */
+.codeblock-run[aria-busy='true'] {
+  cursor: progress;
+}
+
+.codeblock-run[data-slow] {
+  opacity: 0.45;
 }
 
 .codeblock-run:disabled:hover {
@@ -14324,6 +14446,1922 @@ button.ctx-cat-line:focus-visible {
 }
 
 /* ── 定时任务页（主区） ─────────────────────── */
+
+/* ── 应用页（AppsPage）。列表态沿用 sp-* 版式；运行态整页给应用。 ── */
+.apps-page.running {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-bar {
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.app-bar-back,
+.app-bar-name,
+.app-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.app-bar-back:hover,
+.app-bar-name:hover,
+.app-bar-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.app-bar-name {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-bar-rename {
+  font-size: 13px;
+  padding: 3px 8px;
+  width: 220px;
+}
+
+.app-bar-spacer {
+  flex: 1;
+  align-self: stretch;
+}
+
+.app-bar-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 返回：箭头和文字一样重，左边少留一点 —— 视觉上贴着按钮边，不是空着一块。 */
+.app-bar-back {
+  gap: 3px;
+  padding-left: 5px;
+  font-size: 13px;
+}
+
+.app-bar-back svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.app-bar-btn.primary {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+/* 运行页顶栏上的应用名：只是标题，不是按钮（返回键在它左边）。 */
+.app-bar-title {
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 「修改」加一个小箭头（EditButton）：两个键贴在一起，中间一道缝。主键直接去
+   上次修改用的对话，箭头是「在别处修改…」。 */
+.app-split {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 1px;
+}
+
+.app-split > :first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.app-split > .caret {
+  padding: 0 7px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* 详情页头部的两个键有边：叠掉中间那一道，不然缝两边各一条线显得粗。 */
+.app-split.in-hero {
+  gap: 0;
+}
+
+.app-split.in-hero > .caret {
+  margin-left: -1px;
+  padding: 0 9px;
+}
+
+.app-split > .caret svg {
+  width: 10px;
+  height: 10px;
+}
+
+.app-bar-btn.danger:hover {
+  color: var(--danger);
+}
+
+.app-bar-menu {
+  position: relative;
+}
+
+.app-versions {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  width: 300px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+
+/* 「在哪里修改」弹层：挂在「修改」按钮下面，内容和定时任务的「运行于」同一套。 */
+.app-edit-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  width: 340px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.app-edit-title {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.app-edit-pop .sp-picker {
+  max-width: 70%;
+}
+
+/* 应用上方的一条说明（AppNotice）：出错了、有权限被关着、权限有变化。钉在应用
+   上面不随它滚；左边一句话，右边几个键。颜色只在左缘那一道和底色上淡淡地
+   带一点 —— 它是说明，不该比应用本身还抢眼。 */
+.app-notice {
+  --notice-c: var(--text-faint);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 8px 10px 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--notice-c) 26%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--notice-c) 6%, var(--bg-card));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.app-notice.bad {
+  --notice-c: var(--danger);
+}
+
+.app-notice.warn {
+  --notice-c: var(--warn);
+}
+
+.app-notice.info {
+  --notice-c: var(--accent);
+}
+
+.app-notice-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  /* 报错原文可能很长（一整段栈）：最多三行，全文在「让 Riot 修」带走的那段里。 */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.app-notice-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-notice .app-btn {
+  height: 26px;
+  padding: 0 10px;
+}
+
+@media (max-width: 640px) {
+  .app-notice {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .app-notice-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
+
+/* ── 确认页（AppConsent）：导入之后、打开一个还没确认过的应用时占满运行区。
+   居中的一栏：应用是谁、信任之后它能做什么、两个键。 ── */
+.app-confirm {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 24px 40px;
+}
+
+.app-confirm-inner {
+  max-width: 600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding-bottom: 24px;
+}
+
+/* 带上父级：.app-cover 自己写着 width: 100%，写在后面，同权重会盖过这里。 */
+.app-confirm-head .app-confirm-cover {
+  flex: none;
+  width: 132px;
+  aspect-ratio: 16 / 10;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.app-confirm-cover .app-cover-glyph {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  font-size: 20px;
+}
+
+.app-confirm-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.app-confirm-name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.app-confirm-desc,
+.app-confirm-origin {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.app-confirm-origin {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.app-confirm-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* 确认页的行比权限页的松：说明是整段话（后台服务实际能做什么），要读得下去。 */
+.app-confirm .app-item {
+  align-items: flex-start;
+}
+
+.app-confirm .app-item-desc {
+  color: var(--text-dim);
+}
+
+.app-confirm-domains {
+  overflow-wrap: anywhere;
+}
+
+.app-confirm-more {
+  padding: 0 2px;
+  border: none;
+  background: none;
+  font-size: 12px;
+  color: var(--accent-text);
+}
+
+.app-confirm-more:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+.app-confirm-note {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-faint);
+}
+
+.app-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+/* 后台服务不在沙箱里跑的那句警告：整段说明里唯一要用颜色喊出来的。 */
+.app-scope-warn {
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.app-edit-hint {
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.app-edit-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.app-version-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* 一版两行：说明（哪个对话里改的 / 回到了哪一版），下面淡色时间。 */
+.app-version-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-version-msg {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-version-when {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.app-versions-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* 对话里的 ```app：和组件同一种卡片，高度跟内容走。 */
+/* 应用上方的说明条在组件框外面（和 .widget-body 平级），边距得自己留，和下面
+   组件的内边距对齐；底下那段间距交给组件框的上内边距。 */
+.app-inline-body > .app-notice {
+  margin: 12px 14px 0;
+}
+
+/* 整块只有一条说明（待确认的应用不运行）：底下也要留边。 */
+.app-inline-body > .app-notice:last-child {
+  margin-bottom: 12px;
+}
+
+.app-inline-body .widget-body {
+  padding: 12px 14px;
+}
+
+.app-inline-missing {
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* ── 应用更新条（AppUpdateBar）：一轮结束时挂在这一轮末尾。一行：哪个应用存了
+   新版本、撤销；这一轮动了权限的话下面多一行说动了什么。它是这一轮的收尾，
+   不是一条消息 —— 比正文小一号、淡一档，一条细边框住。 ── */
+.app-updates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.app-update {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--lift-1);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.app-update-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.app-update-name {
+  flex: none;
+  max-width: 50%;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-update-name:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+.app-update-text {
+  min-width: 0;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-update.undone .app-update-text {
+  color: var(--text-faint);
+}
+
+.app-update-spacer {
+  flex: 1;
+}
+
+.app-update-act {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.app-update-act:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 权限变化那一行：这是要让用户看到的，字是正文色。 */
+.app-update-perms {
+  padding-right: 4px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.app-update-error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* 工作台里的应用标签（修改应用的会话里，边说边看）。 */
+.wb-app {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 应用本身：铺满工具栏以下（WidgetFrame 的 fill 模式）。 */
+.app-runner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* 四边一样：上边小了，卡片式的应用看着是贴着工具栏往上挤。 */
+  padding: 16px;
+}
+
+.app-runner-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.widget-body.widget-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* 对话里的组件框自带一圈内边距（和代码块对齐）；应用铺满时外层
+     .app-runner 已经留了边，两层叠起来每边近 30px，卡片式的应用看着
+     像缩在中间。这里不再加。 */
+  padding: 0;
+}
+
+/* 工作台抽屉本来就窄：应用离边 8px 就够，别再吃宽度。 */
+.wb-app .app-runner {
+  padding: 8px;
+}
+
+.widget-fill .widget-frame {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+/* 「全部应用…」的选择框：搜索 + 列表，挑中的挂到当前对话旁边。 */
+.app-picker {
+  width: min(480px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+}
+
+.app-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.app-picker-manage {
+  padding: 3px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.app-picker-manage:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.app-picker-list {
+  max-height: 50vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+}
+
+.app-row:hover {
+  background: var(--bg-hover);
+}
+
+.app-row-name {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.app-row-desc {
+  grid-column: 1;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.app-row-when {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+/* ── 应用库：卡片网格（docs/APPS.md §5） ──
+   页面比设置页宽：卡片要排得开，三四列才像一个"库"。 */
+.sp-inner.app-gallery-inner {
+  max-width: 1040px;
+}
+
+/* 应用库把搜索框和「导入」「新建」放在同一行（定时任务页是分两行的）：
+   三样按内容撑高的话搜索框高出一截，统一钉成一个高度。 */
+.app-gallery-inner .sp-bar > .sp-search,
+.app-gallery-inner .sp-bar .sp-clear,
+.app-gallery-inner .sp-bar .sp-create {
+  box-sizing: border-box;
+  height: 32px;
+}
+
+.app-gallery-inner .sp-bar > .sp-search {
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+
+.app-gallery-inner .sp-bar .sp-clear,
+.app-gallery-inner .sp-bar .sp-create {
+  padding: 0 12px;
+  border-radius: 8px;
+}
+
+.app-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 16px;
+  margin-top: 6px;
+}
+
+.app-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-card);
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-1) var(--ease-out),
+    transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+/* 悬停是"抬起来"，不是换底色：封面占了卡片一半，底色一变下半张像另一块。 */
+.app-card:hover {
+  background: var(--bg-card);
+  border-color: var(--border-strong);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px -16px var(--shadow-color-strong);
+}
+
+.app-card:active {
+  transform: translateY(0);
+}
+
+.app-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 卡片菜单的「⋯」：点卡片是打开，管理的事（修改、详情、导出、删除）收在这里。
+   压在封面右上角，鼠标到了卡片上、键盘走到它上面才露出来；触屏没有悬停，一直
+   露着。和「更换封面」一样压在图上，不跟主题走。 */
+.app-card-more {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  border-radius: 8px;
+  background: rgb(20 20 20 / 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #fff;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+.app-card:hover .app-card-more,
+.app-card:focus-within .app-card-more,
+.app-card-more[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.app-card-more:hover:not(:disabled) {
+  background: rgb(20 20 20 / 0.82);
+  border-color: rgb(255 255 255 / 0.4);
+}
+
+@media (hover: none) {
+  .app-card-more {
+    opacity: 1;
+  }
+}
+
+/* 封面。应用自带的图直接铺；没有的画一张占位：很淡的两团主题色晕在沉下去
+   的底上，中间一枚"应用图标"（圆角方块 + 名称首字）。颜色由 id 算出的
+   色相（--app-hue）定，同一个应用每次一样。早先是整张高饱和渐变加一个大
+   字母 —— 一屏卡片各喊各的颜色，名称和说明反而读不进去。 */
+.app-cover {
+  display: block;
+  width: 100%;
+  object-fit: cover;
+  background: var(--bg-side);
+}
+
+.app-cover-placeholder {
+  --app-c1: hsl(var(--app-hue) 72% 58%);
+  --app-c2: hsl(calc(var(--app-hue) + 44) 68% 54%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(110% 130% at 0% 0%, color-mix(in srgb, var(--app-c1) 26%, transparent), transparent 64%),
+    radial-gradient(110% 130% at 100% 100%, color-mix(in srgb, var(--app-c2) 22%, transparent), transparent 64%),
+    color-mix(in srgb, var(--app-c1) 9%, var(--bg-side));
+  user-select: none;
+}
+
+.app-cover-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 15px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--on-accent);
+  background: linear-gradient(150deg, var(--app-c1), hsl(calc(var(--app-hue) + 22) 60% 40%));
+  box-shadow:
+    0 10px 20px -10px hsl(var(--app-hue) 70% 28% / 0.75),
+    inset 0 1px 0 hsl(0 0% 100% / 0.26);
+}
+
+.app-card-cover {
+  aspect-ratio: 16 / 9;
+  border-bottom: 1px solid var(--border);
+}
+
+.app-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px 14px 12px;
+  min-width: 0;
+}
+
+.app-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 说明固定两行高：一排卡片的页脚对得齐，不随说明长短参差。 */
+.app-card-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 3em;
+}
+
+.app-card-desc.empty,
+.app-hero-desc.empty {
+  color: var(--text-faint);
+}
+
+.app-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.app-card-when {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+/* 一个圆点加一句话的状态：运行中、已允许、已拒绝…… 颜色由修饰类给。 */
+.app-state {
+  --state-c: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--state-c);
+  white-space: nowrap;
+}
+
+.app-state::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--state-c);
+}
+
+.app-state.ok,
+.app-state.allowed,
+.app-state.running {
+  --state-c: var(--ok);
+}
+
+.app-state.denied,
+.app-state.exited {
+  --state-c: var(--danger);
+}
+
+.app-state.off,
+.app-state.untrusted {
+  --state-c: var(--warn);
+}
+
+/* 在跑的那个点带一圈淡晕，一排状态里一眼认得出"活的"。 */
+.app-state.ok::before,
+.app-state.running::before {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--state-c) 22%, transparent);
+}
+
+/* 当一行的标题用（后台服务的状态行）：字是正文色，只有点带颜色 ——
+   一整句绿字读起来像成功提示，不像状态。 */
+.app-state.plain {
+  font-size: 13px;
+  color: var(--text);
+  white-space: normal;
+}
+
+.app-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-dim);
+  background: var(--bg-hover);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-chip.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+.app-chip.warn {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+.app-chip.bad {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+/* 一个应用都没有：虚线框里一句话，位置就是第一张卡片会出现的地方。 */
+.app-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin-top: 6px;
+  padding: 56px 24px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-dim);
+  text-align: center;
+}
+
+.app-empty svg {
+  width: 30px;
+  height: 30px;
+  color: var(--text-faint);
+}
+
+/* ── 应用页的按钮 ──
+   .run-btn 是对话里工具卡片上的文字键（无边、12px），放在详情页的卡片行里
+   认不出是按钮。这里一套有边的小键：默认描边，primary 是全应用同一种淡蓝
+   强调，solid 只给"打开"这一个主操作，danger 给清空和删除。 */
+.app-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.app-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.app-btn svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.app-btn.primary {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-soft);
+}
+
+.app-btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 24%, var(--accent-dim));
+  border-color: var(--accent);
+}
+
+.app-btn.solid {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.app-btn.solid:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+
+.app-btn.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--border));
+}
+
+.app-btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
+}
+
+.app-btn.big {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+/* 对话里的 .run-btn 也用得到的危险色（应用页之外没有别的规则管它）。 */
+.run-btn.danger {
+  color: var(--danger);
+}
+
+.run-btn.danger:hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+/* ── 应用详情 ── */
+.apps-page.app-detail {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 详情页的顶栏只有一个返回键，和应用库一样不画分隔线 —— 它不是一条"栏"。 */
+.app-detail .app-bar {
+  border-bottom: none;
+}
+
+.app-detail-inner {
+  max-width: 760px;
+  margin: 0 auto;
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 头部：左边封面，右边名称、说明、来历，最下面一排主操作，和封面底对齐。 */
+.app-hero {
+  display: flex;
+  gap: 22px;
+  align-items: stretch;
+  padding-bottom: 26px;
+}
+
+/* 封面的框。图（或占位图）铺满它；工具条叠在上面。 */
+.app-hero-cover {
+  position: relative;
+  flex: none;
+  align-self: flex-start;
+  width: 216px;
+  aspect-ratio: 16 / 10;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 16px 30px -22px var(--shadow-color-strong);
+}
+
+.app-hero-cover .app-cover {
+  width: 100%;
+  height: 100%;
+}
+
+.app-hero-cover .app-cover-glyph {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  font-size: 28px;
+}
+
+/* 「更换封面」：平时不露面，鼠标到了封面上（或键盘走到按钮上）从底下浮出来，
+   压在一道往上淡出的暗影上 —— 封面可能是任何颜色的图，字要一直读得清。
+   这一条不跟主题走：它压在图上，不是压在页面底色上。 */
+.app-cover-tools {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 22px 10px 10px;
+  background: linear-gradient(to top, rgb(0 0 0 / 0.38), transparent);
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+.app-hero-cover:hover .app-cover-tools,
+.app-hero-cover:focus-within .app-cover-tools,
+.app-hero-cover.busy .app-cover-tools {
+  opacity: 1;
+}
+
+.app-cover-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  border-radius: 999px;
+  background: rgb(20 20 20 / 0.68);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.app-cover-btn:hover:not(:disabled) {
+  background: rgb(20 20 20 / 0.82);
+  border-color: rgb(255 255 255 / 0.4);
+}
+
+.app-cover-btn svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.app-cover-btn.icon {
+  width: 26px;
+  padding: 0;
+  justify-content: center;
+}
+
+.app-hero-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.app-hero-title {
+  display: flex;
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+
+/* 点一下就地改的一段字（名称、说明，见 AppDetail 的 EditableText）。
+   显示和编辑是同一个盒子：一圈透明的边加内边距，再用负外边距抵回去 —— 字
+   落在它本来的位置上，悬停的底色和输入框的边都往外长，切换时字一个像素
+   都不动。 */
+.app-editable {
+  display: block;
+  max-width: calc(100% + 18px);
+  margin: -4px -9px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  transition:
+    background var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+button.app-editable:hover:not(:disabled) {
+  background: var(--lift-2);
+}
+
+/* 编辑中：占满这一行（左边照旧往外长 9px，右边齐着正文的右缘），底沉下去
+   一档，一圈强调色。 */
+.app-editable.editing {
+  width: calc(100% + 9px);
+  margin-right: 0;
+  background: var(--bg-side);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  resize: none;
+  overflow: hidden;
+}
+
+.app-editable.editing::placeholder {
+  color: var(--text-faint);
+}
+
+.app-hero-name {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.app-hero-desc {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.app-hero-desc.editing {
+  color: var(--text);
+}
+
+/* 来历一行：几项之间用一个居中的小点隔开。 */
+.app-hero-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.app-hero-facts > * + *::before {
+  content: '·';
+  margin: 0 7px;
+  color: var(--text-faint);
+  opacity: 0.6;
+}
+
+.app-fact-bad {
+  color: var(--danger);
+}
+
+.app-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+.app-btn[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+
+/* 「在哪里修改」：点了「修改」在头部下面展开的一块（弹层会盖住下面的分区，
+   这里有的是地方）。一行排完：左边几格字段（定时任务那几行 .sp-d-row，改成
+   标签在上、控件在下），右边取消 / 开始，和输入框底边对齐。分两行（标题一行、
+   按钮一行）的话两行都空着大半截。 */
+.app-edit-panel {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin: -6px 0 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+  animation: app-panel-in var(--dur-2) var(--ease-out);
+}
+
+@keyframes app-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.app-edit-panel .sp-d-group {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-edit-panel .app-edit-foot {
+  flex: none;
+}
+
+.app-edit-panel .app-edit-foot .app-btn {
+  height: 32px;
+}
+
+.app-edit-panel .sp-d-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  border: none;
+  border-radius: 0;
+  background: none;
+}
+
+.app-edit-panel .sp-d-row {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.app-edit-panel .sp-d-row + .sp-d-row {
+  border-top: none;
+}
+
+.app-edit-panel .sp-d-row.app-edit-hint {
+  grid-column: 1 / -1;
+  justify-content: center;
+}
+
+.app-edit-panel .sp-picker {
+  max-width: none;
+}
+
+.app-edit-panel .sp-d-row .sp-d-field,
+.app-edit-panel .sp-picker-btn {
+  width: 100%;
+  max-width: none;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+
+.app-edit-panel .sp-d-row .sp-d-field:hover:not(:disabled),
+.app-edit-panel .sp-picker-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.app-edit-panel .sp-d-field .field-select-label {
+  text-align: left;
+}
+
+.app-edit-panel .sp-picker-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-edit-panel .sp-picker-pop {
+  left: 0;
+  right: auto;
+}
+
+/* 分区标签：一条通栏的细线上站着几个词，选中的那个底下压一道实线。 */
+.app-tabs {
+  display: flex;
+  gap: 22px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.app-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 1px 10px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  margin-bottom: -1px;
+  background: none;
+  font-size: 13px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.app-tab:hover:not(:disabled) {
+  background: none;
+  color: var(--text);
+}
+
+/* 选中不加粗：字一变宽，后面几个标签跟着挪一下。 */
+.app-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--text);
+}
+
+.app-tab-badge {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+}
+
+.app-tab-body {
+  min-height: 180px;
+  padding-top: 18px;
+}
+
+.app-tab-empty {
+  padding: 40px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.app-tab-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-faint);
+}
+
+/* 分区里的卡片：和设置页的 .set-card 同一个样子 —— 一块圆角底，里面一行
+   一件事，行与行之间一道线。 */
+.app-panel {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+  overflow: hidden;
+}
+
+.app-panel + .app-panel {
+  margin-top: 12px;
+}
+
+.app-panel > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.app-panel.danger {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+}
+
+.app-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 60px;
+  padding: 12px 16px;
+}
+
+.app-item-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--text-dim);
+  background: var(--bg-hover);
+}
+
+.app-item-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.app-item-icon.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+.app-item-icon.warn {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+.app-item-icon.bad {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.app-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.app-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.app-panel.danger .app-item-title {
+  color: var(--danger);
+}
+
+.app-item-desc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+.app-item-side {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-item-side .app-state {
+  margin-right: 4px;
+}
+
+/* Riot 还没接上的权限：列着，但整行退后一档。 */
+.app-item.dim .app-item-title {
+  color: var(--text-dim);
+}
+
+/* 一行下面的一句结果（「已导出 · 在访达中显示」）。 */
+.app-item-done {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ok);
+}
+
+/* 字里的链接式按钮。 */
+.app-link {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: inherit;
+  color: var(--accent-text);
+}
+
+.app-link:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+.app-perms-tab,
+.app-versions-tab {
+  display: flex;
+  flex-direction: column;
+}
+
+.app-perms-tab > .app-notice,
+.app-versions-tab > .app-notice {
+  margin-bottom: 12px;
+}
+
+/* 一行里的命令、域名这类原文：等宽，沉下去一档。 */
+.app-code {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  word-break: break-all;
+}
+
+.app-item-main > .app-code {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+/* 标签 + 值的一行（命令、启动方式）。标签列定宽，几行的值左缘对齐。 */
+.app-field {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 14px;
+  align-items: baseline;
+  padding: 13px 16px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.app-field > :first-child {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.app-field > .app-code {
+  justify-self: start;
+}
+
+/* 占用：三格数字。 */
+.app-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.app-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+}
+
+.app-stat-label {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.app-stat-value {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+/* 日志 */
+.app-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.app-logs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.app-logs-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 没有后台服务的应用只有活动记录这一段：分段开关的位置上放它的名字。 */
+.app-logs-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.app-logs-confirm {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 翻页条：说明靠左，「上一页 / 下一页」靠右。 */
+.app-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-pager-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.app-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.app-seg-btn {
+  border: none;
+  background: none;
+  padding: 4px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.app-seg-btn:hover:not(:disabled) {
+  background: none;
+  color: var(--text);
+}
+
+.app-seg-btn.active,
+.app-seg-btn.active:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.app-log-pre {
+  margin: 0;
+  max-height: 480px;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-side);
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.app-activity-row {
+  display: grid;
+  grid-template-columns: 124px 72px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 9px 16px;
+  font-size: 12px;
+}
+
+.app-activity-when,
+.app-activity-detail {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-activity-kind {
+  color: var(--text-dim);
+}
+
+.app-activity-target {
+  font-family: var(--mono);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 版本按天分组：每天一个标题加一条时间线。标题是开关 —— 展开时只是一行小字
+   （箭头朝下），收起时是一整条带边的行（箭头朝右）。两个样子是同一个按钮，
+   箭头和字的位置不动，点开再收回手不用挪。 */
+.app-version-day + .app-version-day {
+  margin-top: 12px;
+}
+
+.app-version-day-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: left;
+}
+
+.app-version-day-head:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.app-version-day-head svg {
+  flex: none;
+  color: var(--text-faint);
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+/* 展开：边和底都收掉，退成时间线上面的一行小标题；左右内边距不变，箭头不跳。 */
+.app-version-day-head[aria-expanded='true'] {
+  padding-top: 4px;
+  padding-bottom: 8px;
+  border-color: transparent;
+  background: none;
+  font-weight: 600;
+}
+
+.app-version-day-head[aria-expanded='true']:hover:not(:disabled) {
+  background: none;
+}
+
+.app-version-day-head[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+/* 版本：一条时间线。每行左边一个点，点和点之间一道竖线；最上面是当前这一版。 */
+.app-timeline {
+  padding: 6px 0;
+}
+
+.app-timeline > * + * {
+  border-top: none;
+}
+
+.app-timeline .app-version-row {
+  position: relative;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 16px 8px 44px;
+  font-size: 13px;
+}
+
+.app-timeline .app-version-row::before {
+  content: '';
+  position: absolute;
+  left: 19px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -5px;
+  border: 1.5px solid var(--text-faint);
+  border-radius: 50%;
+  background: var(--bg-card);
+  z-index: 1;
+}
+
+.app-timeline .app-version-row::after {
+  content: '';
+  position: absolute;
+  left: 23px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border-strong);
+}
+
+.app-timeline .app-version-row:first-child::after {
+  top: 50%;
+}
+
+.app-timeline .app-version-row:last-child::after {
+  bottom: 50%;
+}
+
+.app-timeline .app-version-row:only-child::after {
+  display: none;
+}
+
+.app-timeline .app-version-row.current::before {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.app-timeline .app-version-text {
+  gap: 2px;
+}
+
+@media (max-width: 640px) {
+  .app-hero {
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .app-hero-cover {
+    width: 100%;
+  }
+
+  .app-edit-panel {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .app-edit-panel .app-edit-foot {
+    justify-content: flex-end;
+  }
+
+  /* 触屏没有悬停：工具条一直露着。 */
+  .app-cover-tools {
+    opacity: 1;
+  }
+
+  .app-item {
+    flex-wrap: wrap;
+  }
+
+  .app-item-side {
+    margin-left: 46px;
+  }
+
+  .app-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .app-activity-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
 
 .sched-page {
   flex: 1;

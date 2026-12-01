@@ -5,7 +5,7 @@
 //! 用户点"总是允许 example.com"表达的是"我信任这个站"，那个判断和用哪个
 //! 工具去访问无关。各写一份的后果有两层:同一个域名被问两遍（用户会以为
 //! 按钮没生效），以及两边的 `DecisionReason` 迟早分叉 —— 而那个字段决定
-//! 「全部放行」管不管用，分叉之后就是"抓取放行了、浏览没放行"这种没法
+//! 「自动」管不管用，分叉之后就是"抓取放行了、浏览没放行"这种没法
 //! 解释的状态。
 
 use riot_permissions::{MatchMode, RuleSet};
@@ -68,7 +68,7 @@ pub fn decide_for_domain(tool: &str, u: &Url, ctx: &PermissionContext) -> Permis
     // 没有规则命中，也不在白名单 —— 问一次。
     //
     // `[约束]` 理由必须是 `Consent` 而不是 `Rule`。这里根本没有规则，
-    // 冒充成规则会让决策链以为"用户明确要求问这个域名"，于是「全部放行」
+    // 冒充成规则会让决策链以为"用户明确要求问这个域名"，于是「自动」
     // 对这个工具永久失效。见 chain::decide 第 3 步 —— 这条是真实踩过的。
     PermissionResult::Ask {
         message: ask_message(tool, u),
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn 陌生域名要问_且理由是_consent() {
-        // `[约束]` 理由不能写成 Rule。写错的话「全部放行」对这个工具
+        // `[约束]` 理由不能写成 Rule。写错的话「自动」对这个工具
         // 永久失效 —— 用户开了放行还在被问，而且找不到是哪条规则。
         let r = decide_for_domain("WebFetch", &url("https://unknown.test/x"), &ctx(vec![]));
         assert!(
@@ -221,7 +221,7 @@ mod tests {
         );
         assert!(
             matches!(reason, DecisionReason::Consent { .. }),
-            "理由必须是 Consent，否则「全部放行」失效：{reason:?}"
+            "理由必须是 Consent，否则「自动」失效：{reason:?}"
         );
         let riot_protocol::permission::PermissionUpdate::AddRule { pattern, .. } = &suggestions[0]
         else {

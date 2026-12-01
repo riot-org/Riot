@@ -202,6 +202,40 @@ pub enum RpcRequest {
         session_id: SessionId,
         title: Option<String>,
     },
+    /// 请模型按会话的第一句话起个名字（侧栏里的会话标题）。
+    ///
+    /// 只管"起"，不管"用不用"：起出来的名字交回宿主，由宿主决定要不要换上
+    /// （用户这期间可能已经手动改了名、或者把那句话撤回了）。不带会话 id ——
+    /// 这是一次独立的小请求，不读也不写任何会话状态。
+    ///
+    /// 带模型端点，理由同 `session.compact`：内核不读配置，用哪个模型由宿主
+    /// 解析好传进来（配了便宜档用便宜档，没配用会话自己的模型）。
+    #[serde(rename = "session.suggest_title")]
+    SessionSuggestTitle {
+        model: Box<ModelEndpoint>,
+        /// 会话的第一句话，原文。
+        text: String,
+    },
+    /// 请模型给应用的一版起个名字：这一版改了什么（应用详情的版本页）。
+    ///
+    /// 和 `session.suggest_title` 是同一类请求：只管起，用不用由宿主定；不读
+    /// 也不写任何状态。材料由宿主备好 —— 应用的仓库在宿主那边。
+    #[serde(rename = "app.suggest_version_name")]
+    AppSuggestVersionName {
+        model: Box<ModelEndpoint>,
+        /// 那一轮用户说的话。在 Riot 之外改的、早先没记下来的没有。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+        /// 这一版的改动摘要：文件清单和补丁的开头。
+        changes: String,
+    },
+    /// 宿主换上了新的自动标题（模型起的那个）。同步给内核：会话摘录的头部和
+    /// INDEX 里有会话的名字，要跟上。不影响手动标题 —— 手动的照旧优先。
+    #[serde(rename = "session.set_auto_title")]
+    SessionSetAutoTitle {
+        session_id: SessionId,
+        title: Option<String>,
+    },
 
     /// 本会话已授权的网络主机。
     #[serde(rename = "scope.list")]
@@ -243,11 +277,15 @@ pub enum RpcRequest {
         config: Option<Box<crate::turn::TurnConfig>>,
     },
 
+    /// 换权限档。正在跑的轮子立刻按新档办。
     #[serde(rename = "config.set_mode")]
     ConfigSetMode {
         session_id: SessionId,
         mode: PermissionMode,
     },
+    /// 进 / 出规划模式。和权限档是两个维度，各有各的命令。
+    #[serde(rename = "config.set_planning")]
+    ConfigSetPlanning { session_id: SessionId, planning: bool },
     #[serde(rename = "tools.list")]
     ToolsList { session_id: SessionId },
 
@@ -359,6 +397,12 @@ pub enum RpcResponse {
         git: GitChanges,
     },
     ContextBreakdown(crate::context::ContextBreakdown),
+    /// 起名请求（`session.suggest_title`、`app.suggest_version_name`）的结果。
+    /// `None` = 没起出来（请求失败、超时、模型的输出不像一个名字），宿主留着
+    /// 原来的截断。
+    NameSuggested {
+        name: Option<String>,
+    },
     ScopeHosts {
         hosts: Vec<String>,
     },

@@ -551,7 +551,9 @@ The UI draws it. For anything richer — a chart, a calculator, an interactive e
 a ```widget fence holding an HTML fragment; the UI runs it in a sandbox inside the reply (an \
 ```svg fence is drawn too). Color it with var(--text), var(--text-dim), var(--border), \
 var(--accent), var(--bg-card) so it follows the theme; scripts may load from cdn.jsdelivr.net, \
-cdnjs.cloudflare.com or unpkg.com, but network requests are blocked. A button can call \
+cdnjs.cloudflare.com or unpkg.com. fetch() is blocked; for live data use `await \
+riot.fetch(url)` (GET, public data, no cookies, user approves each domain) → {ok, status, \
+json(), text()}. Poll every few seconds at most; keep the last value on failure. A button can call \
 sendPrompt(text) to send the user's next message. Do NOT write an HTML file and open a browser \
 to show someone a diagram — the browser is for checking pages you changed, not for use as a \
 drawing surface.";
@@ -1188,6 +1190,7 @@ mod tests {
         assert!(p.contains("```mermaid"), "要给出围栏写法");
         assert!(p.contains("```widget"), "要给出组件围栏写法");
         assert!(p.contains("sendPrompt"), "要说组件能替用户发消息");
+        assert!(p.contains("riot.fetch"), "要说组件取实时数据走 riot.fetch（fetch 被沙箱挡住）");
         assert!(
             p.contains("not for use as a drawing surface"),
             "要禁止借浏览器当画板"
@@ -1405,7 +1408,7 @@ mod tests {
         );
 
         let Some(UserContent::Attachment(Attachment::SystemReminder { text })) =
-            current_plan_context(&plan, PermissionMode::AcceptEdits, None)
+            current_plan_context(&plan, PermissionMode::BypassPermissions, None)
         else {
             panic!("该是 system-reminder");
         };

@@ -410,9 +410,12 @@ impl SessionManager {
         session: &Session,
         config: &TurnConfig,
     ) -> (TurnCapabilities, TurnLimits) {
-        // 会话设置:宿主是权威,每轮现设。SwitchMode 在内核改的 mode 会经
-        // ModeChanged 事件回流宿主,下一轮再传回来。
-        session.set_mode(config.mode).await;
+        // 会话设置:宿主是权威,每轮现设。SwitchMode 在内核改的工作方式会经
+        // ModeChanged 事件回流宿主,下一轮再传回来。权限档和在不在规划是两个
+        // 维度,各设各的;`mode` 里的 `Plan` 是旧写法,当成"在规划"。
+        let (tier, legacy_plan) = config.mode.split();
+        session.set_mode(tier).await;
+        session.set_planning(config.planning || legacy_plan).await;
         session.set_python_venv(config.python_venv.clone()).await;
         crate::set_user_env(config.user_env.clone());
         session
@@ -755,6 +758,58 @@ impl SessionManager {
     pub async fn set_mode(&self, session_id: &str, mode: riot_protocol::PermissionMode) {
         if let Some(s) = self.get(session_id).await {
             s.set_mode(mode).await;
+        }
+    }
+
+    pub async fn set_planning(&self, session_id: &str, planning: bool) {
+        if let Some(s) = self.get(session_id).await {
+            s.set_planning(planning).await;
+        }
+    }
+
+    /// 请模型按会话的第一句话起个名字（见 [`crate::naming`]）。
+    ///
+    /// 起不出来（建不出客户端、请求失败、超时、输出不像标题）是 `None`，不是
+    /// 错误：宿主留着首句截断，用户什么都不会看到。
+    pub async fn suggest_title(
+        &self,
+        model: &riot_protocol::ModelEndpoint,
+        text: &str,
+    ) -> Option<String> {
+        let provider = Self::naming_provider(model)?;
+        crate::naming::session_title(provider, &model.model, text).await
+    }
+
+    /// 请模型给应用的一版起个名字：按这一版的改动，说改了什么。`None` 的含义
+    /// 同 [`Self::suggest_title`]。
+    pub async fn suggest_version_name(
+        &self,
+        model: &riot_protocol::ModelEndpoint,
+        said: Option<&str>,
+        changes: &str,
+    ) -> Option<String> {
+        let provider = Self::naming_provider(model)?;
+        crate::naming::version_name(provider, &model.model, said, changes).await
+    }
+
+    fn naming_provider(
+        model: &riot_protocol::ModelEndpoint,
+    ) -> Option<Arc<dyn riot_protocol::provider::Provider>> {
+        crate::models::provider_from_endpoint(model)
+            .inspect_err(|e| tracing::debug!(error = %e, "起名用的模型建不出客户端，名字留着原来的截断"))
+            .ok()
+    }
+
+    /// 宿主换上了新的自动标题（模型起的那个）。活会话记下来、重写摘录；不活
+    /// 的直接从 transcript 回放重写一份 —— 标题由 `write_from_disk` 自己去
+    /// 读宿主的索引（宿主是先落索引、再发这条的）。
+    pub async fn set_auto_title(&self, session_id: &str, title: Option<String>) {
+        match self.get(session_id).await {
+            Some(s) => s.set_auto_title(title).await,
+            None => {
+                let id = SessionId::from_raw(session_id.to_owned());
+                self.digests.write_from_disk(&id, None).await;
+            }
         }
     }
 

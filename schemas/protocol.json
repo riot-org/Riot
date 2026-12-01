@@ -325,10 +325,14 @@
           "type": "object"
         },
         {
-          "description": "会话的权限模式变了，而且**不是**用户在界面上的模式菜单里切的。\n\n目前唯一来源：模型调用 SwitchMode、用户在对话流里的卡片上点了\n「切换」，内核当场把模式落到会话上。界面必须跟着更新 —— 否则\ncomposer 还显示「Agent」，而内核已经按规划模式拦写操作了（或者\n反过来：还显示「规划」，宿主已经在放行编辑）。显示得比实际更严\n是最坏的一种错（和 SessionInfo.mode 的注释同一条教训）。",
+          "description": "会话的权限模式变了，而且**不是**用户在界面上的模式菜单里切的。\n\n目前唯一来源：模型调用 SwitchMode、用户在对话流里的卡片上点了\n「切换」，内核当场把模式落到会话上。界面必须跟着更新 —— 否则\ncomposer 还显示「Agent」，而内核已经按规划模式拦写操作了（或者\n反过来：还显示「规划」，宿主已经在放行编辑）。显示得比实际更严\n是最坏的一种错（和 SessionInfo.mode 的注释同一条教训）。\n\n`mode` 是权限档，`planning` 是在不在规划 —— 两个维度各报各的。",
           "properties": {
             "mode": {
               "$ref": "#/$defs/PermissionMode"
+            },
+            "planning": {
+              "default": false,
+              "type": "boolean"
             },
             "type": {
               "const": "mode_changed",
@@ -1287,7 +1291,7 @@
           "type": "object"
         },
         {
-          "description": "工具要为某个具体目标征求同意 —— 没有任何规则命中，是默认行为。\n\n典型场景是 WebFetch 抓一个陌生域名：工具想问\"这个站可以吗\"，\n但这不构成安全发现，也不是用户写过的规则。\n\n`[约束]` 不能复用 `Rule` 顶替。理由和 `Preapproved` 一样（用户会\n在解释里看到一条自己没写过的规则），但后果更严重 —— 决策链靠这个\n变体区分\"可被 bypass 压过的例行询问\"和\"必须坚持的询问\"。冒充成\n`Rule` 会让「全部放行」对这类工具彻底失效，见\n[`chain::decide`](../../riot_permissions/chain/fn.decide.html) 第 3 步。",
+          "description": "工具要为某个具体目标征求同意 —— 没有任何规则命中，是默认行为。\n\n典型场景是 WebFetch 抓一个陌生域名：工具想问\"这个站可以吗\"，\n但这不构成安全发现，也不是用户写过的规则。\n\n`[约束]` 不能复用 `Rule` 顶替。理由和 `Preapproved` 一样（用户会\n在解释里看到一条自己没写过的规则），但后果更严重 —— 决策链靠这个\n变体区分\"可被 bypass 压过的例行询问\"和\"必须坚持的询问\"。冒充成\n`Rule` 会让「自动」对这类工具彻底失效，见\n[`chain::decide`](../../riot_permissions/chain/fn.decide.html) 第 3 步。",
           "properties": {
             "kind": {
               "const": "consent",
@@ -1304,7 +1308,7 @@
           "type": "object"
         },
         {
-          "description": "静态分析看不懂这次调用，所以问一句。**不是**说它危险。\n\nBash 的命令分析是主要来源：`echo $HOME` 里的变量展开、\n`$(git rev-parse HEAD)` 里的命令替换、`for` 循环 —— 分析器无法\n断定它们最终会执行什么，于是保守地问。\n\n`[约束]` 和 [`DecisionReason::SafetyCheck`] 的区别是**不确定性**\n与**危险**之别，而这个区别决定了「全部放行」管不管用。这类判定\n在正常开发里触发得极其频繁（模型干活必然用变量和管道），标成\n安全发现的话，「全部放行」会变成一个几乎无法工作的模式 ——\n用户开着它，却在 `echo $HOME` 上被拦住。",
+          "description": "静态分析看不懂这次调用，所以问一句。**不是**说它危险。\n\nBash 的命令分析是主要来源：`echo $HOME` 里的变量展开、\n`$(git rev-parse HEAD)` 里的命令替换、`for` 循环 —— 分析器无法\n断定它们最终会执行什么，于是保守地问。\n\n`[约束]` 和 [`DecisionReason::SafetyCheck`] 的区别是**不确定性**\n与**危险**之别，而这个区别决定了「自动」管不管用。这类判定\n在正常开发里触发得极其频繁（模型干活必然用变量和管道），标成\n安全发现的话，「自动」会变成一个几乎无法工作的模式 ——\n用户开着它，却在 `echo $HOME` 上被拦住。",
           "properties": {
             "kind": {
               "const": "unverifiable",
@@ -2206,40 +2210,31 @@
       "type": "object"
     },
     "PermissionMode": {
+      "description": "权限档：动手之前问不问。界面上是三档，一档一句话：\n\n| 界面名 | 变体 | 承诺 |\n|---|---|---|\n| 每次询问 | [`Self::Default`] | 改文件、跑会改东西的命令之前都问 |\n| 自动 | [`Self::BypassPermissions`] | 常规的直接做，只有危险操作才问 |\n| 全部放行 | [`Self::Unattended`] | 什么都不问 |\n\n早先是五档（每次询问 / 编辑放行 / 自动判危 / 全部放行 / 无人值守），名字和\n行为对不上：「全部放行」不是全部（危险操作照问），真正什么都不问的叫\n「无人值守」；「自动判危」改文件每次都问、还得先配一个小模型，比「编辑\n放行」还严。收成三档时**行为没有挪**，挪的是名字：原来叫「全部放行」的\n那一档现在叫「自动」，原来叫「无人值守」的现在叫「全部放行」。\n\n`[约束]` 变体名和线上的写法（`bypassPermissions`、`unattended`）是**机制**\n的名字，没有跟着界面改。改了的话同一个字符串在新旧数据里是两个意思：\n旧索引里的 `bypassPermissions`（危险操作照问）会被读成\"什么都不问\"——\n升级一次就把保护悄悄撤了。所以代码里说 bypass 指的一直是\"替用户回答\n例行询问、安全检查不让\"这层机制，它现在的界面名是「自动」。",
       "oneOf": [
         {
           "const": "default",
-          "description": "默认：写操作询问。",
-          "type": "string"
-        },
-        {
-          "const": "acceptEdits",
-          "description": "工作区内编辑自动通过。",
+          "description": "「每次询问」：改文件、跑会改东西的命令之前都问；只读的不问。\n\n沙箱开着也问。早先沙箱里的命令在这一档也直接放行（`rm -rf build`\n不问就跑）—— 边界确实由 OS 守着，但选这一档的人要的是\"先让我看一眼\"，\n不是\"出不了事\"。",
           "type": "string"
         },
         {
           "const": "plan",
-          "description": "只读规划模式。",
-          "type": "string"
-        },
-        {
-          "const": "auto",
-          "description": "小模型判危：明确安全的自动放行，其余照常弹窗。\n\n定位是 [`Self::Default`] 和 [`Self::Unattended`] 之间缺的那一档。\n长任务里的绝大多数询问是 `cargo check`、`ls`、读一个文件这类东西，\n逐个点\"允许\"会把人训练成无脑点 —— 而无脑点的人在真正危险的那次\n也会点。让小模型先筛掉显然安全的，剩下的才值得打断人。\n\n`[约束]` 分类器的权力**不超过** [`Self::BypassPermissions`]：只有\n`yields_to_bypass()` 为真的询问才可能被它自动放行。安全检查\n（SSH 密钥、shell 启动脚本）和用户亲手写的 ask 规则对它免疫 ——\n判据和分层免疫是同一条，见 [`DecisionReason::yields_to_bypass`]。",
+          "description": "规划模式。**不是权限档**，留着只为认旧数据。\n\n权限档（要不要问用户）和工作方式（agent / 规划）是两个维度：规划管的是\n\"能不能动手\"，权限档管的是\"动手之前问不问\"。早先两者挤在这一个枚举\n里，进规划就把权限档覆盖掉 —— 用户开着放行进了规划，判权限时\n内核只看得到 `Plan`，于是每条看不懂的命令都来问。现在规划是单独的一个\n布尔值（[`PermissionContext::planning`]、`TurnConfig::planning`、会话的\n`planning`），这个变体只在入口处认一下（旧的会话索引、配置里的默认模式、\n命令行的 `--mode plan`），随即拆开（[`PermissionMode::split`]）；另外\n还当一个标签用 —— 规划的限制拦下一次调用时，理由写的是\n`DecisionReason::Mode { mode: Plan }`。\n\n`[约束]` 不要再把它当权限档存、当权限档比：判\"在不在规划\"用\n[`PermissionContext::is_planning`]，取权限档用 [`PermissionContext::tier`]。",
           "type": "string"
         },
         {
           "const": "bypassPermissions",
-          "description": "全部放行 —— 但敏感操作安全检查仍然生效。",
+          "description": "「自动」：常规的直接做，只有危险操作才问。新会话的默认档。\n\n机制是 bypass：例行询问（`yields_to_bypass()` 为真的那些）替用户答了，\n安全检查（SSH 密钥、shell 启动脚本、git 钩子、出沙箱……）和用户亲手写的\nask 规则照问 —— 分层免疫，见 `riot_permissions::chain`。问了没人答，\n到点按拒绝处理、任务继续，所以挂着跑也不会卡死。\n\n`[约束]` \"直接做\"的前提是**有东西兜着**。改文件有检查点能回退；命令\n靠 OS 沙箱。没有沙箱（Windows 还没装、用户关了）时，会改东西的命令\n没有任何边界，这一档就不替用户答了，照常问 —— 配了便宜档模型的话由它\n先筛掉明显安全的（[`SafetyClassifier`]）。早先这是单独的一档「自动\n判危」，也是 Windows 上默认档要特判的原因；现在是「自动」自己的事。\n\n旧数据里的 `auto`（自动判危）和 `acceptEdits`（编辑放行）读进来就是\n这一档：那两档已经没有了，这是离它们最近的。",
           "type": "string"
         },
         {
           "const": "unattended",
-          "description": "什么都不问，安全检查也一并放行。\n\n`[约束]` 这是本产品能给出的最弱保护，只有显式的 deny 规则还拦得住。\n它存在的理由是长任务：用户要离开电脑，而每一次询问都会把任务\n停在那里等一个不在场的人。\n\n和 [`PermissionMode::BypassPermissions`] 的区别就是那层分层免疫 ——\n放行模式仍然守着 SSH 密钥、shell 启动脚本这些能换来持久执行权的\n目标，这个模式连它们一起交出去。UI 上必须写清这一点。",
+          "description": "「全部放行」：什么都不问，安全检查也一并放行。\n\n`[约束]` 这是本产品能给出的最弱保护，只有显式的 deny 规则和规划的限制\n还拦得住。和 [`Self::BypassPermissions`] 的区别就是那层分层免疫 ——\n「自动」仍然守着 SSH 密钥、shell 启动脚本这些能换来持久执行权的目标，\n也不许模型自己出沙箱；这一档连它们一起交出去。界面上切到它要二次\n确认，选中后带风险标记。\n\n提问（[`DecisionReason::UserChoice`]）不在放行之列：那要的是信息，\n不是许可。",
           "type": "string"
         },
         {
           "const": "dontAsk",
-          "description": "ask 一律转 deny（无人值守场景）。",
+          "description": "ask 一律转 deny。界面上没有这一档，给没人能回答的场合用。",
           "type": "string"
         }
       ]
@@ -2354,7 +2349,7 @@
           "type": "object"
         },
         {
-          "description": "切换权限模式。",
+          "description": "切换权限档。",
           "properties": {
             "mode": {
               "$ref": "#/$defs/PermissionMode"
@@ -2370,6 +2365,27 @@
           "required": [
             "type",
             "mode",
+            "scope"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "进 / 出规划模式（SwitchMode 的卡片上用户点了「切换」）。权限档不动：\n那是用户的事，模型无权建议。",
+          "properties": {
+            "on": {
+              "type": "boolean"
+            },
+            "scope": {
+              "$ref": "#/$defs/UpdateScope"
+            },
+            "type": {
+              "const": "set_planning",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "on",
             "scope"
           ],
           "type": "object"
@@ -3889,6 +3905,104 @@
           "type": "object"
         },
         {
+          "description": "请模型按会话的第一句话起个名字（侧栏里的会话标题）。\n\n只管\"起\"，不管\"用不用\"：起出来的名字交回宿主，由宿主决定要不要换上\n（用户这期间可能已经手动改了名、或者把那句话撤回了）。不带会话 id ——\n这是一次独立的小请求，不读也不写任何会话状态。\n\n带模型端点，理由同 `session.compact`：内核不读配置，用哪个模型由宿主\n解析好传进来（配了便宜档用便宜档，没配用会话自己的模型）。",
+          "properties": {
+            "method": {
+              "const": "session.suggest_title",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "model": {
+                  "$ref": "#/$defs/ModelEndpoint"
+                },
+                "text": {
+                  "description": "会话的第一句话，原文。",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "model",
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "请模型给应用的一版起个名字：这一版改了什么（应用详情的版本页）。\n\n和 `session.suggest_title` 是同一类请求：只管起，用不用由宿主定；不读\n也不写任何状态。材料由宿主备好 —— 应用的仓库在宿主那边。",
+          "properties": {
+            "method": {
+              "const": "app.suggest_version_name",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "changes": {
+                  "description": "这一版的改动摘要：文件清单和补丁的开头。",
+                  "type": "string"
+                },
+                "model": {
+                  "$ref": "#/$defs/ModelEndpoint"
+                },
+                "said": {
+                  "description": "那一轮用户说的话。在 Riot 之外改的、早先没记下来的没有。",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "model",
+                "changes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "宿主换上了新的自动标题（模型起的那个）。同步给内核：会话摘录的头部和\nINDEX 里有会话的名字，要跟上。不影响手动标题 —— 手动的照旧优先。",
+          "properties": {
+            "method": {
+              "const": "session.set_auto_title",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "本会话已授权的网络主机。",
           "properties": {
             "method": {
@@ -4101,6 +4215,7 @@
           "type": "object"
         },
         {
+          "description": "换权限档。正在跑的轮子立刻按新档办。",
           "properties": {
             "method": {
               "const": "config.set_mode",
@@ -4118,6 +4233,35 @@
               "required": [
                 "session_id",
                 "mode"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "进 / 出规划模式。和权限档是两个维度，各有各的命令。",
+          "properties": {
+            "method": {
+              "const": "config.set_planning",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "planning": {
+                  "type": "boolean"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "planning"
               ],
               "type": "object"
             }
@@ -4711,6 +4855,31 @@
           "type": "object"
         },
         {
+          "description": "起名请求（`session.suggest_title`、`app.suggest_version_name`）的结果。\n`None` = 没起出来（请求失败、超时、模型的输出不像一个名字），宿主留着\n原来的截断。",
+          "properties": {
+            "data": {
+              "properties": {
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "result": {
+              "const": "name_suggested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "data": {
               "properties": {
@@ -5004,12 +5173,12 @@
         },
         {
           "const": "out_of_scope",
-          "description": "主动渗透动作打到了**未授权**的目标（不在渗透 scope 内）。\n\n`[约束]` 归到安全检查而不是普通同意，就是为了让它**对 bypass 免疫**:\n「全部放行」的语义是\"信任 agent 做常规开发\"，不是\"允许它对任意目标\n发起攻击\"。scope 外的改包、fuzzing、爬虫必须由用户显式授权目标，\n哪怕开着 bypass。只有无人值守模式（用户明示交出一切）才放行。",
+          "description": "主动渗透动作打到了**未授权**的目标（不在渗透 scope 内）。\n\n`[约束]` 归到安全检查而不是普通同意，就是为了让它**对 bypass 免疫**:\n「自动」的语义是\"信任 agent 做常规开发\"，不是\"允许它对任意目标\n发起攻击\"。scope 外的改包、fuzzing、爬虫必须由用户显式授权目标，\n哪怕开着 bypass。只有「全部放行」（用户明示交出一切）才放行。",
           "type": "string"
         },
         {
           "const": "sandbox_escape",
-          "description": "这条命令会在 **OS 沙箱之外**执行。\n\n`[约束]` 归到安全检查而不是普通询问，是为了让它**对 bypass 免疫**。\n「全部放行」的语义是\"信任 agent 做常规开发\"，而开着沙箱的会话里，\n沙箱是最后一道边界 —— 允许模型自己把它关掉、还不用问一声，等于\nbypass 模式下根本没有边界。这一档存在的全部意义就是：出沙箱这件事\n由**用户**点头，不由模型决定。只有无人值守模式（用户明示交出一切）\n才放行。",
+          "description": "这条命令会在 **OS 沙箱之外**执行。\n\n`[约束]` 归到安全检查而不是普通询问，是为了让它**对 bypass 免疫**。\n「自动」的语义是\"信任 agent 做常规开发\"，而开着沙箱的会话里，\n沙箱是最后一道边界 —— 允许模型自己把它关掉、还不用问一声，等于\nbypass 模式下根本没有边界。这一档存在的全部意义就是：出沙箱这件事\n由**用户**点头，不由模型决定。只有「全部放行」（用户明示交出一切）\n才放行。",
           "type": "string"
         }
       ]
@@ -6102,7 +6271,7 @@
               "type": "null"
             }
           ],
-          "description": "只读侦察子 agent 的便宜档;也用于 Auto 模式的判危分类器。\nNone = 跟主模型。"
+          "description": "只读侦察子 agent 的便宜档;也用于「自动」档的判危分类器。\nNone = 跟主模型。"
         },
         "limits": {
           "$ref": "#/$defs/TurnLimits"
@@ -6113,7 +6282,7 @@
               "$ref": "#/$defs/PermissionMode"
             }
           ],
-          "description": "会话权限模式。"
+          "description": "会话的权限档（动手之前问不问）。"
         },
         "model": {
           "allOf": [
@@ -6131,6 +6300,11 @@
         "next_step": {
           "default": true,
           "description": "一轮做完时的收尾卡片（NextStep 工具）开不开。设置里的开关，默认开。\n关掉时内核装配工具时把它摘掉 —— 不发给模型，也不占描述的 token。",
+          "type": "boolean"
+        },
+        "planning": {
+          "default": false,
+          "description": "会话在不在规划模式。和权限档是两个维度。",
           "type": "boolean"
         },
         "plugins": {

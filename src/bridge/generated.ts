@@ -40,6 +40,7 @@ export type AgentEvent =
     }
   | {
       mode: PermissionMode;
+      planning?: boolean;
       type: "mode_changed";
     }
   | {
@@ -460,8 +461,28 @@ export type DecisionReason =
       kind: "timeout";
     };
 export type RuleSource = "policy" | "cli_arg" | "session" | "local" | "project" | "user";
-export type PermissionMode =
-  "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions" | "unattended" | "dontAsk";
+/**
+ * 权限档：动手之前问不问。界面上是三档，一档一句话：
+ *
+ * | 界面名 | 变体 | 承诺 |
+ * |---|---|---|
+ * | 每次询问 | [`Self::Default`] | 改文件、跑会改东西的命令之前都问 |
+ * | 自动 | [`Self::BypassPermissions`] | 常规的直接做，只有危险操作才问 |
+ * | 全部放行 | [`Self::Unattended`] | 什么都不问 |
+ *
+ * 早先是五档（每次询问 / 编辑放行 / 自动判危 / 全部放行 / 无人值守），名字和
+ * 行为对不上：「全部放行」不是全部（危险操作照问），真正什么都不问的叫
+ * 「无人值守」；「自动判危」改文件每次都问、还得先配一个小模型，比「编辑
+ * 放行」还严。收成三档时**行为没有挪**，挪的是名字：原来叫「全部放行」的
+ * 那一档现在叫「自动」，原来叫「无人值守」的现在叫「全部放行」。
+ *
+ * `[约束]` 变体名和线上的写法（`bypassPermissions`、`unattended`）是**机制**
+ * 的名字，没有跟着界面改。改了的话同一个字符串在新旧数据里是两个意思：
+ * 旧索引里的 `bypassPermissions`（危险操作照问）会被读成"什么都不问"——
+ * 升级一次就把保护悄悄撤了。所以代码里说 bypass 指的一直是"替用户回答
+ * 例行询问、安全检查不让"这层机制，它现在的界面名是「自动」。
+ */
+export type PermissionMode = "default" | "plan" | "bypassPermissions" | "unattended" | "dontAsk";
 export type SafetyKind =
   | "git_internals"
   | "ssh_config"
@@ -488,6 +509,11 @@ export type PermissionUpdate =
       mode: PermissionMode;
       scope: UpdateScope;
       type: "set_mode";
+    }
+  | {
+      on: boolean;
+      scope: UpdateScope;
+      type: "set_planning";
     }
   | {
       path: string;
@@ -922,6 +948,37 @@ export type RpcRequest =
       };
     }
   | {
+      method: "session.suggest_title";
+      params: {
+        model: ModelEndpoint;
+        /**
+         * 会话的第一句话，原文。
+         */
+        text: string;
+      };
+    }
+  | {
+      method: "app.suggest_version_name";
+      params: {
+        /**
+         * 这一版的改动摘要：文件清单和补丁的开头。
+         */
+        changes: string;
+        model: ModelEndpoint;
+        /**
+         * 那一轮用户说的话。在 Riot 之外改的、早先没记下来的没有。
+         */
+        said?: string | null;
+      };
+    }
+  | {
+      method: "session.set_auto_title";
+      params: {
+        session_id: string;
+        title?: string | null;
+      };
+    }
+  | {
       method: "scope.list";
       params: {
         session_id: string;
@@ -977,6 +1034,13 @@ export type RpcRequest =
       method: "config.set_mode";
       params: {
         mode: PermissionMode;
+        session_id: string;
+      };
+    }
+  | {
+      method: "config.set_planning";
+      params: {
+        planning: boolean;
         session_id: string;
       };
     }
@@ -1245,6 +1309,12 @@ export type RpcResponse =
   | {
       data: ContextBreakdown;
       result: "context_breakdown";
+    }
+  | {
+      data: {
+        name?: string | null;
+      };
+      result: "name_suggested";
     }
   | {
       data: {
@@ -1668,13 +1738,13 @@ export interface MissedRun {
  */
 export interface TurnConfig {
   /**
-   * 只读侦察子 agent 的便宜档;也用于 Auto 模式的判危分类器。
+   * 只读侦察子 agent 的便宜档;也用于「自动」档的判危分类器。
    * None = 跟主模型。
    */
   cheap_model?: ModelEndpoint | null;
   limits: TurnLimits;
   /**
-   * 会话权限模式。
+   * 会话的权限档（动手之前问不问）。
    */
   mode: PermissionMode;
   /**
@@ -1692,6 +1762,10 @@ export interface TurnConfig {
    * 关掉时内核装配工具时把它摘掉 —— 不发给模型，也不占描述的 token。
    */
   next_step?: boolean;
+  /**
+   * 会话在不在规划模式。和权限档是两个维度。
+   */
+  planning?: boolean;
   /**
    * 本轮生效的插件（已安装且启用的），按 id 排序。
    *

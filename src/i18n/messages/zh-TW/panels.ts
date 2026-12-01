@@ -41,6 +41,7 @@ export default {
   "panels.browser.empty.title": "開始瀏覽",
   "panels.browser.empty.hint": "輸入網址，與模型一起看。",
 
+  "panels.filePreview.refresh": "重新整理",
   "panels.filePreview.openFailed": "無法開啟",
   "panels.filePreview.showTree": "顯示檔案樹",
   "panels.filePreview.hideTree": "隱藏檔案樹",

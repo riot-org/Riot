@@ -78,10 +78,17 @@ pub enum ComplexReason {
     Background,
     /// 重定向到普通路径。目标没过围栏检查,但也不是敏感目标。
     Redirect,
+    /// 把内容喂给命令:heredoc(`<<EOF`)、here-string(`<<<`)、从文件读(`< file`)。
+    ///
+    /// 和 [`ComplexReason::Redirect`] 分开是因为说给用户听的话不一样:它不写
+    /// 任何文件,只是命令读进去什么没法静态判断(`python3 - <<'EOF'` 喂进去的
+    /// 是一段脚本)。早先两者共用「会重定向写入文件」这一句,用户对着一条
+    /// 只是解析 JSON 的 heredoc 被告知"会写文件"。
+    InputRedirect,
     /// 重定向到敏感目标（shell 启动脚本、SSH 配置、凭证……）。
     ///
     /// 和 [`ComplexReason::Redirect`] 分开是因为**只有这一种对
-    /// 「全部放行」免疫**。`cargo test > out.log` 和
+    /// 「自动」免疫**。`cargo test > out.log` 和
     /// `echo evil >> ~/.zshrc` 在语法上是同一个结构,危险程度差着量级,
     /// 混在一起就只能二选一:要么长任务寸步难行,要么放开持久化执行权。
     SensitiveRedirect(SafetyKind),
@@ -106,7 +113,7 @@ pub enum ComplexReason {
 impl ComplexReason {
     /// 这是「确实危险」还是「静态分析看不懂」。
     ///
-    /// 这个区分决定了「全部放行」管不管用，所以只能有一处定义 ——
+    /// 这个区分决定了「自动」管不管用，所以只能有一处定义 ——
     /// 分析阶段（谁压过谁）和决策阶段（`DecisionReason` 选哪个）必须
     /// 用同一份答案，各写一份迟早漂移，而漂移的那侧不会报错。
     ///
@@ -334,7 +341,7 @@ fn too_complex(reason: ComplexReason, detail: String) -> Analysis {
 ///
 /// `[约束]` 危险的发现立刻返回,"看不懂"的只记第一个然后**继续扫完**。
 /// 两者都就地返回的话,树里靠前的无害结构会把靠后的危险结构挡住 ——
-/// 而前者可以被「全部放行」压过,后者不能。`echo $HOME >> ~/.zshrc`
+/// 而前者可以被「自动」压过,后者不能。`echo $HOME >> ~/.zshrc`
 /// 就是这个形状:变量展开在前,写 shell 启动脚本在后。
 fn scan_forbidden(root: tree_sitter::Node, src: &[u8]) -> Option<Complexity> {
     let mut stack = vec![root];
@@ -351,7 +358,7 @@ fn scan_forbidden(root: tree_sitter::Node, src: &[u8]) -> Option<Complexity> {
                 continue;
             }
             // 会写文件的重定向按目标分级。只有敏感目标那一档对
-            // 「全部放行」免疫,普通路径归为单纯的不确定性。
+            // 「自动」免疫,普通路径归为单纯的不确定性。
             if let Some(risk) = redirect_target_risk(node, src) {
                 return Some(Complexity {
                     reason: ComplexReason::SensitiveRedirect(risk),
@@ -370,7 +377,12 @@ fn scan_forbidden(root: tree_sitter::Node, src: &[u8]) -> Option<Complexity> {
             // 记下第一个"看不懂",但继续往下扫 —— 后面可能还藏着危险的。
             // 仍然下探子节点:`$(eval $X)` 的危险在展开节点的内部。
             uncertain.get_or_insert_with(|| Complexity {
-                reason: classify(kind),
+                // `cat < file` 和 `ls > file` 是同一种节点,方向在操作符上。
+                reason: if kind == "file_redirect" && reads_input(node) {
+                    ComplexReason::InputRedirect
+                } else {
+                    classify(kind)
+                },
                 detail: snippet(node, src),
             });
         }
@@ -393,6 +405,13 @@ fn scan_forbidden(root: tree_sitter::Node, src: &[u8]) -> Option<Complexity> {
     }
 
     uncertain
+}
+
+/// 这个 `file_redirect` 是不是从文件**读**（`< file`）。只影响说给用户听的那句话
+/// —— 读和写都归在"看不懂"里,该不该问由同一条规则定。
+fn reads_input(redirect: tree_sitter::Node) -> bool {
+    let mut cur = redirect.walk();
+    redirect.children(&mut cur).any(|c| c.kind() == "<")
 }
 
 /// 这个重定向是不是**丢弃输出**（而不是写文件）。
@@ -573,14 +592,8 @@ fn classify(kind: &str) -> ComplexReason {
         "process_substitution" => ComplexReason::ProcessSubstitution,
         "expansion" | "simple_expansion" | "arithmetic_expansion" | "$" => ComplexReason::Expansion,
         "&" => ComplexReason::Background,
-        "file_redirect"
-        | "heredoc_redirect"
-        | "redirected_statement"
-        | "herestring_redirect"
-        | ">"
-        | ">>"
-        | "<"
-        | "&>" => ComplexReason::Redirect,
+        "heredoc_redirect" | "herestring_redirect" | "<" => ComplexReason::InputRedirect,
+        "file_redirect" | "redirected_statement" | ">" | ">>" | "&>" => ComplexReason::Redirect,
         "subshell"
         | "compound_statement"
         | "for_statement"

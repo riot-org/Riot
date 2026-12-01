@@ -10,7 +10,7 @@
 //! # 这一层换来的不只是安全
 //!
 //! 更直接的收益是**少打断人**。没有边界的时候只有两个极端：每个写操作都
-//! 弹窗，或者「全部放行」等于裸奔。有了边界，中间那档才成立 —— 决策链里
+//! 弹窗，或者放行等于裸奔。有了边界，中间那档（「自动」）才成立 —— 决策链里
 //! 那个 `ctx.sandboxed` 分支（`bash::decide`）就是为这一刻写的：既然 OS
 //! 已经挡住了文件系统，剩下那些"没规则命中、也不只读"的命令可以直接放行。
 //!
@@ -129,6 +129,13 @@ impl SandboxPolicy {
         // ACE 贵，而且和「不放全局 TEMP」是同一个理由。
         #[cfg(not(windows))]
         writable.extend(user_drop_dirs());
+        // Riot 应用（`riot/apps/`）和它们的运行时数据（`riot/app-data/`）。
+        // 应用是被「提及」进任意项目的会话里改的，工作区一般不是应用目录；
+        // 不放的话模型改应用只能走 Write/Edit，一用脚本批量替换就撞墙，
+        // 跑应用的服务端也写不进它的数据目录。各应用的 `.git` 在
+        // escape_surfaces 里压回去。Windows 不加，理由同桌面。
+        #[cfg(not(windows))]
+        writable.extend(app_roots());
 
         // 相对主目录的构建缓存，按平台各一张表 —— 路径约定不同（Unix 系
         // 工具直接在 ~ 下建点目录，Windows 的 npm/pip/pnpm 走
@@ -198,6 +205,23 @@ impl SandboxPolicy {
             // 直接失败，而 grant 是全有或全无 —— 一条填错的路径不该把整个
             // 沙箱拖成永远激活不了。canonicalize 顺带解开 nvm 那类链接。
             readable: dedup_existing(allow_read.iter().map(PathBuf::from).collect()),
+            allow_network: true,
+        }
+    }
+
+    /// Riot 应用的服务端：只写它自己的数据目录和临时目录，联网照常。
+    ///
+    /// 比 [`Self::workspace_write`] 窄得多：服务端是模型写的、常驻的代码，
+    /// 没有理由改它自己的源码、别的应用、桌面或构建缓存。`app_dir` 进可读表 ——
+    /// Windows 的沙箱账户默认读不到真实用户 `%APPDATA%` 下的源码（macOS / Linux
+    /// 读本就全开）。
+    pub fn app_server(app_dir: &Path, data_dir: &Path) -> Self {
+        let mut writable = vec![data_dir.to_path_buf()];
+        #[cfg(not(windows))]
+        writable.extend(temp_dirs());
+        Self::WorkspaceWrite {
+            writable: dedup_existing(writable),
+            readable: dedup_existing(vec![app_dir.to_path_buf()]),
             allow_network: true,
         }
     }
@@ -278,6 +302,31 @@ impl ActiveSandbox {
     /// 生成 macOS seatbelt profile，供该平台的测试与诊断读取。
     pub fn profile(&self) -> String {
         crate::sandbox_macos::profile(&self.policy)
+    }
+}
+
+impl ActiveSandbox {
+    /// 把一条命令改写成「在沙箱里跑这条命令」，交给调用方自己起进程。
+    ///
+    /// 给常驻进程用（应用的服务端）：[`SandboxedRunner`] 是跑完即止的执行器，
+    /// 管不了一个要一直开着、随时被停掉的进程。改写和它走同一条路。
+    pub fn wrap(&self, spec: ProcessSpec) -> ProcessSpec {
+        #[cfg(target_os = "macos")]
+        {
+            crate::sandbox_macos::wrap(&self.policy, spec)
+        }
+        #[cfg(windows)]
+        {
+            self.win.wrap(spec)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            crate::sandbox_linux::wrap(&self.bwrap, &self.policy, spec)
+        }
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        {
+            spec
+        }
     }
 }
 
@@ -393,7 +442,7 @@ fn annotate_denial(mut out: ProcessOutput) -> ProcessOutput {
 /// 提到具体参数名（`sandbox: false`）而不是泛泛说"可以申请出沙箱"：
 /// 模型要的是下一步怎么做，而不是知道有个东西存在。
 const DENIAL_HINT: &str = "\n[riot:sandbox] 这条命令跑在 OS 沙箱里，上面的失败可能来自沙箱边界\
-（可写范围限于工作区和构建缓存；连接 unix socket 一律拒绝（macOS 上还有 Apple Events），\
+（可写范围限于工作区、临时目录、构建缓存，macOS / Linux 上还有桌面、下载和 Riot 应用目录；连接 unix socket 一律拒绝（macOS 上还有 Apple Events），\
 所以 docker 这类要跟本机 daemon 通信的工具在沙箱内必然失败）。\
 如果目标确实在边界之外而这次操作是必要的，用 `sandbox: false` 重跑一次 —— \
 那会在沙箱外执行并请求用户确认。如果失败与边界无关（路径写错、依赖缺失、\
@@ -524,7 +573,51 @@ pub(crate) fn escape_surfaces() -> Vec<ProtectedPath> {
     if let Ok(rustup) = home.join(".rustup").canonicalize() {
         out.push(ProtectedPath::dir(rustup.join("toolchains")));
     }
+    out.extend(app_git_dirs());
     out
+}
+
+/// 每个应用的 `.git`。宿主在沙箱外对应用目录跑 git（存版本、列版本），
+/// 而仓库自己的 `.git/config` 能挂 `core.fsmonitor`、filter 驱动这类会被
+/// git 执行的东西 —— 能写它就能换到沙箱外的执行权。应用的提交由宿主
+/// 包办，agent 没有正当理由碰它。
+///
+/// `[约束]` 不预建：空的 `.git` 会让宿主以为仓库已经在了、跳过 `git init`。
+/// 只列已有的；macOS 另用 regex 把以后新建的也挡住（`sandbox_macos`）。
+/// Linux 上新建的应用目录这里挡不到 —— 那一头由宿主兜着：它跑 git 之前把
+/// 仓库配置收成只剩 `git init` 写的那几项、钩子目录用绝对路径（宿主
+/// apps.rs 的 `guard_repo`）。
+fn app_git_dirs() -> Vec<ProtectedPath> {
+    let Some(root) = apps_dir() else {
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    rd.filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| ProtectedPath::dir(e.path().join(".git")).no_plant())
+        .filter(|p| p.path.exists())
+        .collect()
+}
+
+/// Riot 应用的根目录：配置目录下的 `riot/apps/`，和宿主 `AppState::apps_dir`
+/// 同一处。不存在就是 `None`（还没建过应用）。规范化过，seatbelt 和 bwrap
+/// 都按真实路径匹配。
+pub fn apps_dir() -> Option<PathBuf> {
+    config_base_dir()?.join("riot").join("apps").canonicalize().ok()
+}
+
+/// 沙箱里可写的应用目录：应用包的根，和应用运行时数据的根（`riot/app-data/`，
+/// 宿主 apps.rs 的 `data_dir`）。存在的才给。
+fn app_roots() -> Vec<PathBuf> {
+    let Some(base) = config_base_dir().map(|b| b.join("riot")) else {
+        return Vec::new();
+    };
+    ["apps", "app-data"]
+        .into_iter()
+        .filter_map(|d| base.join(d).canonicalize().ok())
+        .collect()
 }
 
 /// [`escape_surfaces`] 清单里的一条。
@@ -1056,7 +1149,7 @@ mod tests {
         }
         for p in &protected {
             let name = p.path.file_name().unwrap_or_default();
-            let expect_dir = name == "bin" || name == "toolchains";
+            let expect_dir = name == "bin" || name == "toolchains" || name == ".git";
             assert_eq!(
                 p.is_dir,
                 expect_dir,

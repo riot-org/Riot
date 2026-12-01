@@ -25,6 +25,7 @@ export default {
   "tools.ask.mcp":
     "Allow calling {name} on the external MCP server \u201c{server}\u201d? It runs as a separate process on this machine, and what it can do is up to that server.",
   "tools.ask.browser.interact": "Allow the model to interact with the current page (click, type, press keys)?",
+  "tools.ask.browser.fillEnv": "Fill the saved environment variables {names} into the current browser page? Make sure the page is the site you mean to sign in to.",
   "tools.ask.browser.evaluate": "Allow running a script on the current page?",
   "tools.ask.browser.upload": "Allow uploading local files to the current page?",
   "tools.ask.browser.cookies": "Allow reading the current page's cookies?",
@@ -62,6 +63,7 @@ export default {
   "tools.bash.complex.expansion": "Contains variable expansion; the result depends on the current environment.\n\n{detail}",
   "tools.bash.complex.background": "Runs in the background (`&`).\n\n{detail}",
   "tools.bash.complex.redirect": "Redirects output into a file.\n\n{detail}",
+  "tools.bash.complex.inputRedirect": "Feeds input into the command (heredoc or input redirection); what it reads can’t be checked in advance.\n\n{detail}",
   "tools.bash.complex.sensitiveRedirect": "Writes to a shell startup script, key, or credentials file.\n\n{detail}",
   "tools.bash.complex.controlFlow": "Contains a subshell, loop, or conditional.\n\n{detail}",
   "tools.bash.complex.dynamicExecution": "Executes content only known at run time (`eval` / `source`).\n\n`{detail}`",

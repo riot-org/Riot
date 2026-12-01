@@ -3976,12 +3976,14 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "encoding_rs",
  "futures",
  "ignore",
  "image",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "percent-encoding",
  "portable-pty",
  "pretty_assertions",
  "process-wrap",
@@ -4021,6 +4023,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-registry",
  "windows-version",
+ "zip",
  "zstd",
 ]
 

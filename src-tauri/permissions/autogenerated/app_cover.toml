@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-cover"
+description = "Enables the app_cover command without any pre-configured scope."
+commands.allow = ["app_cover"]
+
+[[permission]]
+identifier = "deny-app-cover"
+description = "Denies the app_cover command without any pre-configured scope."
+commands.deny = ["app_cover"]

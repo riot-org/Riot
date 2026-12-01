@@ -86,7 +86,11 @@ function GlobalAgentsGroup({ onSaved }: { onSaved: () => void }) {
   };
 
   return (
-    <Group title={t("settings.memory.global")} desc={t("settings.memory.global.desc")}>
+    <Group
+      title={t("settings.memory.global")}
+      desc={t("settings.memory.global.short")}
+      help={t("settings.memory.global.desc")}
+    >
       <Card>
         <Row title="AGENTS.md" desc={path ? <code>{path}</code> : null} stack>
           <ResizableTextarea
@@ -382,7 +386,11 @@ function NoteEditor({
     <Group title={note ? note.name : t("settings.memory.new")}>
       <Card>
         {note === null ? (
-          <Row title={t("settings.common.name")} desc={t("settings.memory.name.desc")}>
+          <Row
+            title={t("settings.common.name")}
+            desc={t("settings.memory.name.short")}
+            help={t("settings.memory.name.desc")}
+          >
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -405,7 +413,12 @@ function NoteEditor({
             menuMinWidth={280}
           />
         </Row>
-        <Row title={t("settings.memory.description")} desc={t("settings.memory.description.desc")} stack>
+        <Row
+          title={t("settings.memory.description")}
+          desc={t("settings.memory.description.short")}
+          help={t("settings.memory.description.desc")}
+          stack
+        >
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}

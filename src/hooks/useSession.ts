@@ -750,7 +750,11 @@ export function useSession(
         case "mode_changed":
           setState((s) => ({
             ...s,
-            hostMode: { mode: event.mode, seq: (s.hostMode?.seq ?? 0) + 1 },
+            hostMode: {
+              mode: event.mode,
+              planning: event.planning ?? false,
+              seq: (s.hostMode?.seq ?? 0) + 1,
+            },
           }));
           break;
 

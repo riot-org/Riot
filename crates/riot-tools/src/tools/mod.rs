@@ -10,6 +10,7 @@ pub mod ask;
 pub mod bash;
 pub(crate) mod bash_effects;
 pub mod browser;
+pub mod data_shape;
 pub mod delete;
 pub mod diagnostics;
 pub mod edit;

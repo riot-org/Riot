@@ -157,7 +157,7 @@ pub fn display_relative(path: &Path, cwd: &Path) -> String {
 /// `canonicalize` 之后的路径 —— 中间隔着一个符号链接。工作区里一个名叫
 /// `docs/notes.md` 的链接指向 `~/.ssh/authorized_keys`：
 /// [`riot_permissions::safety`] 看到的是 `docs/notes.md`（无风险），
-/// acceptEdits 下自动放行，落盘落在 `authorized_keys` 上。默认模式也不
+/// 「自动」下直接放行，落盘落在 `authorized_keys` 上。默认模式也不
 /// 安全 —— 弹窗上显示的是 `docs/notes.md`，用户批准的路径和实际写入的
 /// 路径不是同一个。而链接的来源不需要是本地攻击者:git 能把符号链接提交
 /// 进仓库，clone 一个别人的仓库就够了。
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn 解析后才变敏感的路径被拦下() {
         // git 能把符号链接提交进仓库 —— clone 一个别人的仓库就够了。
-        // acceptEdits 下这次写入会自动放行，而 safety 只看到 notes.md。
+        // 「自动」下这次写入会直接放行，而 safety 只看到 notes.md。
         let msg = detour("docs/notes.md", "/Users/u/.ssh/authorized_keys")
             .expect("链接指向 SSH 目录，必须拦");
         assert!(

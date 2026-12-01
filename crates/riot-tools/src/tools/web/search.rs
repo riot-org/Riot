@@ -163,7 +163,7 @@ impl Tool for WebSearch {
                 scope: UpdateScope::Session,
             }],
             // `Consent` 而非 `Rule`：没有规则命中，这只是默认要问一次。
-            // 冒充成规则会让「全部放行」对搜索失效。见 chain::decide 第 3 步。
+            // 冒充成规则会让「自动」对搜索失效。见 chain::decide 第 3 步。
             reason: DecisionReason::Consent {
                 what: WEB_SEARCH.to_owned(),
             },

@@ -21,8 +21,10 @@ export default {
   "settings.tab.prompts.desc": "Save frequently used system prompts and pick one when starting a session instead of retyping it.",
   "settings.env.check.title": "Environment",
   "settings.general.onboarding": "Setup guide",
+  "settings.general.onboarding.short": "Walk through the initial setup again.",
   "settings.general.onboarding.desc": "Walk through models, vision, safety, and environment again. It only adds; nothing you have is removed.",
   "settings.general.onboarding.open": "Open",
+  "settings.env.check.short": "Programs on this machine that some features rely on.",
   "settings.env.check.desc": "Some Riot features rely on programs installed on this machine. When one is missing nothing errors, the feature just doesn't work: no gh means no PRs, no language server means no go-to-definition.",
   "settings.env.check.running": "Checking…",
   "settings.env.check.sandbox": "Command sandbox",
@@ -39,9 +41,11 @@ export default {
   "settings.env.tool.lsp": "Go to definition, find references, errors after edits",
   "settings.tab.memory": "Memory",
   "settings.tab.memory.title": "Memory",
+  "settings.tab.memory.short": "What the agent has learned in conversations, saved per project.",
   "settings.tab.memory.desc": "What the agent has learned in conversations: corrections you made, preferences you stated, project background. Saved per project and loaded into each new session. Changes apply to sessions started afterwards.",
   "settings.memory.project": "Project",
   "settings.memory.global": "Global instructions (all projects)",
+  "settings.memory.global.short": "Preferences for every project, loaded into each new session.",
   "settings.memory.global.desc": "Preferences that apply everywhere, like which language to reply in or how you like to work. Loaded into new sessions in every project. The agent never edits this; auto memory is per project.",
   "settings.memory.global.placeholder": "For example:\n- Always reply in English\n- Explain the plan before changing code",
   "settings.memory.project.current": "Current project",
@@ -54,6 +58,7 @@ export default {
   "settings.memory.remove.title": "Delete memory \"{name}\"?",
   "settings.memory.remove.body": "Later sessions will no longer see it. This can't be undone.",
   "settings.memory.new": "New memory",
+  "settings.memory.name.short": "Lowercase letters, digits and hyphens.",
   "settings.memory.name.desc": "Lowercase letters, digits and hyphens, e.g. prefers-small-commits. The same name overwrites.",
   "settings.memory.name.invalid": "Use lowercase letters, digits and hyphens, starting with a letter or digit, up to 64 characters.",
   "settings.memory.name.taken": "A memory named \"{name}\" already exists. Pick another name or edit that one.",
@@ -69,6 +74,7 @@ export default {
   "settings.memory.kind.reference": "Reference",
   "settings.memory.kind.reference.hint": "Links: docs, dashboards, tickets",
   "settings.memory.description": "Description",
+  "settings.memory.description.short": "One line the agent uses to decide whether to read the note.",
   "settings.memory.description.desc": "One line. It appears in the index at the start of every session; the agent uses it to decide whether to read the note.",
   "settings.memory.body": "Note",
   "settings.memory.body.desc": "State the fact and why it matters (Why), and when to act on it (How to apply).",
@@ -125,6 +131,7 @@ export default {
   "settings.tab.general.desc": "Preferences that are not tied to any session, such as the interface language.",
   "settings.tab.remote": "Remote access",
   "settings.tab.remote.title": "Remote access",
+  "settings.tab.remote.short": "Use this same Riot from a phone or another computer's browser.",
   "settings.tab.remote.desc": "Use this same Riot from a phone or another computer's browser. Toggle, listen scope, login QR code and token.",
   "settings.tab.about": "About",
   "settings.tab.about.title": "About Riot",
@@ -156,6 +163,7 @@ export default {
   "settings.about.config": "Config file",
   "settings.about.feedback": "Feedback",
   "settings.about.feedback.title": "Report a problem",
+  "settings.about.feedback.short": "Opens a GitHub issue you can review before submitting.",
   "settings.about.feedback.desc": "Opens a new GitHub issue with the version and system filled in. Nothing is sent automatically; you can review and edit it before submitting.",
   "settings.about.feedback.withCrash": "Opens a new GitHub issue with the version, system and the latest crash record filled in (from the local crash.log; it may contain paths). Nothing is sent automatically; please review before submitting.",
   "settings.about.feedback.open": "Report a problem",
@@ -179,6 +187,7 @@ export default {
   "settings.provider.roles": "Global model roles",
   "settings.provider.list.desc": "Pick the provider to edit.",
   "settings.provider.vision": "Vision fallback",
+  "settings.provider.vision.short": "Describes images in text for models that can't see them.",
   "settings.provider.vision.desc":
     "Only applies to models without “Vision” checked: the model chosen here looks at the image and describes it in text, which is then handed to the main model. Models that accept images get the original directly. The description is lossy; don't rely on it for pixel-precise judgments.",
   "settings.provider.vision.none": "Don't convert (the screenshot tool reports it's unavailable)",
@@ -187,6 +196,7 @@ export default {
   "settings.provider.vision.gone":
     "{model} is no longer available (the model was removed or its “Vision” flag was cleared); images are not being described right now.",
   "settings.provider.subagent": "Subagent budget model",
+  "settings.provider.subagent.short": "Used by read-only scouting subagents.",
   "settings.provider.subagent.desc":
     "Read-only scouting subagents use this model. Browsing code and writing reports changes nothing, but all search results land in context, which tends to burn more tokens. Subagents that edit code always use the main model.",
   "settings.provider.subagent.main": "Same as main model",
@@ -215,6 +225,7 @@ export default {
     "Leave empty to infer from the host. Fill it in when the endpoint is somewhere unusual (e.g. Zhipu's {example}).",
   "settings.provider.editor.urlPreview": "Effective request URL",
   "settings.provider.editor.headers": "Request headers",
+  "settings.provider.editor.headers.short": "One Name=Value per line.",
   "settings.provider.editor.headers.desc":
     "One Name=Value per line. Use {session} for the current conversation ID (stable for the whole chat). Auth headers cannot be overridden here.",
   "settings.provider.editor.headers.placeholder": "e.g.\nx-opencode-session=${session_id}",
@@ -245,6 +256,7 @@ export default {
   "settings.provider.editor.clickAdd": "Click to add",
   "settings.provider.editor.fetched.empty": "This provider returned no models.",
   "settings.provider.editor.sampling": "Sampling",
+  "settings.provider.editor.sampling.short": "Defaults for this provider; single models and sessions can override them.",
   "settings.provider.editor.sampling.desc":
     "Defaults for this provider. Fields marked “Model default” are not sent at all and left to the model. Fields a model doesn't set itself use these values; change a single model in its edit dialog, and override per session in the conversation.",
   "settings.provider.editor.test.hint": "Send a minimal request to verify the configuration.",
@@ -255,11 +267,13 @@ export default {
 
   "settings.web.access": "Web access",
   "settings.web.fetch": "Fetch pages",
+  "settings.web.fetch.short": "Let the model open links and read page text.",
   "settings.web.fetch.desc":
     "Let the model open links and read page text (WebFetch). The first visit to each domain asks for approval; private network addresses are always refused.",
   "settings.web.search": "Web search",
   "settings.web.search.desc": "Let the model run searches on its own and read the results (WebSearch).",
   "settings.web.searxng": "Custom SearXNG",
+  "settings.web.searxng.short": "Leave empty to use the built-in search.",
   "settings.web.searxng.desc":
     "Leave empty to use the built-in search. A self-hosted instance needs {limiter}, and {formats} must include {json}.",
   "settings.web.searxng.placeholder": "Leave empty for built-in search",
@@ -270,6 +284,7 @@ export default {
   "settings.web.test.ok": "Search works: {detail}",
   "settings.web.distill": "Page condensing",
   "settings.web.distill.model": "Helper model",
+  "settings.web.distill.model.short": "A cheap model that condenses pages into summaries.",
   "settings.web.distill.model.desc":
     "Use a cheap model to condense pages into summaries and save context. Without one, page text is simply truncated.",
   "settings.web.distill.none": "Don't condense (return truncated text)",
@@ -283,11 +298,13 @@ export default {
   "settings.prompts.empty.hint":
     "Keep frequently used personas, output format requirements and project background here. Pick one for the system prompt when starting a session instead of retyping it.",
   "settings.prompts.add": "Add prompt",
+  "settings.prompts.short": "Pick one in a session's system prompt setting.",
   "settings.prompts.desc":
     "Pick one in the session settings' system prompt field. The text is copied at that moment, so later edits here don't affect existing sessions.",
   "settings.prompts.name.desc": "Shown only when picking. Leave empty to use the first line of the content.",
   "settings.prompts.name.placeholder": "e.g. Code review, Fix translationese",
   "settings.prompts.body": "Content",
+  "settings.prompts.body.short": "Appended verbatim after the built-in prompt.",
   "settings.prompts.body.desc":
     "Appended verbatim after the built-in prompt. Best for standing instructions (what to do, what tone, what the output should look like); one-off requests are easier to just say in the conversation.",
   "settings.prompts.body.placeholder": "Instructions for the model…",
@@ -295,40 +312,37 @@ export default {
   "settings.prompts.remove": "Delete prompt",
 
   "settings.permission.mode.default": "Ask every time",
-  "settings.permission.mode.default.desc": "Asks before writing files or running commands.",
-  "settings.permission.mode.acceptEdits": "Allow edits",
-  "settings.permission.mode.acceptEdits.desc": "File edits go through; commands still ask.",
-  "settings.permission.mode.plan": "Plan",
-  "settings.permission.mode.plan.desc": "Read-only investigation that produces a plan; acts only after approval.",
-  "settings.permission.mode.auto": "Auto-assess",
-  "settings.permission.mode.auto.desc":
-    "A small model screens each action first; clearly safe ones aren't asked about. Safety checks and your rules still apply. Requires a subagent budget model.",
-  "settings.permission.mode.bypassPermissions": "Allow all",
+  "settings.permission.mode.default.desc":
+    "Asks before changing files or running commands that change things. Read-only actions never ask.",
+  "settings.permission.mode.bypassPermissions": "Auto",
   "settings.permission.mode.bypassPermissions.desc":
-    "Routine actions aren't asked about; dangerous ones are still blocked.",
-  "settings.permission.mode.unattended": "Unattended",
+    "Routine actions just run; only dangerous ones ask — editing shell startup files, SSH keys or git hooks, running a command outside the sandbox, and the like. Without command isolation, commands that change things ask too.",
+  "settings.permission.mode.unattended": "Allow all",
   "settings.permission.mode.unattended.desc":
-    "Everything goes through, including dangerous actions. Disposable environments only.",
+    "Nothing asks, dangerous actions included. Disposable environments only.",
   "settings.permission.highRisk": "High risk",
   "settings.permission.defaultMode": "Default permissions for new sessions",
+  "settings.permission.defaultMode.short": "Only affects sessions created from now on.",
   "settings.permission.defaultMode.desc":
     "Only affects sessions created from now on. The current session's permissions are switched from the dropdown next to the session title in the top bar.",
   "settings.permission.defaultMode.aria": "Default mode for new sessions",
-  "settings.permission.unattendedConfirm.title": "Set the default mode to Unattended?",
+  "settings.permission.unattendedConfirm.title": "Set the default to Allow all?",
   "settings.permission.unattendedConfirm.body":
-    "Every new session will skip all permission checks, including dangerous actions.",
+    "Every new session will stop asking about anything, dangerous actions included.",
 
   "settings.permission.sandbox": "Command isolation",
+  "settings.permission.sandbox.short": "The operating system limits what commands can modify.",
   "settings.permission.sandbox.desc":
-    "The operating system limits what commands can modify. While on, commands that match no rule and aren't read-only run without asking; the kernel holds the boundary. Works out of the box on macOS; Windows needs a one-time install; Linux needs bubblewrap.",
+    "The operating system limits what commands can modify. While on, commands run without asking under Auto, and the system holds the boundary; while off or not installed, Auto asks before commands that change things. Works out of the box on macOS; Windows needs a one-time install; Linux needs bubblewrap.",
   "settings.permission.sandbox.workspaceWrite": "Isolated (recommended)",
   "settings.permission.sandbox.workspaceWrite.desc":
-    "Can only modify the workspace, temp directories, and build caches; on macOS, Desktop / Downloads too. Reading and network are unrestricted.",
+    "Can only modify the workspace, temp directories, and build caches; on macOS, Desktop / Downloads and Riot apps too. Reading and network are unrestricted.",
   "settings.permission.sandbox.workspaceWriteNoNet": "Isolated, no network",
   "settings.permission.sandbox.workspaceWriteNoNet.desc":
     "Also cuts the command's network access. npm and cargo will fail to fetch dependencies.",
   "settings.permission.sandbox.off": "Not isolated",
-  "settings.permission.sandbox.off.desc": "Commands can modify any file; only rule checks stand in the way.",
+  "settings.permission.sandbox.off.desc":
+    "Commands can modify any file. Under Auto, commands that change things ask first.",
   "settings.permission.sandbox.probeFailed":
     "Couldn't determine whether isolation is active ({error}). The selection below may not reflect reality.",
   "settings.permission.sandbox.installedOff":
@@ -340,7 +354,7 @@ export default {
   "settings.permission.sandbox.unsupported":
     "This platform has no system-level isolation yet; selecting it has no effect and every command still asks.",
   "settings.permission.sandbox.notInstalled":
-    "Not installed, so nothing is isolated right now: commands run directly, with only rule checks and per-command prompts in the way.",
+    "Not installed, so nothing is isolated right now. Under Auto, commands that change things ask first.",
   "settings.permission.sandbox.broken": "Installed but not working; nothing is isolated right now: {error}",
   "settings.permission.sandbox.noNetIsolation":
     "This platform can't cut network access, so this level falls back to no isolation. Choose “Isolated (recommended)” instead.",
@@ -354,9 +368,10 @@ export default {
   "settings.permission.sandbox.uninstallConfirm.confirm": "Uninstall",
   "settings.permission.sandbox.offConfirm.title": "Turn off command isolation?",
   "settings.permission.sandbox.offConfirm.body":
-    "Commands will be able to modify any file outside the workspace, with only rule checks in the way. Rules can't read the code inside “python -c \"...\"”.",
+    "Commands will be able to modify any file outside the workspace. Under Auto, commands that change things will ask first; under Allow all, nothing stands in the way.",
   "settings.permission.sandbox.offConfirm.confirm": "Turn off",
   "settings.permission.allowRead": "Extra readable directories in the sandbox",
+  "settings.permission.allowRead.short": "Tool folders the sandbox can't read by default, one per line.",
   "settings.permission.allowRead.desc":
     "One absolute path per line. Tools installed under your user directory (nvm, conda, pip --user…) can't be opened inside the sandbox by default; add the ones you need. Larger directories make the first activation of a session slower.",
   "settings.permission.allowRead.placeholder": "e.g.\nC:\\Users\\you\\.cargo\nC:\\Users\\you\\.rustup",
@@ -365,15 +380,18 @@ export default {
   "settings.permission.clamp.max": "Adjusted to the maximum, {value}",
   "settings.permission.clamp.min": "Adjusted to the minimum, {value}",
   "settings.permission.timeout": "Approval timeout",
+  "settings.permission.timeout.short": "How long background subtasks wait for approval; a timeout counts as a refusal.",
   "settings.permission.timeout.desc":
     "Applies only to approval prompts from background subtasks: how long one waits for an answer before giving up; a timeout counts as a refusal. Range {min}–{max} seconds. Confirmations, questions and forms in the main conversation have no time limit; the task pauses until you deal with them.",
   "settings.permission.timeout.aria": "Approval timeout (seconds)",
   "settings.permission.unit.seconds": "sec",
   "settings.permission.turns": "Per-turn step limit",
+  "settings.permission.turns.short": "How many steps the model may take on its own per message.",
   "settings.permission.turns.desc":
     "How many steps the model may take on its own within one message. At the limit it stops and waits for you; it's not an error. Multi-step tasks like browser automation or pentesting fill it up easily, so raise it if needed. Range {min}–{max} steps.",
   "settings.permission.unit.steps": "steps",
   "settings.permission.compactAt": "Default compaction threshold",
+  "settings.permission.compactAt.short": "History above this many tokens is compacted automatically.",
   "settings.permission.compactAt.desc":
     "When the estimated session history exceeds this many tokens, it's automatically summarized and compacted. Only applies to models {noWindow}; models with a window use that instead. Range {min}–{max}.",
   "settings.permission.compactAt.noWindow": "without a context window set",
@@ -382,8 +400,10 @@ export default {
   "settings.permission.memory": "Memory",
   "settings.permission.chat": "Conversation",
   "settings.permission.nextStep": "Wrap-up card",
+  "settings.permission.nextStep.short": "Pin a recap card under the reply when a turn is done.",
   "settings.permission.nextStep.desc": "When a turn of work is done, pin a card under the reply: a short recap, plus a question with answer buttons when you need to decide. Turn it off if your model overuses it or forgets it.",
   "settings.permission.recall": "Session recall",
+  "settings.permission.recall.short": "Let the model look through this project's other sessions.",
   "settings.permission.recall.desc":
     "Lets the model look through this project's other sessions: answer “how did we end up solving that last time” and link to that session. Excerpts are stored per project in Riot's own data directory, never in the project. When off, the prompt no longer mentions it; each session still maintains its own excerpts, which the model uses to recover summarized-away text after compaction. Excerpts are deleted along with the session.",
   "settings.permission.rules": "Session rules",
@@ -392,5 +412,6 @@ export default {
 
   "settings.tab.plugins": "Plugins",
   "settings.tab.plugins.title": "Plugins",
+  "settings.tab.plugins.short": "Bundle skills, commands, hooks and MCP servers into an installable package.",
   "settings.tab.plugins.desc": "Bundle skills, commands, hooks and MCP servers into an installable package. Compatible with the Agent Plugins open standard, Claude Code and Cursor plugin formats.",
 } satisfies Dict<typeof zh>;

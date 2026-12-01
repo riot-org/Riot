@@ -45,6 +45,7 @@ export default {
   "panels.browser.empty.hint": "输入网址，与模型同看。",
 
   /* ── 文件预览 ── */
+  "panels.filePreview.refresh": "刷新",
   "panels.filePreview.openFailed": "打不开",
   "panels.filePreview.showTree": "显示文件树",
   "panels.filePreview.hideTree": "隐藏文件树",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-export"
+description = "Enables the app_export command without any pre-configured scope."
+commands.allow = ["app_export"]
+
+[[permission]]
+identifier = "deny-app-export"
+description = "Denies the app_export command without any pre-configured scope."
+commands.deny = ["app_export"]

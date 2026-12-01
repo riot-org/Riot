@@ -28,7 +28,7 @@
 //! 出现，整条命令返回空。
 //!
 //! 结果只是**候选**：`cp a dir/` 真正写的是 `dir/a`，`rm x` 里 x 可能是目录，
-//! `sed` 的脚本会被当成一个文件名。这些要看磁盘，由工具层在执行前后比对
+//! `sed -i.bak` 还会多写一个备份。这些要看磁盘，由工具层在执行前后比对
 //! 决定（`riot_tools::tools::bash_effects`）—— 前后没变的候选自然落空。
 //! 这里不碰文件系统。
 
@@ -343,8 +343,12 @@ fn transfer(args: &[String], moves: bool) -> Vec<FileOp> {
 
 /// `sed -i`：就地改写的文件。脚本是第一个位置参数（没给 `-e` / `-f` 时）。
 ///
-/// macOS 的 `sed -i '' …` 里那个空后缀会被当成脚本、真脚本被当成文件名 ——
-/// 那个"文件"前后都不存在，工具层比对时自然落空，不用在这里分辨平台。
+/// macOS 的 `sed -i '' …`：`-i` 后面那个空串是备份后缀，脚本是它后面那个。
+/// 不用分辨平台 —— 空串当脚本在 GNU sed 里没有意义（什么都不做，还会把真
+/// 脚本当成文件去读而报错），没人这么写；位置参数以空串打头的只会是这个
+/// 形态。早先把真脚本也当成候选文件交出去，靠工具层"前后都不存在"落空；
+/// 但规划模式拿这份清单判"要不要拦"，那里不看磁盘，一个叫 `s/a/b/` 的
+/// 假文件会把 `sed -i '' … /tmp/x` 拦下来。
 fn sed_in_place(args: &[String]) -> Vec<FileOp> {
     let (flags, pos) = split_args(
         args,
@@ -362,10 +366,11 @@ fn sed_in_place(args: &[String]) -> Vec<FileOp> {
             || f.name().starts_with("--expression=")
             || f.name().starts_with("--file=")
     });
-    let files = if has_script_flag {
+    let files: Vec<String> = if has_script_flag {
         pos
     } else {
-        pos.into_iter().skip(1).collect()
+        let bsd_suffix = pos.first().is_some_and(String::is_empty);
+        pos.into_iter().skip(if bsd_suffix { 2 } else { 1 }).collect()
     };
     files
         .into_iter()
@@ -544,11 +549,12 @@ mod tests {
             vec![],
             "不带 -i 不写文件"
         );
-        // macOS 形态：空后缀被当成脚本、真脚本被当成文件名。那个"文件"前后
-        // 都不存在，工具层比对时落空；真正的文件仍然在
+        // macOS 形态：`-i` 后面的空串是备份后缀，脚本是再后面那个，都不是文件。
+        assert_eq!(file_effects("sed -i '' 's/a/b/' f"), vec![w("f")]);
         assert_eq!(
-            file_effects("sed -i '' 's/a/b/' f"),
-            vec![w("s/a/b/"), w("f")]
+            file_effects("sed -i '' -e 's/a/b/' f g"),
+            vec![w("f"), w("g")],
+            "空后缀 + -e：位置参数全是文件，空串本身不是路径"
         );
     }
 

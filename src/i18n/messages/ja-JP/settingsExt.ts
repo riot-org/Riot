@@ -22,6 +22,7 @@ export default {
   "settings.mcp.empty.hint":
     "MCP 経由で外部ツール（ファイル、データベース、API……）を接続します。サーバーはローカルの独立したプロセスとして動作し、そのツールは組み込みツールと同じ権限確認を通ります。",
   "settings.mcp.json.title": "JSON 設定",
+  "settings.mcp.json.short": "標準形式。Claude Desktop / Cursor / Cline と共通です。",
   "settings.mcp.json.desc":
     "Claude Desktop / Cursor / Cline と共通の標準形式です。README の {code} スニペットをそのまま貼り付けられます。保存すると現在の一覧全体が置き換わります。",
   "settings.mcp.leave.title": "未保存の JSON 設定を破棄しますか？",
@@ -51,11 +52,13 @@ export default {
   "settings.mcp.args.desc": "1 行に 1 つ。",
   "settings.mcp.args.placeholder": "例：\n-y\n@modelcontextprotocol/server-filesystem\n/tmp",
   "settings.mcp.env": "環境変数",
+  "settings.mcp.env.short": "1 行に 1 つ、KEY=VALUE 形式。",
   "settings.mcp.env.desc": "1 行に 1 つ、KEY=VALUE 形式。秘密の値は「環境変数」に保存し、ここでは ${env:名前} で参照すると設定ファイルに平文が残りません。",
   "settings.mcp.env.placeholder": "例：\nGITHUB_TOKEN=${env:GITHUB_TOKEN}",
   "settings.mcp.env.format": "環境変数は KEY=VALUE 形式で書いてください：「{line}」",
 
 
+  "settings.skills.howTo.short": "{skillMd} として書くと、モデルが必要に応じて読み込みます。",
   "settings.skills.howTo.desc":
     "{skillMd} として書くと、モデルが必要に応じて読み込みます。名前と説明は毎ターンコンテキストに入り、本文は使うときだけ読まれるので、説明には「いつ使うか」を書いてください。優先順位は {priority} で、同名なら組み込みを上書きできます。自分で {slash} を打って呼び出すだけでコンテキストを消費したくない場合は「コマンド」ページを使ってください。",
   "settings.skills.howTo.priority": "プロジェクト > グローバル > 組み込み",
@@ -68,6 +71,7 @@ export default {
   "settings.skills.example":
     "---\nname: リリース手順\ndescription: 新しいバージョンを公開するときに使う。テストを実行し、tag を打ち、changelog を更新する。\n---\n1. cargo test --workspace を実行\n2. ……",
 
+  "settings.commands.howTo.short": "ファイル名がコマンド名、本文は {slash} で送られるプロンプトです。",
   "settings.commands.howTo.desc":
     "ファイル名がコマンド名、本文が {slash} を打ったときに送られるプロンプトです。{args} は引数全体に、{positional} は N 番目の引数に置き換わります。サブフォルダは名前空間になります（{example}）。優先順位は {priority} です。",
   "settings.commands.howTo.priority": "組み込みコマンド > コマンドファイル > Skills",
@@ -81,6 +85,7 @@ export default {
   "settings.commands.skill": "Skill",
   "settings.commands.skillTier": "{tier} Skill",
 
+  "settings.hooks.howTo.short": "スクリプトは stdin でイベント JSON を受け取り、ツール呼び出しを止められます。",
   "settings.hooks.howTo.desc":
     "スクリプトは stdin からイベント JSON を 1 行受け取ります。{block}するとこの呼び出しは止まり（stderr はモデルに表示）、exit 0 なら stdout が追加コンテキストになります。イベントは PreToolUse / PostToolUse / Stop / UserPromptSubmit で、matcher にはツール名、{alt}、正規表現が使えます。",
   "settings.hooks.howTo.block": "exit 2 でブロック",
@@ -107,9 +112,11 @@ export default {
     "このマシンではヘッドレスの riot-server が動いているため、リモートアクセスは常に有効です。待ち受けアドレスを変えるには --listen を付けて再起動してください。",
   "settings.remote.service": "サービス",
   "settings.remote.enable": "リモートアクセスを許可",
+  "settings.remote.enable.short": "他のデバイスからブラウザで使えます。自分のネットワーク内だけで有効に。",
   "settings.remote.enable.desc":
     "ホストが HTTP サービスを開き、ブラウザで同じ画面を読み込めるようにします。トークンを持つ人はこのマシンの前であなたができることをすべてできます —— 自分のネットワーク内でのみ有効にしてください。",
   "settings.remote.bind": "待ち受け範囲",
+  "settings.remote.bind.short": "「LAN」なら同じ Wi-Fi のデバイスから直接つながります。",
   "settings.remote.bind.desc": "「このマシンのみ」は SSH トンネル、Tailscale Serve、リバースプロキシと組み合わせます。「LAN」は同じ Wi-Fi 上のスマートフォンから直接接続できます。",
   "settings.remote.bind.loopback": "このマシンのみ（127.0.0.1）",
   "settings.remote.bind.lan": "LAN（すべてのインターフェース）",
@@ -122,6 +129,7 @@ export default {
   "settings.remote.status.noConnections": "接続なし",
   "settings.remote.status.off": "オフです。",
   "settings.remote.connect": "接続",
+  "settings.remote.connect.short": "スマホで QR コードを読み取るとログインできます。",
   "settings.remote.connect.desc": "スマートフォンで QR コードを読み取るとログインできます。または、リンクを別のデバイスに送って開いてください（リンクにはトークンが含まれるので公開しないでください）。",
   "settings.remote.qrAlt": "ログイン用 QR コード",
   "settings.remote.copyLink": "ログインリンクをコピー",
@@ -130,6 +138,7 @@ export default {
     "現在はこのマシンのみで待ち受けています。他のデバイスから接続するには、127.0.0.1:{port} をトンネルやプロキシで外に転送するか、待ち受け範囲を「LAN」に変更してください。",
   "settings.remote.token": "トークン",
   "settings.remote.token.title": "アクセストークン",
+  "settings.remote.token.short": "ログイン用のパスワード。漏れたら再発行してください。",
   "settings.remote.token.desc": "ログインに使うパスワードです。auth.json（あなただけが読める）に保存され、config.json には入りません。漏れたら新しいものに変えてください。",
   "settings.remote.token.placeholder": "有効にすると自動生成",
   "settings.remote.token.show": "表示",
@@ -231,5 +240,6 @@ export default {
   "settings.plugins.howTo.desc": "ディレクトリひとつと plugin.json、決まった場所に skills/、commands/、hooks/hooks.json、mcp.json を置くだけ。ローカルディレクトリをリンクして試しながら書き、Git リポジトリに push すれば誰でもインストールできます。Riot に /create-plugin と頼めば骨組みを作ります。",
 
   "settings.mcp.fromPlugins": "プラグインのサーバー",
+  "settings.mcp.fromPlugins.short": "有効なプラグインが提供しています。",
   "settings.mcp.fromPlugins.desc": "有効なプラグインが提供しているもので、上の設定には含まれません。止めるにはプラグインページでそのプラグインを無効化してください。",
 } satisfies Dict<typeof zh>;

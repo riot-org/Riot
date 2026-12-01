@@ -138,14 +138,22 @@ export function RemotePane({
         <Card>
           {managed ? null : (
             <>
-              <Row title={t("settings.remote.enable")} desc={t("settings.remote.enable.desc")}>
+              <Row
+                title={t("settings.remote.enable")}
+                desc={t("settings.remote.enable.short")}
+                help={t("settings.remote.enable.desc")}
+              >
                 <Switch
                   on={remote.enabled}
                   onChange={(v) => void patch({ enabled: v })}
                   label={t("settings.remote.enable")}
                 />
               </Row>
-              <Row title={t("settings.remote.bind")} desc={t("settings.remote.bind.desc")}>
+              <Row
+                title={t("settings.remote.bind")}
+                desc={t("settings.remote.bind.short")}
+                help={t("settings.remote.bind.desc")}
+              >
                 <FieldSelect
                   value={remote.bind}
                   onChange={(v) => void patch({ bind: v as RemoteConfig["bind"] })}
@@ -198,7 +206,11 @@ export function RemotePane({
       </Group>
 
       {live?.running ? (
-        <Group title={t("settings.remote.connect")} desc={t("settings.remote.connect.desc")}>
+        <Group
+          title={t("settings.remote.connect")}
+          desc={t("settings.remote.connect.short")}
+          help={t("settings.remote.connect.desc")}
+        >
           <Card>
             <div className="remote-connect">
               {live.qrSvg ? (
@@ -243,7 +255,12 @@ export function RemotePane({
 
       <Group title={t("settings.remote.token")}>
         <Card>
-          <Row title={t("settings.remote.token.title")} desc={t("settings.remote.token.desc")} stack>
+          <Row
+            title={t("settings.remote.token.title")}
+            desc={t("settings.remote.token.short")}
+            help={t("settings.remote.token.desc")}
+            stack
+          >
             <div className="input-with-btn">
               <input
                 readOnly

@@ -294,7 +294,8 @@ mod tests {
     #[test]
     fn 显式放行且规划模式可用() {
         let ctx = PermissionContext {
-            mode: PermissionModeState(Some(riot_protocol::permission::PermissionMode::Plan)),
+            mode: PermissionModeState(Some(riot_protocol::permission::PermissionMode::Default)),
+            planning: true,
             rules: Vec::new(),
             sandboxed: false,
             can_prompt_user: true,

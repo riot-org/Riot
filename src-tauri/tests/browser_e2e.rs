@@ -915,7 +915,7 @@ async fn 拦截与重放在真实页面成立() {
     // 重放:同源 data: 不好演示带会话，改验证命令在真实浏览器上跑通、
     // 返回结构化结果（跨源会是 CORS 错误消息，也算跑通）。
     let replayed = host
-        .replay("data:text/plain,hi", "GET", serde_json::Value::Null, None)
+        .replay("data:text/plain,hi", "GET", serde_json::Value::Null, None, false)
         .await
         .expect("重放");
     assert!(

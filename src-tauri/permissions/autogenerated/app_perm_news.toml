@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-perm-news"
+description = "Enables the app_perm_news command without any pre-configured scope."
+commands.allow = ["app_perm_news"]
+
+[[permission]]
+identifier = "deny-app-perm-news"
+description = "Denies the app_perm_news command without any pre-configured scope."
+commands.deny = ["app_perm_news"]

@@ -19,8 +19,8 @@
 //! 见 ARCHITECTURE.md §9.3
 
 use riot_protocol::permission::{
-    DecisionReason, PermissionContext, PermissionResult, PermissionUpdate, RuleDecision,
-    SafetyKind, UpdateScope,
+    DecisionReason, PermissionContext, PermissionMode, PermissionResult, PermissionUpdate,
+    RuleDecision, SafetyKind, UpdateScope,
 };
 use riot_protocol::text::UiText;
 use riot_protocol::ui_text;
@@ -29,10 +29,78 @@ use super::ast::{Analysis, ComplexReason, Complexity, SubCommand, analyze};
 use super::readonly::is_read_only;
 use crate::rules::{MatchMode, RuleSet};
 
+/// 这条命令本身怎么判。**不含规划模式的规矩** —— 那一层由调用方在自己的
+/// 结论出来之后套上（[`in_planning`]），理由见那里的 `[约束]`。
 pub fn decide(command: &str, ctx: &PermissionContext, rules: &RuleSet) -> PermissionResult {
     match analyze(command) {
         Analysis::TooComplex(c) => too_complex(&c),
         Analysis::Simple(subs) => decide_subs(&subs, ctx, rules),
+    }
+}
+
+/// 规划模式下的命令：**不动用户的东西**，别的照常。
+///
+/// 规划不是"什么都不许写"。它要写一次性脚本验证假设（探一个接口返回什么、
+/// 量一下数据规模、复现一个 bug），要跑构建、测试、类型检查看现状 —— 那些
+/// 都会写东西：脚本落在临时目录，缓存落在 `target/`、`node_modules/.cache`。
+/// 拦掉它们，规划就只剩读代码猜。不许的是改用户的文件。
+///
+/// 所以这里只做两件事：
+///
+/// 1. 命令**按字面**要写、要删、要挪的目标不在临时目录里 → 拒
+///    （[`super::scratch::planning_write_target`]）。`cat > src/a.rs <<EOF`、
+///    `sed -i`、`rm`、`cp` / `mv` 进项目，是模型用命令改文件的全部常见写法。
+/// 2. 其余没人表态的命令（`Passthrough`：没有规则命中、不是只读、没有沙箱
+///    放宽）→ 改成一次例行询问，交给权限档。不改的话决策链会把它当成"规划
+///    中没人替它说话的写操作"直接拒掉（`chain::planning_forbids`）—— 那是
+///    给 Write / Edit 这类工具的规矩，套在命令上就是 `cargo check` 都跑不了。
+///
+/// `[约束]` 这不是硬边界。脚本内部要改项目文件、`git checkout`、带循环和
+/// 变量的命令，字面上都看不出来；硬边界只有"规划期间项目只读"一条路，而那
+/// 会让构建和测试全部失败。挡的是模型顺手就会写出来的那几种，其余靠提示词，
+/// 真改了改动栏里看得见、能回退。
+///
+/// 规则已经表过态的不动：禁止的照样禁止；用户写了 allow 规则的照样放行
+/// （那是他给的常设许可，和决策链对别的工具的处理一致）。
+///
+/// `[约束]` 套在 Bash 工具**最终**的结论上，不能套在 [`decide`] 里面。工具
+/// 拿到 `decide` 的 `Passthrough` 之后还有一步：要出沙箱的命令升级成安全
+/// 询问（对「自动」免疫）。先把 `Passthrough` 改成例行询问的话，那一步就
+/// 认不出它了 —— 规划中的命令可以不问一声就出沙箱。
+pub fn in_planning(command: &str, verdict: PermissionResult) -> PermissionResult {
+    if matches!(
+        verdict,
+        PermissionResult::Deny { .. }
+            | PermissionResult::Allow {
+                reason: DecisionReason::Rule { .. },
+                ..
+            }
+    ) {
+        return verdict;
+    }
+    if let Some(target) = super::scratch::planning_write_target(command) {
+        return PermissionResult::Deny {
+            message: format!(
+                "规划模式下不能用命令改项目里的文件（`{target}`）。验证用的脚本和输出\
+                 写到系统临时目录（`$TMPDIR`、`/tmp`）；要动代码，先用 SwitchMode \
+                 请用户切到 agent 模式。"
+            ),
+            // `Plan` 在这里只是个标签："是规划模式拦的"。
+            reason: DecisionReason::Mode {
+                mode: PermissionMode::Plan,
+            },
+        };
+    }
+    match verdict {
+        PermissionResult::Passthrough => PermissionResult::Ask {
+            message: ui_text!("tools.ask.runCommand", command = command),
+            suggestions: vec![allow_suggestion(command)],
+            // 例行询问：能被「自动」和「全部放行」压过，「每次询问」照问。
+            reason: DecisionReason::Consent {
+                what: command.to_owned(),
+            },
+        },
+        other => other,
     }
 }
 
@@ -41,17 +109,17 @@ pub fn decide(command: &str, ctx: &PermissionContext, rules: &RuleSet) -> Permis
 /// # 「看不懂」和「危险」是两回事
 ///
 /// 这里产出的 Ask 分两档,区别只在 [`DecisionReason`],而那个字段决定了
-/// 「全部放行」管不管用:
+/// 「自动」管不管用:
 ///
 /// - **危险**（`SafetyCheck`,对放行免疫）:`eval`/`source` 执行运行时才
 ///   确定的内容、`LD_PRELOAD=` 之类劫持动态链接、重定向写向 shell 启动
 ///   脚本或密钥。这几样都精确、都指向"拿到超出写代码范围的能力"。
 /// - **看不懂**（`Unverifiable`,放行可压过）:变量展开、命令替换、循环、
-///   普通重定向、后台执行、解析失败。分析器只是不敢断言,不是发现了危险。
+///   普通重定向、heredoc、后台执行、解析失败。分析器只是不敢断言,不是发现了危险。
 ///
 /// `[约束]` 第二档**必须**能被放行压过。它在正常开发里触发得极其频繁 ——
 /// 模型干活必然要用 `$VAR`、`$(...)`、`for` 和管道。都按安全发现处理的话,
-/// 「全部放行」会退化成一个 `echo $HOME` 都跑不过去的模式,而同一时刻
+/// 「自动」会退化成一个 `echo $HOME` 都跑不过去的模式,而同一时刻
 /// `rm -rf node_modules` 却是静默放行的。那个倒置真实发生过。
 fn too_complex(c: &Complexity) -> PermissionResult {
     let message = explain(c.reason, &c.detail);
@@ -95,6 +163,9 @@ fn explain(r: ComplexReason, detail: &str) -> UiText {
         ComplexReason::Expansion => ui_text!("tools.bash.complex.expansion", detail = detail),
         ComplexReason::Background => ui_text!("tools.bash.complex.background", detail = detail),
         ComplexReason::Redirect => ui_text!("tools.bash.complex.redirect", detail = detail),
+        ComplexReason::InputRedirect => {
+            ui_text!("tools.bash.complex.inputRedirect", detail = detail)
+        }
         ComplexReason::SensitiveRedirect(_) => {
             ui_text!("tools.bash.complex.sensitiveRedirect", detail = detail)
         }
@@ -164,7 +235,7 @@ fn decide_subs(subs: &[SubCommand], ctx: &PermissionContext, rules: &RuleSet) ->
     //
     // `[约束]` 这一步不能只在 `ctx.sandboxed` 里做。它同时补着两个洞:
     // 沙箱放宽档（下面那个分支）会把这类命令直接 Allow;而即使没有沙箱,
-    // 「全部放行」也会在决策链第 5 步放行它 —— 因为通用的
+    // 「自动」也会在决策链第 5 步放行它 —— 因为通用的
     // `safety::check` 走 `target_path`,对 Bash 完全不生效。理由见
     // `write_targets` 的模块文档。
     if let Some(risk) = super::write_targets::scan(subs) {
@@ -193,13 +264,15 @@ fn decide_subs(subs: &[SubCommand], ctx: &PermissionContext, rules: &RuleSet) ->
     if is_read_only(subs) {
         return PermissionResult::Allow {
             updated_input: None,
-            reason: DecisionReason::Mode {
-                mode: ctx.mode.get(),
-            },
+            reason: DecisionReason::Mode { mode: ctx.tier() },
         };
     }
 
     // 沙箱内的命令由 OS 挡住文件系统和网络,策略层可以放宽。
+    //
+    // `[约束]` 「每次询问」不放宽。那一档的承诺是"会改东西的命令先让我看
+    // 一眼",而沙箱只保证出不了工作区 —— `rm -rf src` 在沙箱里照样删得掉。
+    // 早先所有档都放宽,于是「每次询问」开着沙箱时并不问命令,名不副实。
     //
     // `[约束]` 只放宽走到这里的 —— 也就是"没有任何规则命中、不是只读"
     // 的那部分。上面已经 return 的 Deny 和 Ask 不受影响:沙箱挡不住
@@ -209,7 +282,7 @@ fn decide_subs(subs: &[SubCommand], ctx: &PermissionContext, rules: &RuleSet) ->
     // 是"OS 真的挡得住",而可写集里躺着 `.git/hooks/`、`.riot/hooks.json`、
     // `~/.cargo/config.toml` 这几处能换来**沙箱外**执行权的目标 —— 对它们
     // 而言边界形同虚设,放宽就是静默交出持久执行权。
-    if ctx.sandboxed {
+    if ctx.sandboxed && ctx.tier() != PermissionMode::Default {
         return PermissionResult::Allow {
             updated_input: None,
             reason: DecisionReason::Sandbox,
@@ -440,7 +513,9 @@ mod tests {
     /// 只在"OS 真的挡得住"的地方放宽，这几个目标恰好在边界之内。
     #[test]
     fn 沙箱不放宽指向执行面的写() {
-        let mut ctx = ctx_with(PermissionMode::Default);
+        // 「自动」：沙箱放宽生效的档。用「每次询问」测这条是空的 —— 那一档
+        // 本来就不吃放宽。
+        let mut ctx = ctx_with(PermissionMode::BypassPermissions);
         ctx.sandboxed = true;
         let rs = RuleSet::default();
 
@@ -458,7 +533,7 @@ mod tests {
             match decide(cmd, &ctx, &rs) {
                 PermissionResult::Ask { reason, .. } => assert!(
                     !reason.yields_to_bypass(),
-                    "{cmd} 的 ask 必须对「全部放行」免疫：{reason:?}"
+                    "{cmd} 的 ask 必须对「自动」免疫：{reason:?}"
                 ),
                 other => panic!("{cmd} 该问而不是 {other:?}"),
             }
@@ -470,6 +545,133 @@ mod tests {
             "allow",
             "普通的写命令在沙箱里还是该直接放行"
         );
+    }
+
+    /// 「每次询问」开着沙箱也不放宽：那一档要的是"先让我看一眼"，而沙箱
+    /// 只保证出不了工作区 —— `rm -rf src` 在沙箱里照样删得掉。
+    ///
+    /// 早先所有档都放宽，「每次询问」开着沙箱时命令并不问。
+    #[test]
+    fn 每次询问不吃沙箱的放宽() {
+        let rs = RuleSet::default();
+        let mut ask = ctx_with(PermissionMode::Default);
+        ask.sandboxed = true;
+        assert_eq!(
+            behavior(&decide("rm -rf build", &ask, &rs)),
+            "passthrough",
+            "交回决策链，由「每次询问」去问"
+        );
+        // 只读命令照旧不问。
+        assert_eq!(behavior(&decide("ls -la", &ask, &rs)), "allow");
+        // 别的档照常放宽。
+        for tier in [
+            PermissionMode::BypassPermissions,
+            PermissionMode::Unattended,
+            PermissionMode::DontAsk,
+        ] {
+            let mut ctx = ctx_with(tier);
+            ctx.sandboxed = true;
+            assert_eq!(behavior(&decide("rm -rf build", &ctx, &rs)), "allow", "{tier:?}");
+        }
+    }
+
+    // ── 规划模式下的命令 ──────────────────────────────
+
+    fn planned(cmd: &str, ctx: &PermissionContext) -> PermissionResult {
+        in_planning(cmd, decide(cmd, ctx, &RuleSet::default()))
+    }
+
+    /// 规划不许用命令改项目里的文件 —— 哪一档、开不开沙箱都一样。
+    #[test]
+    fn 规划中按字面改项目文件的命令被拒() {
+        for tier in [
+            PermissionMode::Default,
+            PermissionMode::BypassPermissions,
+            PermissionMode::Unattended,
+        ] {
+            for sandboxed in [false, true] {
+                let mut ctx = crate::testing::planning_with(tier);
+                ctx.sandboxed = sandboxed;
+                for cmd in [
+                    "echo x > src/a.rs",
+                    "cat > src/a.rs <<'EOF'\nfn main() {}\nEOF",
+                    "sed -i 's/a/b/' src/a.rs",
+                    "rm -rf build",
+                    "cp /tmp/gen.rs src/gen.rs",
+                    "mv src/a.rs /tmp/a.rs",
+                ] {
+                    match planned(cmd, &ctx) {
+                        PermissionResult::Deny { message, reason } => {
+                            assert!(message.contains("规划模式"), "{message}");
+                            assert!(message.contains("临时目录"), "得告诉它该写到哪：{message}");
+                            assert_eq!(
+                                reason,
+                                DecisionReason::Mode {
+                                    mode: PermissionMode::Plan
+                                }
+                            );
+                        }
+                        other => panic!("{tier:?} sandboxed={sandboxed}：`{cmd}` 该拒，得到 {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// 规划要能跑构建和测试、要能写一次性脚本 —— 这些不拒，交给权限档。
+    #[test]
+    fn 规划中构建测试和临时脚本交给权限档() {
+        let mut boxed = crate::testing::planning_with(PermissionMode::BypassPermissions);
+        boxed.sandboxed = true;
+        let bare = crate::testing::planning_with(PermissionMode::Default);
+
+        // 没人表态的命令：改成例行询问。留着 Passthrough 的话决策链会把它
+        // 当成"规划中没人替它说话的写操作"直接拒掉，`cargo check` 都跑不了。
+        for cmd in ["cargo check", "npm test", "python3 /tmp/probe.py"] {
+            match planned(cmd, &bare) {
+                PermissionResult::Ask { reason, .. } => {
+                    assert!(reason.yields_to_bypass(), "{cmd}：例行询问，{reason:?}");
+                }
+                other => panic!("`{cmd}` 该交给权限档去问，得到 {other:?}"),
+            }
+            // 「自动」+ 沙箱：命令本来就在沙箱里直接跑，规划不改这一点。
+            assert_eq!(behavior(&planned(cmd, &boxed)), "allow", "{cmd}");
+        }
+        // 写进临时目录的不拦。
+        assert_eq!(
+            behavior(&planned("cargo test > /tmp/out.txt 2>&1", &boxed)),
+            "ask",
+            "重定向照常是看不懂的那一档，由权限档压过"
+        );
+        // 只读的照旧。
+        assert_eq!(behavior(&planned("git status", &bare)), "allow");
+    }
+
+    /// 规则已经表过态的，规划不改：禁止的照样禁止，用户写了 allow 规则的
+    /// 照样放行（和决策链对别的工具的处理一致）。
+    #[test]
+    fn 规划不改规则的结论() {
+        let ctx = crate::testing::planning_with(PermissionMode::Default);
+        let allow = rules(vec![("rm *", RuleDecision::Allow)]);
+        assert_eq!(
+            behavior(&in_planning("rm -rf build", decide("rm -rf build", &ctx, &allow))),
+            "allow"
+        );
+        let deny = rules(vec![("cargo *", RuleDecision::Deny)]);
+        assert_eq!(
+            behavior(&in_planning("cargo check", decide("cargo check", &ctx, &deny))),
+            "deny"
+        );
+    }
+
+    /// 安全发现在规划里照样是安全发现：不被改写成例行询问。
+    #[test]
+    fn 规划不稀释安全发现() {
+        let ctx = crate::testing::planning_with(PermissionMode::BypassPermissions);
+        match planned("eval \"$CMD\"", &ctx) {
+            PermissionResult::Ask { reason, .. } => assert!(!reason.yields_to_bypass(), "{reason:?}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// allow 规则压不过安全检查 —— 和决策链第 4 步一个道理。

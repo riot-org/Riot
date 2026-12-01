@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-perm-ack"
+description = "Enables the app_perm_ack command without any pre-configured scope."
+commands.allow = ["app_perm_ack"]
+
+[[permission]]
+identifier = "deny-app-perm-ack"
+description = "Denies the app_perm_ack command without any pre-configured scope."
+commands.deny = ["app_perm_ack"]

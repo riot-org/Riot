@@ -86,12 +86,24 @@ impl Tool for PermTool {
     }
 }
 
+/// 某个权限档下的上下文。传 `Plan` 是旧写法：规划是工作方式不是权限档，
+/// 拆成"规划中 + 最严的档"（见 [`PermissionMode::split`]）。
 pub fn ctx_with(mode: PermissionMode) -> PermissionContext {
+    let (tier, planning) = mode.split();
     PermissionContext {
-        mode: PermissionModeState(Some(mode)),
+        mode: PermissionModeState(Some(tier)),
+        planning,
         rules: Vec::new(),
         sandboxed: false,
         can_prompt_user: true,
+    }
+}
+
+/// 规划中、权限档是 `tier` 的上下文 —— 两个维度各给各的。
+pub fn planning_with(tier: PermissionMode) -> PermissionContext {
+    PermissionContext {
+        planning: true,
+        ..ctx_with(tier)
     }
 }
 

@@ -123,7 +123,8 @@ export function PromptsPane({
     <>
       <Group
         title={t("settings.tab.prompts.title")}
-        desc={t("settings.prompts.desc")}
+        desc={t("settings.prompts.short")}
+        help={t("settings.prompts.desc")}
         action={
           <div className="set-group-actions">
             <button className="btn-compact" onClick={add}>
@@ -199,7 +200,12 @@ function PresetEditor({
             aria-label={t("settings.common.name")}
           />
         </Row>
-        <Row title={t("settings.prompts.body")} desc={t("settings.prompts.body.desc")} stack>
+        <Row
+          title={t("settings.prompts.body")}
+          desc={t("settings.prompts.body.short")}
+          help={t("settings.prompts.body.desc")}
+          stack
+        >
           <ResizableTextarea
             className="preset-body-input"
             value={body}

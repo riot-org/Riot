@@ -60,7 +60,7 @@ Resume 回合
 - `HostGate` 加 `suspendable: bool`：
   - 主 agent 的闸为 `true`，见第 6 节；
   - `ask()` 在 `suspendable` 时：
-    1. 先照旧跑 Auto 模式的判危竞速。判危时间短，判定安全就直接放行，不挂起；
+    1. 先照旧跑「自动」档的判危竞速。判危时间短，判定安全就直接放行，不挂起；
     2. 判危没有结论时，发 `PermissionRequest` 事件、返回 `Suspend`，不进 `PendingAsks`，也不计时。
 - 续跑时要用答案，把现在 `ask()` 末尾那段"答案 → `GateOutcome`"的逻辑提成函数 `apply_answer(tool, input, answer)`。
   这段负责三件事：`remember`、`inject_choice`、按工具定制拒绝措辞。

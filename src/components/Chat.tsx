@@ -57,6 +57,7 @@ export function Chat({
   workspaceMissing,
   onMissingWorkspace,
   initialMode,
+  initialPlanning = false,
   initialMultitask = false,
   sessionProvider,
   sessionModel,
@@ -96,7 +97,10 @@ export function Chat({
   /** 绑定的项目目录已经不在磁盘上。 */
   workspaceMissing?: boolean;
   onMissingWorkspace?: () => void;
+  /** 宿主侧这个会话的权限档。 */
   initialMode: PermissionMode;
+  /** 宿主侧这个会话在不在规划模式（和权限档是两个维度）。 */
+  initialPlanning?: boolean;
   /** 宿主侧这个会话的多任务开关。 */
   initialMultitask?: boolean;
   sessionProvider: string;
@@ -432,6 +436,7 @@ export function Chat({
       sessionThinking={sessionThinking}
       onSessionThinking={onSessionThinking}
       initialMode={initialMode}
+      initialPlanning={initialPlanning}
       initialMultitask={initialMultitask}
       hostMode={session.hostMode}
       planReady={plan?.status === "ok"}

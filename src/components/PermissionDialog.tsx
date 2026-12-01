@@ -397,11 +397,11 @@ export function EnvVarsCard({
  *
  * 两个方向：agent → plan（"这活改动面大，先定方案"）和 plan → agent
  * （用户在聊天里说"开始做吧"，模型请他确认）。卡上放模型给的理由原文，
- * 用户看着理由决定；「切换」把 set_mode 一并交回宿主 —— 同一轮内立即
- * 生效，模型的下一个工具调用已经按新模式判定。
+ * 用户看着理由决定；「切换」把 set_planning 一并交回内核 —— 同一轮内立即
+ * 生效，模型的下一个工具调用已经按新的工作方式判定。
  *
- * 切回 agent 用的是**进规划前那一档**（`execMode`），不是内核建议里的
- * 兜底值：用户开着「编辑放行」进的规划，出来不该变成逐步确认。
+ * 切的只是工作方式。权限档是另一个维度，进出规划都不动它：用户开着「自动」
+ * 进的规划，规划中、出来之后都还是「自动」（卡上那句"按 XX 执行"说的就是它）。
  *
  * 不绑 Esc、不抢焦点 —— 那是权限弹窗的规矩。这张卡不是危险操作，用户
  * 可能还想回头看上面的上下文。
@@ -412,14 +412,16 @@ export function ModeSwitchCard({
   onAnswer,
 }: {
   ask: PermissionAsk;
-  /** 这个会话进规划前用的权限档，切回 agent 时落成它。 */
+  /** 这个会话的权限档。只用来在卡上说一句"出规划后按哪一档执行"。 */
   execMode: PermissionMode;
   onAnswer: (r: PermissionResponse) => void;
 }) {
   const { t } = useT();
   const [answered, setAnswered] = useState(false);
-  const target = ask.suggestions.find((s) => s.type === "set_mode")?.mode ?? "plan";
-  const toPlan = target === "plan";
+  // 建议里说的是进还是出规划。旧会话里挂着的卡片可能还是 set_mode 的写法。
+  const planning = ask.suggestions.find((s) => s.type === "set_planning");
+  const legacy = ask.suggestions.find((s) => s.type === "set_mode");
+  const toPlan = planning ? planning.on : (legacy?.mode ?? "plan") === "plan";
   // 理由是模型原文（raw）；plain 是词典键，只在模型没给理由时出现。
   const why =
     ask.preview.kind === "raw"
@@ -462,7 +464,7 @@ export function ModeSwitchCard({
           onClick={() =>
             answer({
               decision: "allow",
-              remember: [{ type: "set_mode", mode: toPlan ? "plan" : execMode, scope: "session" }],
+              remember: [{ type: "set_planning", on: toPlan, scope: "session" }],
             })
           }
         >

@@ -44,6 +44,7 @@ export default {
   "panels.browser.empty.hint": "URL을 입력하고 모델과 함께 보세요.",
 
   /* ── 파일 미리보기 ── */
+  "panels.filePreview.refresh": "새로 고침",
   "panels.filePreview.openFailed": "열 수 없습니다",
   "panels.filePreview.showTree": "파일 트리 표시",
   "panels.filePreview.hideTree": "파일 트리 숨기기",

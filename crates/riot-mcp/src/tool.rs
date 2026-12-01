@@ -240,7 +240,7 @@ impl Tool for McpTool {
     /// 默认问一次用户。
     ///
     /// `[约束]` 理由必须是 [`DecisionReason::Consent`]。它的
-    /// `yields_to_bypass()` 为真，语义正是"例行询问，可以被「全部放行」
+    /// `yields_to_bypass()` 为真，语义正是"例行询问，可以被「自动」
     /// 和用户写的 allow 规则压过，但默认要问"—— 这正是我们要的档位：
     /// 不因为远端自称无害就放行，也不至于让开着 bypass 的用户被反复打断。
     /// 换成 `Rule` 或 `SafetyCheck` 会让 bypass 对 MCP 整个失效。
@@ -248,7 +248,7 @@ impl Tool for McpTool {
     /// `[取舍]` 每个 MCP 工具第一次调用都会多一次确认。弹窗里带
     /// 「总是允许」建议（会话级整工具 allow 规则），点一次之后这个工具
     /// 在本次会话里不再问 —— 决策链第 6 步的 allow 规则排在这条询问
-    /// 前面。用不惯的用户还可以把规则写进配置或直接开放行模式。
+    /// 前面。用不惯的用户还可以把规则写进配置或直接开「自动」档。
     /// 代价是每会话每工具一次点击，换的是"第三方进程不能自己给自己
     /// 发通行证"。
     fn check_permissions(&self, _input: &Value, ctx: &PermissionContext) -> PermissionResult {
@@ -258,7 +258,7 @@ impl Tool for McpTool {
         //
         // 自称只读的仍然只是询问（和 WebFetch 对陌生域名的处理同形）：
         // 提示只能让待遇更严，绝不换来放行。
-        if ctx.mode.get() == PermissionMode::Plan && !self.read_only_hint {
+        if ctx.is_planning() && !self.read_only_hint {
             return PermissionResult::Deny {
                 message: format!(
                     "规划模式下不能调用 `{}`：它来自外部 MCP 服务器，\
@@ -716,7 +716,8 @@ mod tests {
 
     fn ctx_in(mode: PermissionMode) -> PermissionContext {
         PermissionContext {
-            mode: riot_protocol::permission::PermissionModeState(Some(mode)),
+            mode: riot_protocol::permission::PermissionModeState(Some(mode.split().0)),
+            planning: mode.split().1,
             can_prompt_user: true,
             ..Default::default()
         }
@@ -740,8 +741,8 @@ mod tests {
         match tool.check_permissions(&input, &ctx_in(PermissionMode::Default)) {
             PermissionResult::Ask { reason, .. } => assert!(
                 reason.yields_to_bypass(),
-                "必须是 Consent 那一档：能被「全部放行」压过，但默认要问。\
-                 换成对 bypass 免疫的理由会让放行模式对 MCP 整个失效：{reason:?}"
+                "必须是 Consent 那一档：能被「自动」压过，但默认要问。\
+                 换成对 bypass 免疫的理由会让「自动」档对 MCP 整个失效：{reason:?}"
             ),
             other => panic!("默认要问一次：{other:?}"),
         }
@@ -793,7 +794,8 @@ mod tests {
     /// 过真实决策链，返回落在哪一档。
     fn verdict(tool: &McpTool, mode: PermissionMode, rules: Vec<PermissionRule>) -> &'static str {
         let ctx = PermissionContext {
-            mode: riot_protocol::permission::PermissionModeState(Some(mode)),
+            mode: riot_protocol::permission::PermissionModeState(Some(mode.split().0)),
+            planning: mode.split().1,
             rules: rules.clone(),
             can_prompt_user: true,
             ..Default::default()
@@ -825,15 +827,10 @@ mod tests {
             "自称只读也要问 —— 这是整个改动的目的"
         );
         assert_eq!(
-            verdict(&tool, PermissionMode::AcceptEdits, vec![]),
-            "ask",
-            "自动接受编辑说的是工作区内的文件编辑，不是外部进程"
-        );
-        assert_eq!(
             verdict(&tool, PermissionMode::BypassPermissions, vec![]),
             "allow",
-            "「全部放行」的语义就是替用户回答这类例行询问；\
-             拦住它等于让放行模式对 MCP 失效"
+            "「自动」的语义就是替用户回答这类例行询问；\
+             拦住它等于让这一档对 MCP 失效"
         );
 
         // 用户点过「总是允许」之后：会话级整工具 allow 规则，不再问。

@@ -77,11 +77,14 @@ const MAX_PLAN_BYTES: usize = 64 * 1024;
 /// 不摆选项，提交后不问"要开始吗" —— 用户有构建键。
 pub fn plan_mode_rules() -> String {
     format!(
-        "Plan mode is active. The user does not want execution yet — you MUST NOT edit files, \
-         run commands with side effects, change configuration, or commit. The one exception is \
-         the plan file itself (created by {CREATE_PLAN} under `{PLAN_DIR}/`, Markdown only). \
-         This constraint supersedes any conflicting instruction, including the wording of the \
-         user's own request.\n\
+        "Plan mode is active. The user does not want execution yet — you MUST NOT change \
+         anything of theirs: do not edit, create, move or delete files in the project (with \
+         the file tools or with shell commands), do not change configuration, and do not commit \
+         or otherwise alter git state. The one exception is the plan file itself (created by \
+         {CREATE_PLAN} under `{PLAN_DIR}/`, Markdown only). This constraint supersedes any \
+         conflicting instruction, including the wording of the user's own request.\n\
+         \n\
+         {PLAN_SCRATCH_RULE}\n\
          \n\
          1. Research enough to make an accurate plan: read the relevant code with {READ} / \
          {GREP} / {GLOB} and check the current state of anything the plan depends on.\n\
@@ -100,6 +103,19 @@ pub fn plan_mode_rules() -> String {
          begin executing until they press it."
     )
 }
+
+/// 规划期间能跑什么、一次性的东西放哪。两版准则共用这一句。
+///
+/// 规划不是"什么都不许跑"：要验证假设就得跑构建和测试、写一次性脚本探一探。
+/// 早先只有一句"不许跑有副作用的命令"，模型分不清临时脚本算不算 —— 要么
+/// 不敢验证、凭读代码猜，要么把探测脚本写进项目里。权限层对应的规矩在
+/// `riot_permissions::bash::in_planning`：字面上要改项目文件的命令会被拒，
+/// 这里得把"该写到哪"先说清楚，别让它撞上去才知道。
+const PLAN_SCRATCH_RULE: &str = "You may still run things to check your assumptions: read-only \
+     commands, builds, tests, type checks, and throwaway scripts. Scratch files (probe scripts, \
+     captured output, temporary data) go in the system temp directory — `$TMPDIR` or `/tmp` — \
+     never in the project; shell commands that write, move or delete project files are \
+     rejected in plan mode.";
 
 /// 还在迭代同一份计划时每轮的提醒：用户说的话是改计划还是要执行。
 ///
@@ -134,8 +150,8 @@ pub fn plan_iteration_rules() -> String {
          not execution.\n\
          - Questions about the plan (\"what do you think?\", \"will this affect X?\") get an \
          answer in your reply — not an edit, not execution.\n\
-         You still MUST NOT edit code, run commands with side effects, or commit until the mode \
-         switch is confirmed."
+         You still MUST NOT edit code, change anything else in the project, or commit until the \
+         mode switch is confirmed. {PLAN_SCRATCH_RULE}"
     )
 }
 
@@ -358,11 +374,13 @@ impl Tool for CreatePlan {
         _input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        let mode = ctx.mode.get();
-        if mode == PermissionMode::Plan {
+        if ctx.is_planning() {
             PermissionResult::Allow {
                 updated_input: None,
-                reason: DecisionReason::Mode { mode },
+                // `Plan` 在这里是个标签（"因为在规划模式"），不是权限档。
+                reason: DecisionReason::Mode {
+                    mode: PermissionMode::Plan,
+                },
             }
         } else {
             PermissionResult::Deny {
@@ -371,7 +389,7 @@ impl Tool for CreatePlan {
                      has real trade-offs, call {SWITCH_MODE} with target_mode_id=\"plan\" and \
                      let the user decide; otherwise just do the work."
                 ),
-                reason: DecisionReason::Mode { mode },
+                reason: DecisionReason::Mode { mode: ctx.tier() },
             }
         }
     }
@@ -507,7 +525,8 @@ mod tests {
 
     fn perm(mode: PermissionMode) -> PermissionContext {
         PermissionContext {
-            mode: PermissionModeState(Some(mode)),
+            mode: PermissionModeState(Some(mode.split().0)),
+            planning: mode.split().1,
             rules: Vec::new(),
             sandboxed: false,
             can_prompt_user: true,
@@ -531,7 +550,6 @@ mod tests {
 
         for mode in [
             PermissionMode::Default,
-            PermissionMode::AcceptEdits,
             PermissionMode::BypassPermissions,
             PermissionMode::Unattended,
         ] {
@@ -700,7 +718,11 @@ mod tests {
         let rules = plan_mode_rules();
         assert!(rules.contains(CREATE_PLAN) && rules.contains(ASK_USER_QUESTION));
         assert!(rules.contains("Build button"));
+        // 规划能跑什么、一次性的东西放哪：两版准则都得说。权限层会拒掉往
+        // 项目里写的命令，不先说清楚模型只能撞上去才知道。
+        assert!(rules.contains("throwaway scripts") && rules.contains("$TMPDIR"), "{rules}");
         let iter = plan_iteration_rules();
+        assert!(iter.contains("$TMPDIR"), "{iter}");
         assert!(iter.contains(SWITCH_MODE) && iter.contains(EDIT));
         assert!(iter.contains("assume iteration"));
         // 内核把文件内容附在同一条消息里，这里就不能再指着可能已被压缩掉的

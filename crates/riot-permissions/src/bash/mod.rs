@@ -7,10 +7,11 @@ pub mod decide;
 pub mod delegation;
 pub mod effects;
 pub mod readonly;
+pub mod scratch;
 pub mod write_targets;
 
 pub use ast::{Analysis, ComplexReason, Complexity, SubCommand, analyze};
-pub use decide::decide;
+pub use decide::{decide, in_planning};
 pub use delegation::escapes_sandbox;
 pub use effects::{FileOp, file_effects};
 pub use readonly::is_read_only;

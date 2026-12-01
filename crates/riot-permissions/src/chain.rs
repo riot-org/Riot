@@ -4,13 +4,40 @@
 //!
 //! ```text
 //! 1. 整工具 deny 规则          → Deny（任何模式下都生效）
+//!    规划模式的限制            → Deny（见下面「规划和权限档是两个维度」）
 //! 2. 整工具 ask 规则           → Ask
 //! 3. tool.check_permissions()  → 工具特化逻辑
 //! 4. 内容级 ask 规则 / 安全检查 → 即使 bypass 模式也要 Ask
-//! 5. bypass 模式               → Allow
+//! 5. bypass 模式               → Allow（「自动」只在有东西兜着时，见下）
 //! 6. 整工具 allow 规则         → Allow
 //! 7. Passthrough               → 收敛为 Ask
 //! ```
+//!
+//! # 三档和这条链
+//!
+//! 界面上的三档是「每次询问」「自动」「全部放行」，对应
+//! [`PermissionMode`] 的 `Default` / `BypassPermissions` / `Unattended`
+//! （变体名是机制的名字，没有跟着界面改，理由见那个枚举的文档）。这份文件
+//! 里说 bypass，指的都是「自动」档的机制：替用户回答例行询问，安全检查不让。
+//!
+//! - 「每次询问」走到第 7 步，问。
+//! - 「自动」在第 5 步放行 —— **前提是有东西兜着**（[`auto_answers`]）。跑
+//!   命令的工具只有 OS 沙箱兜得住；没有沙箱时这一步不放行，落到后面照常问。
+//!   问出去的那一次，内核的闸会先让小模型筛一遍（配了的话）。
+//! - 「全部放行」在第 4 步的 `finish_ask` 里连安全检查一起放行。
+//!
+//! # 规划和权限档是两个维度
+//!
+//! 权限档（每次询问 / 自动 / 全部放行）管的是"动手之前问不问"；规划模式管的
+//! 是"能不能动手"。两者同时生效：**规划的限制先拦，剩下
+//! "要不要问"的按权限档定**。
+//!
+//! 早先规划是权限档枚举里的一个取值，进规划就把权限档覆盖掉了。用户开着
+//! 放行进规划，这条链只看得到"规划"，于是侦察阶段每一条看不懂的命令
+//! （循环里调 curl、heredoc 喂给脚本）都来问 —— 而顶栏写着放行。
+//!
+//! `[约束]` 规划的限制排在第 2 步和第 5 步**前面**。「自动」和「全部放行」
+//! 管不到"规划期间不许动手"：排在后面的话，开着放行进规划就等于没进。
 //!
 //! # 第 4 步是整条链的关键
 //!
@@ -79,6 +106,20 @@ pub fn decide(
         };
     }
 
+    // 工具自己怎么看这次调用。先问出来（没有副作用），下面的规划限制和第 3 步
+    // 都要用；第 2 步的整工具 ask 规则仍然排在它的结论前面。
+    let tool_says = tool.check_permissions(input, ctx);
+
+    // ── 规划模式的限制 ────────────────────────────────
+    // 只侦察、不动手。排在整工具 ask 规则、「自动」、「全部放行」**前面** —— 那几样
+    // 管的是"问不问"，都可能把一次询问收成放行，而规划期间不许动手这件事
+    // 不归它们管。
+    if ctx.is_planning()
+        && planning_forbids(tool, input, &tool_says, rules, content.as_deref())
+    {
+        return planning_deny(tool);
+    }
+
     // ── 2. 整工具 ask ─────────────────────────────────
     if let Some(r) = rules.tool_rule(name, RuleDecision::Ask) {
         return finish_ask(
@@ -96,7 +137,6 @@ pub fn decide(
     // 它的 ask 也不都是终点：`Consent` 那种（"这个陌生域名可以抓吗"）要
     // 暂存下来继续往下走，让第 5 步的 bypass 和第 6 步的 allow 规则有机会
     // 压过它。其余的 ask（安全发现、用户写的 ask 规则）就地兑现。
-    let tool_says = tool.check_permissions(input, ctx);
     let mut deferred_consent = None;
     match &tool_says {
         PermissionResult::Deny { .. } => return tool_says,
@@ -143,13 +183,13 @@ pub fn decide(
     // ── 5. bypass 模式 ────────────────────────────────
     // 走到这里说明没有 deny、没有 ask 规则、没有安全问题。
     //
-    // 无人值守模式其实在第 4 步就被 `finish_ask` 放行了，走不到这里；
-    // 一并列出只是为了让这一步读起来不像"无人值守比放行更严"。
-    let mode = ctx.mode.get();
-    if matches!(
-        mode,
-        PermissionMode::BypassPermissions | PermissionMode::Unattended
-    ) {
+    // 「全部放行」其实在第 4 步就被 `finish_ask` 放行了，走不到这里；
+    // 一并列出只是为了让这一步读起来不像"「全部放行」比「自动」更严"。
+    //
+    // 看的是权限档，和在不在规划无关：规划不许的那些上面已经拒了，走到这里的
+    // （只读、工具自己放行的、等用户点头的例行询问）照权限档办。
+    let mode = ctx.tier();
+    if auto_answers(mode, tool, ctx) {
         return PermissionResult::Allow {
             updated_input: None,
             reason: DecisionReason::Mode { mode },
@@ -190,13 +230,113 @@ pub fn decide(
     mode_default(tool, input, ctx)
 }
 
-/// 没有任何规则命中时，由模式决定。
+/// 规划模式下这次调用该不该直接拒。
+///
+/// 拒的是**没有任何人替它说话的写操作**：不是只读、不是改计划文件、工具自己
+/// 没表态（`Passthrough`）、用户也没写过 allow 规则。和拆开之前落到模式兜底里
+/// "规划模式一律拒"的是同一批调用，只是提到了放行之前判。
+///
+/// 不拒的那几样各有去处：
+///
+/// - 只读操作：侦察本来就靠它。
+/// - 改计划文件（`.riot/plans/*.md`）：规划模式的产物。用户说"第三步改成 X"，
+///   模型得能 Edit 它；判据和安全检查、CreatePlan 共用一份
+///   （见 safety::is_plan_document）。
+/// - 工具自己有结论的（放行、拒绝、要问）：照工具说的走。Bash 的命令分析、
+///   CreatePlan、SwitchMode 都在这一类 —— 它们的询问接下来按权限档定问不问。
+/// - 用户写过 allow 规则的：那是他明确给的常设许可。
+fn planning_forbids(
+    tool: &dyn Tool,
+    input: &serde_json::Value,
+    tool_says: &PermissionResult,
+    rules: &RuleSet,
+    content: Option<&str>,
+) -> bool {
+    if !matches!(tool_says, PermissionResult::Passthrough) || tool.is_read_only(input) {
+        return false;
+    }
+    if edits_plan_document(tool, input) {
+        return false;
+    }
+    let name = tool.name();
+    let allowed_by_rule = rules.tool_rule(name, RuleDecision::Allow).is_some()
+        || content.is_some_and(|c| {
+            rules
+                .content_rule(name, c, RuleDecision::Allow, MatchMode::Raw)
+                .is_some()
+        });
+    !allowed_by_rule
+}
+
+/// 这次调用是不是在改计划文件本身。
+fn edits_plan_document(tool: &dyn Tool, input: &serde_json::Value) -> bool {
+    is_edit_tool(tool)
+        && tool
+            .target_path(input)
+            .is_some_and(|p| safety::is_plan_document(&p))
+}
+
+/// 规划模式拒掉一次写操作：不问。问了也没用 —— 用户进规划就是不想让它动手。
+fn planning_deny(tool: &dyn Tool) -> PermissionResult {
+    PermissionResult::Deny {
+        message: format!(
+            "规划模式下不能使用 `{}`。规划模式只能改计划文件（`{}/*.md`）；\
+             要动代码，先用 SwitchMode 请用户切到 agent 模式。",
+            tool.name(),
+            safety::PLAN_DIR
+        ),
+        // `Plan` 在这里只是个标签：告诉界面和模型"是规划模式拦的"。
+        reason: DecisionReason::Mode {
+            mode: PermissionMode::Plan,
+        },
+    }
+}
+
+/// 这一档肯不肯替用户回答一次例行询问（第 5 步和第 7 步共用）。
+///
+/// - 「全部放行」（`Unattended`）：肯。
+/// - 「自动」（`BypassPermissions`）：**有东西兜着**才肯。改文件有检查点能
+///   回退，联网、MCP、浏览器另有各自的同意和安全检查；跑命令的工具只有 OS
+///   沙箱兜得住。没有沙箱（Windows 还没装、用户关了）时，一条 `rm -rf` 没有
+///   任何边界 —— 那不是"常规操作直接做"，是"什么都直接做"，和「全部放行」
+///   没有区别了。所以这时不放行，落到后面照常问。
+/// - 其余：不肯。
+///
+/// `[约束]` 看的是 `ctx.sandboxed`（这个会话有没有沙箱），不是"这条命令在
+/// 不在沙箱里跑"。有沙箱的会话里，移到沙箱外的命令（`background: true`、
+/// 容器运行时）各有各的处理：出沙箱是安全询问，对这一步免疫；后台命令历来
+/// 就在宿主上、跑在用户看得见的终端面板里。这里只管"整个会话都没有边界"。
+///
+/// 这也是新会话的默认档能在所有平台上都取「自动」的原因。早先 Windows 默认
+/// 另取一档（小模型判危），就是因为那里的沙箱出厂是关着的。
+fn auto_answers(mode: PermissionMode, tool: &dyn Tool, ctx: &PermissionContext) -> bool {
+    match mode {
+        PermissionMode::Unattended => true,
+        PermissionMode::BypassPermissions => ctx.sandboxed || !runs_commands(tool),
+        _ => false,
+    }
+}
+
+/// 这个工具会执行任意代码 —— 它做的事只有 OS 沙箱兜得住。
+///
+/// - `Bash`：模型给的命令。
+/// - `Diagnostics`：跑项目的检查命令。`cargo check` 会执行 `build.rs` 和
+///   过程宏，`tsc` 会加载配置里指定的插件，和跑一条命令没有区别。
+///
+/// 按名字认（和 [`is_edit_tool`]、[`content_for`] 一样）：包装器（子 agent 的
+/// 归属包装之类）都会原样转发名字，换成 trait 方法的话漏转发一处就是静默
+/// 放行。
+fn runs_commands(tool: &dyn Tool) -> bool {
+    matches!(tool.name(), "Bash" | "Diagnostics")
+}
+
+/// 没有任何规则命中时，由权限档决定（规划模式另有两条，见下）。
 fn mode_default(
     tool: &dyn Tool,
     input: &serde_json::Value,
     ctx: &PermissionContext,
 ) -> PermissionResult {
-    let mode = ctx.mode.get();
+    let mode = ctx.tier();
     let read_only = tool.is_read_only(input);
 
     // 只读操作在所有模式下都放行。它们改不了任何东西，
@@ -208,40 +348,27 @@ fn mode_default(
         };
     }
 
-    match mode {
-        // 只读规划模式里唯一放行的写操作：改计划文件本身（`.riot/plans/*.md`）。
-        // 计划是规划模式的产物，用户说"第三步改成 X"，模型得能 Edit 它；
-        // 判据和安全检查、CreatePlan 共用一份（见 safety::is_plan_document）。
-        PermissionMode::Plan
-            if is_edit_tool(tool)
-                && tool
-                    .target_path(input)
-                    .is_some_and(|p| safety::is_plan_document(&p)) =>
-        {
-            PermissionResult::Allow {
+    if ctx.is_planning() {
+        // 规划模式里唯一放行的写操作：改计划文件本身。不问 —— 它是规划的产物，
+        // 权限档再严也不该为它弹窗。
+        if edits_plan_document(tool, input) {
+            return PermissionResult::Allow {
                 updated_input: None,
-                reason: DecisionReason::Mode { mode },
-            }
+                reason: DecisionReason::Mode {
+                    mode: PermissionMode::Plan,
+                },
+            };
         }
+        // 其余的写操作在链的开头就拒了（`planning_forbids`），走不到这里。
+        // 再守一道：以后有人调了顺序，结果也只能是"多拦"。
+        return planning_deny(tool);
+    }
 
-        // 只读规划模式：其余写操作一律拒绝，不问。
-        // 问了也没用 —— 用户进 plan 模式就是不想让它动手。
-        PermissionMode::Plan => PermissionResult::Deny {
-            message: format!(
-                "规划模式下不能使用 `{}`。规划模式只能改计划文件（`{}/*.md`）；\
-                 要动代码，先用 SwitchMode 请用户切到 agent 模式。",
-                tool.name(),
-                safety::PLAN_DIR
-            ),
-            reason: DecisionReason::Mode { mode },
-        },
-
-        PermissionMode::AcceptEdits if is_edit_tool(tool) => PermissionResult::Allow {
-            updated_input: None,
-            reason: DecisionReason::Mode { mode },
-        },
-
-        PermissionMode::BypassPermissions | PermissionMode::Unattended => PermissionResult::Allow {
+    match mode {
+        // 第 5 步已经用同一个判据放行过了，走到这里的多半过不了。再判一次是
+        // 为了让这个函数单独读也是对的：以后有人把第 5 步挪走，「自动」不会
+        // 突然变成每次都问。
+        _ if auto_answers(mode, tool, ctx) => PermissionResult::Allow {
             updated_input: None,
             reason: DecisionReason::Mode { mode },
         },
@@ -278,17 +405,17 @@ fn mode_default(
 /// - `can_prompt_user == false`（异步子 agent 没有 UI）
 ///
 /// 这两种下变成 allow 是绝对不行的。"**没人能**回答"不等于"默认同意"——
-/// 那会让无人值守场景成为绕过所有权限的后门。
+/// 那会让没人在场的场合成为绕过所有权限的后门。
 ///
 /// [`PermissionMode::Unattended`] 是另一回事：用户在场、看着警告、
 /// 亲手选的"别问了，都放行"。那是"**不必**回答"，可以是 allow。
 /// 这两者读起来很像，混为一谈就等于开后门。
 ///
-/// `[约束]` 无人值守的放行**不适用于提问**（[`DecisionReason::UserChoice`]，
+/// `[约束]` 「全部放行」的放行**不适用于提问**（[`DecisionReason::UserChoice`]，
 /// 即 `AskUserQuestion` 的选项卡）。权限询问要的是**许可**，allow 就是
 /// 完整的回答；提问要的是**信息**，allow 什么都没答 —— 工具拿着空选择
 /// 跑 `call`，唯一可能的结局是"没有收到用户的选择"的失败：卡片没弹出来，
-/// 用户看到一张红色的失败卡，模型白跑一轮。无人值守的语义是"权限问题
+/// 用户看到一张红色的失败卡，模型白跑一轮。「全部放行」的语义是"权限问题
 /// 别拦着任务"，不是"把模型主动要的决定静默扔掉"。用户真不在场时，
 /// 由宿主的 ask 超时按拒绝兜底（那条路本来就是为没人回应设计的）。
 fn finish_ask(
@@ -297,7 +424,8 @@ fn finish_ask(
     reason: DecisionReason,
     ctx: &PermissionContext,
 ) -> PermissionResult {
-    let mode = ctx.mode.get();
+    // 问不问看的是权限档，和在不在规划无关。
+    let mode = ctx.tier();
 
     if mode == PermissionMode::DontAsk || !ctx.can_prompt_user {
         // 给模型的话。原本要问用户的那句是词典键,这里没有词典,只能给
@@ -337,11 +465,9 @@ fn coerce_ask(result: PermissionResult, ctx: &PermissionContext) -> PermissionRe
     }
 }
 
-/// acceptEdits 自动放行的那一档：改内容、建文件。
+/// 改内容、建文件的工具。规划模式靠它认"是不是在改计划文件"。
 ///
-/// `Delete` 刻意不在这里。删文件比改文件重一档 —— 用户开 acceptEdits 想的
-/// 是"改动别一条条问我"，不是"文件消失也别问"。Cursor 的自动运行模式同样
-/// 把删除单独保护。要免问得用户自己写 allow 规则。
+/// `Delete` 不在这里：计划文件是写出来、改出来的，不是删出来的。
 fn is_edit_tool(tool: &dyn Tool) -> bool {
     matches!(tool.name(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
 }
@@ -390,7 +516,7 @@ fn allow_content_suggestion(tool: &str, content: &str) -> PermissionUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{PermTool, ctx_with, rules_of};
+    use crate::testing::{PermTool, ctx_with, planning_with, rules_of};
     use pretty_assertions::assert_eq;
     use riot_protocol::permission::{PermissionRule, SafetyKind};
 
@@ -636,7 +762,7 @@ mod tests {
 
     #[test]
     fn bypass_压过工具的同意请求() {
-        // 用户开了「全部放行」还被反复问域名，是这条链最早的真实 bug：
+        // 用户开了「自动」还被反复问域名，是这条链最早的真实 bug：
         // 第 3 步的 ask 直接 return，第 5 步的 bypass 永远够不着。
         assert_eq!(
             behavior(&decide(
@@ -646,7 +772,7 @@ mod tests {
                 &RuleSet::default()
             )),
             "allow",
-            "开了全部放行就不该再问域名"
+            "开了「自动」就不该再问域名"
         );
     }
 
@@ -678,11 +804,7 @@ mod tests {
         // WebFetch 的 is_read_only() 是 true，而 mode_default 对只读工具
         // 一律放行。少了那道提前返回，这条链会在每个模式下静默放行所有
         // 抓取 —— 比"老是弹框"严重得多，而且没有任何报错。
-        for mode in [
-            PermissionMode::Default,
-            PermissionMode::AcceptEdits,
-            PermissionMode::Plan,
-        ] {
+        for mode in [PermissionMode::Default, PermissionMode::Plan] {
             assert_eq!(
                 behavior(&decide(
                     &consent_tool(),
@@ -730,7 +852,7 @@ mod tests {
                 &RuleSet::default()
             )),
             "deny",
-            "无人值守场景下没人能回答，只能拒绝"
+            "没人在场的场合没人能回答，只能拒绝"
         );
     }
 
@@ -787,7 +909,7 @@ mod tests {
     #[test]
     fn dontask_模式把_ask_变成_deny_而不是_allow() {
         // "没人能回答"不等于"默认同意"。反过来的话，
-        // 无人值守场景就成了绕过所有权限的后门。
+        // 没人在场的场合就成了绕过所有权限的后门。
         let tool = PermTool::writer("Write");
         let ctx = ctx_with(PermissionMode::DontAsk);
 
@@ -863,16 +985,15 @@ mod tests {
     }
 
     #[test]
-    fn 无人值守不吞掉提问() {
+    fn 全部放行不吞掉提问() {
         // 权限询问要的是许可，allow 就是完整回答；提问要的是**信息**，
-        // allow 什么都没答。曾经的真实 bug：无人值守把这个 ask 收敛成
+        // allow 什么都没答。曾经的真实 bug：「全部放行」把这个 ask 收敛成
         // allow，卡片不弹，AskUserQuestion 的 call 拿着空选择跑，唯一的
         // 结局是"没有收到用户的选择"失败 —— 用户看到一张红色失败卡，
         // 问题却从没出现过。
         for mode in [
             PermissionMode::Unattended,
             PermissionMode::BypassPermissions,
-            PermissionMode::Auto,
             PermissionMode::Default,
         ] {
             assert_eq!(
@@ -889,8 +1010,8 @@ mod tests {
     }
 
     #[test]
-    fn 无人值守的放行只豁免提问() {
-        // 上一条的反面：UserChoice 的豁免不能顺手把无人值守的"全部放行"
+    fn 全部放行档的放行只豁免提问() {
+        // 上一条的反面：UserChoice 的豁免不能顺手把「全部放行」档的放行
         // 弄没了 —— 连安全检查它都压过（用户看着警告亲手选的档位）。
         let ctx = ctx_with(PermissionMode::Unattended);
         assert_eq!(
@@ -910,7 +1031,7 @@ mod tests {
                 &RuleSet::default()
             )),
             "allow",
-            "无人值守连安全检查一起放行，这是它和 bypass 的区别"
+            "「全部放行」连安全检查一起放行，这是它和 bypass 的区别"
         );
     }
 
@@ -939,7 +1060,7 @@ mod tests {
                 &RuleSet::default()
             )),
             "deny",
-            "无人值守的豁免只让提问活到弹窗，问不出去时仍然要拒"
+            "「全部放行」的豁免只让提问活到弹窗，问不出去时仍然要拒"
         );
     }
 
@@ -951,9 +1072,9 @@ mod tests {
         let tool = PermTool::read_only("Read");
         for mode in [
             PermissionMode::Default,
-            PermissionMode::AcceptEdits,
             PermissionMode::DontAsk,
             PermissionMode::BypassPermissions,
+            PermissionMode::Unattended,
         ] {
             assert_eq!(
                 behavior(&decide(
@@ -1026,52 +1147,327 @@ mod tests {
         );
     }
 
-    #[test]
-    fn accept_edits_只放行编辑类工具() {
-        let ctx = ctx_with(PermissionMode::AcceptEdits);
+    // ── 三档各自的承诺 ────────────────────────────────
+    //
+    // 每次询问：会改东西的都问。自动：常规的直接做，只有危险操作才问 ——
+    // 前提是有东西兜着。全部放行：什么都不问。
 
-        assert_eq!(
-            behavior(&decide(
+    fn sandboxed(mode: PermissionMode) -> PermissionContext {
+        PermissionContext {
+            sandboxed: true,
+            ..ctx_with(mode)
+        }
+    }
+
+    #[test]
+    fn 每次询问_改文件和命令都问() {
+        // 开不开沙箱都一样：这一档要的是"先让我看一眼"。
+        for ctx in [ctx_with(PermissionMode::Default), sandboxed(PermissionMode::Default)] {
+            for (tool, input) in [
+                ("Edit", input("/work/a.rs")),
+                ("Write", input("/work/a.rs")),
+                ("Delete", input("/work/a.rs")),
+                ("Bash", cmd("rm -rf build")),
+                ("Custom", input("/work/a.rs")),
+            ] {
+                assert_eq!(
+                    behavior(&decide(&PermTool::writer(tool), &input, &ctx, &RuleSet::default())),
+                    "ask",
+                    "{tool}（sandboxed={}）",
+                    ctx.sandboxed
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 自动_常规的直接做() {
+        // 改文件、删文件、别的工具：有没有沙箱都直接做（沙箱只管得着命令）。
+        for ctx in [
+            ctx_with(PermissionMode::BypassPermissions),
+            sandboxed(PermissionMode::BypassPermissions),
+        ] {
+            for tool in ["Edit", "Write", "Delete", "Custom"] {
+                assert_eq!(
+                    behavior(&decide(
+                        &PermTool::writer(tool),
+                        &input("/work/a.rs"),
+                        &ctx,
+                        &RuleSet::default()
+                    )),
+                    "allow",
+                    "{tool}（sandboxed={}）",
+                    ctx.sandboxed
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 自动_危险操作仍要问() {
+        for ctx in [
+            ctx_with(PermissionMode::BypassPermissions),
+            sandboxed(PermissionMode::BypassPermissions),
+        ] {
+            let r = decide(
                 &PermTool::writer("Edit"),
-                &input("/work/a.rs"),
+                &input("/work/.git/config"),
                 &ctx,
-                &RuleSet::default()
-            )),
+                &RuleSet::default(),
+            );
+            assert_eq!(behavior(&r), "ask", "{r:?}");
+        }
+    }
+
+    /// 「自动」直接做的前提是有东西兜着。命令只有 OS 沙箱兜得住：没有沙箱
+    /// （Windows 还没装、用户关了）时不替用户答，照常问。
+    ///
+    /// 少了这一条，「自动」在没有沙箱的机器上就是"任意命令不问就跑"，和
+    /// 「全部放行」没有区别 —— 而它是所有平台的默认档。
+    #[test]
+    fn 自动_没有沙箱时命令要问() {
+        let bare = ctx_with(PermissionMode::BypassPermissions);
+        let boxed = sandboxed(PermissionMode::BypassPermissions);
+
+        // 工具没表态的命令（没有规则命中、不是只读）。
+        let plain = PermTool::writer("Bash");
+        let r = decide(&plain, &cmd("rm -rf build"), &bare, &RuleSet::default());
+        assert_eq!(behavior(&r), "ask", "{r:?}");
+        assert!(
+            matches!(&r, PermissionResult::Ask { reason, .. } if reason.is_routine_ask()),
+            "这是例行询问，小模型可以先筛一遍：{r:?}"
+        );
+        assert_eq!(
+            behavior(&decide(&plain, &cmd("rm -rf build"), &boxed, &RuleSet::default())),
+            "allow",
+            "有沙箱：直接做"
+        );
+
+        // 分析器看不懂的命令（循环、变量、heredoc）：同一条规矩。
+        let murky = PermTool::writer("Bash").says(PermissionResult::Ask {
+            message: ui_text!("tools.bash.complex.expansion", detail = "$X"),
+            suggestions: Vec::new(),
+            reason: DecisionReason::Unverifiable { what: "$X".into() },
+        });
+        assert_eq!(
+            behavior(&decide(&murky, &cmd("echo $X"), &bare, &RuleSet::default())),
+            "ask"
+        );
+        assert_eq!(
+            behavior(&decide(&murky, &cmd("echo $X"), &boxed, &RuleSet::default())),
             "allow"
         );
+
+        // 跑项目检查命令的工具同理：`cargo check` 会执行 build.rs。
+        let checks = PermTool::writer("Diagnostics");
         assert_eq!(
-            behavior(&decide(
-                &PermTool::writer("Bash"),
-                &cmd("rm -rf /"),
-                &ctx,
-                &RuleSet::default()
-            )),
-            "ask",
-            "acceptEdits 是自动接受编辑，不是自动接受一切"
+            behavior(&decide(&checks, &serde_json::json!({}), &bare, &RuleSet::default())),
+            "ask"
         );
-        // 删文件比改文件重一档。用户开 acceptEdits 想的是"改动别一条条问我"，
-        // 不是"文件消失也别问" —— Cursor 的自动运行同样把删除单独保护。
         assert_eq!(
-            behavior(&decide(
-                &PermTool::writer("Delete"),
-                &input("/work/a.rs"),
-                &ctx,
-                &RuleSet::default()
-            )),
-            "ask",
-            "acceptEdits 不放行 Delete"
+            behavior(&decide(&checks, &serde_json::json!({}), &boxed, &RuleSet::default())),
+            "allow"
+        );
+
+        // 工具自己放行的（只读命令、用户写了 allow 规则的）不受影响。
+        let harmless = PermTool::writer("Bash").says(PermissionResult::Allow {
+            updated_input: None,
+            reason: DecisionReason::Mode {
+                mode: PermissionMode::BypassPermissions,
+            },
+        });
+        assert_eq!(
+            behavior(&decide(&harmless, &cmd("ls"), &bare, &RuleSet::default())),
+            "allow"
+        );
+        // 用户点过"总是允许"的命令：规则说了算。
+        let allowed = rules_of(vec![rule(
+            "Bash",
+            Some("rm -rf build"),
+            RuleDecision::Allow,
+            RuleSource::Session,
+        )]);
+        assert_eq!(
+            behavior(&decide(&plain, &cmd("rm -rf build"), &bare, &allowed)),
+            "allow"
         );
     }
 
     #[test]
-    fn accept_edits_下敏感文件仍要问() {
-        let r = decide(
-            &PermTool::writer("Edit"),
-            &input("/work/.git/config"),
-            &ctx_with(PermissionMode::AcceptEdits),
-            &RuleSet::default(),
+    fn 全部放行_什么都不问_不看沙箱() {
+        let ctx = ctx_with(PermissionMode::Unattended);
+        for (tool, input) in [
+            ("Edit", input("/work/a.rs")),
+            ("Edit", input("/work/.git/config")),
+            ("Delete", input("/work/a.rs")),
+            ("Bash", cmd("rm -rf build")),
+        ] {
+            assert_eq!(
+                behavior(&decide(&PermTool::writer(tool), &input, &ctx, &RuleSet::default())),
+                "allow",
+                "{tool} {input}"
+            );
+        }
+    }
+
+    // ── 规划和权限档是两个维度 ────────────────────────
+    //
+    // 规划管"能不能动手"，权限档管"动手之前问不问"，同时生效。下面每一条
+    // 守的是其中一个方向：放行不能把规划的限制冲掉，规划也不能把放行冲掉。
+
+    #[test]
+    fn 规划的限制压过自动和全部放行() {
+        // 早先进规划会把权限档覆盖成"规划"，所以这个组合不存在。拆开之后，
+        // 规划的限制必须排在放行前面 —— 不然开着放行进规划就等于没进。
+        for tier in [
+            PermissionMode::BypassPermissions,
+            PermissionMode::Unattended,
+            PermissionMode::Default,
+        ] {
+            let ctx = planning_with(tier);
+            for tool in ["Write", "Edit", "Delete", "Custom"] {
+                let r = decide(&PermTool::writer(tool), &input("/work/a.rs"), &ctx, &RuleSet::default());
+                assert_eq!(behavior(&r), "deny", "规划中 + {tier:?}：{tool} 不该动得了代码：{r:?}");
+                assert!(
+                    matches!(
+                        r,
+                        PermissionResult::Deny {
+                            reason: DecisionReason::Mode { mode: PermissionMode::Plan },
+                            ..
+                        }
+                    ),
+                    "理由要说是规划模式拦的：{r:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 规划的限制压过整工具_ask_规则和安全检查() {
+        // 这两处都会走 `finish_ask`，而「全部放行」在那里把询问收成放行。规划的限制
+        // 排在它们后面的话，「规划 + 全部放行」下写 shell 启动脚本就直接放了。
+        let ctx = planning_with(PermissionMode::Unattended);
+        let ask_rule = rules_of(vec![rule("Write", None, RuleDecision::Ask, RuleSource::User)]);
+        assert_eq!(
+            behavior(&decide(&PermTool::writer("Write"), &input("/work/a.rs"), &ctx, &ask_rule)),
+            "deny"
         );
-        assert_eq!(behavior(&r), "ask");
+        assert_eq!(
+            behavior(&decide(&PermTool::writer("Write"), &input("/work/.zshrc"), &ctx, &RuleSet::default())),
+            "deny"
+        );
+    }
+
+    #[test]
+    fn 规划中例行询问按权限档定() {
+        // 这是拆开两个维度要修的那个问题：开着放行（现在的「自动」）进规划，侦察阶段
+        // 每条看不懂的命令（循环里调 curl、heredoc 喂给脚本）都来问。
+        let unverifiable = || {
+            PermTool::writer("Bash").says(PermissionResult::Ask {
+                message: ui_text!("tools.bash.complex.controlFlow", detail = "for u in …"),
+                suggestions: Vec::new(),
+                reason: DecisionReason::Unverifiable { what: "for".into() },
+            })
+        };
+        let run = |ctx: &PermissionContext| behavior(&decide(&unverifiable(), &cmd("for u in a b; do curl $u; done"), ctx, &RuleSet::default()));
+        let boxed = PermissionContext {
+            sandboxed: true,
+            ..planning_with(PermissionMode::BypassPermissions)
+        };
+        assert_eq!(run(&boxed), "allow", "「自动」管的就是这类询问");
+        assert_eq!(
+            run(&planning_with(PermissionMode::BypassPermissions)),
+            "ask",
+            "没有沙箱时「自动」不替用户放行命令，规划里也一样"
+        );
+        assert_eq!(run(&planning_with(PermissionMode::Unattended)), "allow");
+        assert_eq!(run(&planning_with(PermissionMode::Default)), "ask", "每次询问的档照旧问");
+        assert_eq!(run(&planning_with(PermissionMode::DontAsk)), "deny", "没人能答时仍然是拒绝");
+        // 同意请求（陌生域名）同理。
+        assert_eq!(
+            behavior(&decide(
+                &consent_tool(),
+                &serde_json::json!({ "url": "https://example.com" }),
+                &planning_with(PermissionMode::BypassPermissions),
+                &RuleSet::default()
+            )),
+            "allow"
+        );
+    }
+
+    #[test]
+    fn 规划中安全发现照旧对放行免疫() {
+        // 拆开不是放宽：工具报的安全发现（写 shell 启动脚本、出沙箱）在
+        // 「规划 + 自动」下仍然要问，和不在规划时一样。
+        let tool = PermTool::writer("Bash").says(PermissionResult::Ask {
+            message: ui_text!("tools.bash.complex.sensitiveRedirect", detail = ">> ~/.zshrc"),
+            suggestions: Vec::new(),
+            reason: DecisionReason::SafetyCheck { safety: SafetyKind::ShellRc },
+        });
+        assert_eq!(
+            behavior(&decide(
+                &tool,
+                &cmd("echo x >> ~/.zshrc"),
+                &planning_with(PermissionMode::BypassPermissions),
+                &RuleSet::default()
+            )),
+            "ask"
+        );
+    }
+
+    #[test]
+    fn 规划中只读和计划文件不受权限档影响() {
+        for tier in [PermissionMode::Default, PermissionMode::BypassPermissions, PermissionMode::DontAsk] {
+            let ctx = planning_with(tier);
+            assert_eq!(
+                behavior(&decide(&PermTool::read_only("Read"), &input("/work/a.rs"), &ctx, &RuleSet::default())),
+                "allow",
+                "{tier:?}"
+            );
+            // 计划文件是规划的产物：权限档再严也不为它弹窗。
+            assert_eq!(
+                behavior(&decide(
+                    &PermTool::writer("Edit"),
+                    &input("/work/.riot/plans/x.plan.md"),
+                    &ctx,
+                    &RuleSet::default()
+                )),
+                "allow",
+                "{tier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 规划中工具自己放行的和用户写了_allow_规则的照旧放行() {
+        // 拆开之前这两样在规划模式下就是放行的（工具的 allow 和 allow 规则都
+        // 排在模式兜底前面）。提前判规划的限制不能顺手把它们拒了 —— CreatePlan
+        // 就是靠"工具自己放行"在规划里跑的。
+        let ctx = planning_with(PermissionMode::Default);
+        let says_allow = PermTool::writer("CreatePlan").says(PermissionResult::Allow {
+            updated_input: None,
+            reason: DecisionReason::Sandbox,
+        });
+        assert_eq!(behavior(&decide(&says_allow, &input("/work/a"), &ctx, &RuleSet::default())), "allow");
+        let allow_rule = rules_of(vec![rule("Write", None, RuleDecision::Allow, RuleSource::User)]);
+        assert_eq!(
+            behavior(&decide(&PermTool::writer("Write"), &input("/work/a.rs"), &ctx, &allow_rule)),
+            "allow"
+        );
+    }
+
+    #[test]
+    fn 旧写法把规划放在权限档里也算规划() {
+        // 漏改一处的后果必须是"还当它在规划"，不能是"规划的限制悄悄没了"。
+        let mut ctx = ctx_with(PermissionMode::Default);
+        ctx.mode = riot_protocol::permission::PermissionModeState(Some(PermissionMode::Plan));
+        ctx.planning = false;
+        assert!(ctx.is_planning());
+        assert_eq!(ctx.tier(), PermissionMode::Default, "权限档按最严的算");
+        assert_eq!(
+            behavior(&decide(&PermTool::writer("Write"), &input("/work/a.rs"), &ctx, &RuleSet::default())),
+            "deny"
+        );
     }
 
     // ── 决策理由 ──────────────────────────────────────

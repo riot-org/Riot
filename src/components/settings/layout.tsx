@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { HintTip } from "../HintTip";
+
 /**
  * 设置页的版式件。
  *
@@ -7,13 +9,19 @@ import type { ReactNode } from "react";
  * 之前每个分区自己排版，结果同一页里标签有的在左有的在上、输入框宽度
  * 各不相同 —— 看着像九个人分别做的九个页面。这里把"一行设置长什么样"
  * 收成一个决定：左边是名字和说明，右边是控件，行装在卡片里。
+ *
+ * `[约束]` `desc` 只放一句话；原因、例外、范围这类展开的解释走 `help`，
+ * 收进标题旁的「？」。长段说明直接摊在行里，一页下来全是灰字，没人读。
  */
 
 /** 分区页头：大标题 + 一句话说明。每个分区顶上都该有，用户得知道自己在哪。 */
-export function PaneHead({ title, desc }: { title: string; desc?: ReactNode }) {
+export function PaneHead({ title, desc, help }: { title: string; desc?: ReactNode; help?: ReactNode }) {
   return (
     <header className="pane-head">
-      <h1>{title}</h1>
+      <h1>
+        {title}
+        {help ? <HintTip>{help}</HintTip> : null}
+      </h1>
       {desc ? <p>{desc}</p> : null}
     </header>
   );
@@ -23,11 +31,13 @@ export function PaneHead({ title, desc }: { title: string; desc?: ReactNode }) {
 export function Group({
   title,
   desc,
+  help,
   action,
   children,
 }: {
   title?: ReactNode;
   desc?: ReactNode;
+  help?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
 }) {
@@ -35,7 +45,14 @@ export function Group({
     <section className="set-group">
       {title || action ? (
         <div className="set-group-head">
-          {title ? <h2>{title}</h2> : <span />}
+          {title ? (
+            <h2>
+              {title}
+              {help ? <HintTip>{help}</HintTip> : null}
+            </h2>
+          ) : (
+            <span />
+          )}
           {action}
         </div>
       ) : null}
@@ -59,12 +76,14 @@ export function Card({ children, className }: { children: ReactNode; className?:
 export function Row({
   title,
   desc,
+  help,
   children,
   stack,
   htmlFor,
 }: {
   title: ReactNode;
   desc?: ReactNode;
+  help?: ReactNode;
   children?: ReactNode;
   stack?: boolean;
   htmlFor?: string;
@@ -79,7 +98,14 @@ export function Row({
   return (
     <div className={stack ? "set-row stack" : "set-row"}>
       <div className="set-row-text">
-        {label}
+        {help ? (
+          <span className="set-row-head">
+            {label}
+            <HintTip>{help}</HintTip>
+          </span>
+        ) : (
+          label
+        )}
         {desc ? <p className="set-row-desc">{desc}</p> : null}
       </div>
       {children ? <div className="set-row-ctl">{children}</div> : null}

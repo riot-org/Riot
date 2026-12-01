@@ -1202,7 +1202,7 @@ pub fn mask_env_value(value: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SandboxMode {
-    /// 读全开、写限于工作区 / 临时目录 / 桌面 / 下载和构建缓存、联网照常。
+    /// 读全开、写限于工作区 / 临时目录 / 桌面 / 下载 / Riot 应用和构建缓存、联网照常。
     WorkspaceWrite,
     /// 同上，另外掐掉网络。`npm install` 之类会失败，换取"数据出不去"。
     WorkspaceWriteNoNet,
@@ -1286,29 +1286,26 @@ pub const fn default_compact_threshold_tokens() -> u32 {
     300_000
 }
 
-/// 新会话的默认权限模式：macOS / Linux 全部放行，Windows 用 Auto。
+/// 新会话的默认权限档：「自动」，所有平台一样。
 ///
-/// `[约束]` 默认放行**只在默认就有沙箱兜底的平台上**成立（见下面的理由）。
-/// Windows 的沙箱要先提权安装、出厂是关着的（[`SandboxMode`] 的 Default），
-/// 那里再默认放行就是"命令不隔离、执行前也不问"—— 一点防护都没有。所以
-/// Windows 默认 Auto：明显安全的由分类器放行，其余照常问人。用户装好沙箱
-/// 后可以自己切回放行。
+/// 「自动」（`BypassPermissions`）是"常规的直接做，只有危险操作才问"，而且
+/// 只在有东西兜着时才直接做：没有沙箱的机器上，会改东西的命令照常问
+/// （`riot_permissions::chain` 的 `auto_answers`）。早先 Windows 要另取一档
+/// —— 那里的沙箱要先提权安装、出厂是关着的，默认放行就是"命令不隔离、执行
+/// 前也不问"。现在这层判断在「自动」自己里面，默认值不用再分平台。
 ///
-/// `[约束]` 是 `BypassPermissions` 而不是 `Unattended`。两者的差别是那层
-/// 分层免疫：放行模式仍然守着 SSH 密钥、shell 启动脚本、hooks 这些"写下去
-/// 就等于交出持久执行权"的目标（见 `PermissionMode` 各档的说明），无人值守
-/// 连它们一起交出去。默认值只能取前者 —— 后者是用户明确要挂机时自己选的。
+/// `[约束]` 是 `BypassPermissions` 而不是 `Unattended`（「全部放行」）。两者
+/// 的差别是那层分层免疫：「自动」仍然守着 SSH 密钥、shell 启动脚本、hooks
+/// 这些"写下去就等于交出持久执行权"的目标，也不许模型自己出沙箱；「全部
+/// 放行」连它们一起交出去。默认值只能取前者 —— 后者是用户看过警告自己选的。
 ///
-/// 取放行而不是逐条询问，是因为逐条询问的实际结局不是"更安全"：一轮任务里
-/// 的绝大多数询问是 `cargo check`、`ls`、读一个文件，点到第二十次的人已经
-/// 在无脑点了，而无脑点的人在真正危险的那一次也会点。真正的边界交给它下面
-/// 两层：命令隔离（[`SandboxMode`]，macOS 默认开着）和对放行免疫的安全检查。
+/// 取「自动」而不是逐条询问，是因为逐条询问的实际结局不是"更安全"：一轮
+/// 任务里的绝大多数询问是 `cargo check`、`ls`、读一个文件，点到第二十次的人
+/// 已经在无脑点了，而无脑点的人在真正危险的那一次也会点。真正的边界交给它
+/// 下面两层：命令隔离（[`SandboxMode`]，macOS 默认开着）和对这一档免疫的
+/// 安全检查。
 pub const fn default_permission_mode() -> riot_protocol::permission::PermissionMode {
-    if cfg!(windows) {
-        riot_protocol::permission::PermissionMode::Auto
-    } else {
-        riot_protocol::permission::PermissionMode::BypassPermissions
-    }
+    riot_protocol::permission::PermissionMode::BypassPermissions
 }
 
 /// [`AppConfig::default_mode`] 的 serde 默认。字段是 `Option` 只为了让
@@ -2833,12 +2830,12 @@ mod tests {
     /// 缺字段和出厂配置必须落到同一档，否则"新装"和"升级上来"两条路
     /// 会给出不同的默认权限 —— 而这个差别在界面上完全看不出来。
     #[test]
-    fn 新会话默认权限是全部放行() {
+    fn 新会话默认权限是自动() {
         use riot_protocol::permission::PermissionMode;
         assert_eq!(
             default_permission_mode(),
             PermissionMode::BypassPermissions,
-            "默认只能到放行这一档，不能是连安全检查都关掉的无人值守"
+            "默认只能到「自动」这一档，不能是连安全检查都关掉的「全部放行」"
         );
         assert_eq!(
             AppConfig::default().default_mode,

@@ -173,7 +173,8 @@ export function McpPane({
     return (
       <Group
         title={t("settings.mcp.json.title")}
-        desc={tx("settings.mcp.json.desc", { code: <code>mcpServers</code> })}
+        desc={t("settings.mcp.json.short")}
+        help={tx("settings.mcp.json.desc", { code: <code>mcpServers</code> })}
       >
         <ResizableTextarea
           className="mcp-json-input"
@@ -319,7 +320,11 @@ function PluginServers({ live, configured }: { live: McpServerStatus[]; configur
   const derived = live.filter((l) => !own.has(l.id));
   if (derived.length === 0) return null;
   return (
-    <Group title={t("settings.mcp.fromPlugins")} desc={t("settings.mcp.fromPlugins.desc")}>
+    <Group
+      title={t("settings.mcp.fromPlugins")}
+      desc={t("settings.mcp.fromPlugins.short")}
+      help={t("settings.mcp.fromPlugins.desc")}
+    >
       <ul className="mcp-list">
         {derived.map((st) => {
           const meta =
@@ -528,7 +533,12 @@ function McpServerEditor({
             aria-label={t("settings.mcp.args")}
           />
         </Row>
-        <Row title={t("settings.mcp.env")} desc={t("settings.mcp.env.desc")} stack>
+        <Row
+          title={t("settings.mcp.env")}
+          desc={t("settings.mcp.env.short")}
+          help={t("settings.mcp.env.desc")}
+          stack
+        >
           <ResizableTextarea
             className="paths-input"
             value={env}

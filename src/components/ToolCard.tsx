@@ -16,6 +16,9 @@ import { LEGACY_PLAN_TOOL, openPlanPanel, PLAN_TOOL, SWITCH_MODE_TOOL } from "..
 import { agentIdFromResult, openSubagent, SubagentsContext } from "../lib/subagentLink";
 import { Chevron } from "./Chevron";
 import { PlanModeIcon } from "./icons";
+import { AppInline } from "./AppsPage";
+import { appDirOfIndex } from "../lib/appsBus";
+import { SessionIdContext } from "./Markdown";
 import { useEscLayer } from "./Modal";
 import { SmoothFold } from "./SmoothFold";
 
@@ -78,8 +81,22 @@ export const ToolCard = memo(function ToolCard({
     const answered = answeredAsk(tool.input, tool.status, tool.result);
     if (answered) return <AnsweredAskCard ask={answered} />;
   }
+  // PreviewFile 开的是一个应用：卡片照常，下面就地跑这个应用（和 ```app
+  // 围栏同一个东西），右侧不再开网页预览（见 App 的 onAgentPreview）。
+  const appDir = tool.name === "PreviewFile" && tool.status === "ok" ? appDirOfIndex(filePathOf(tool)) : null;
+  if (appDir) return <PreviewedApp tool={tool} eager={eager} dir={appDir} />;
   return <PlainToolCard tool={tool} eager={eager} />;
 });
+
+function PreviewedApp({ tool, eager, dir }: { tool: Tool; eager: boolean; dir: string }) {
+  const sessionId = useContext(SessionIdContext);
+  return (
+    <>
+      <PlainToolCard tool={tool} eager={eager} />
+      <AppInline target={dir} open={false} sessionId={sessionId} />
+    </>
+  );
+}
 
 /**
  * 答完的选择题：还是那张卡（同一个徽标、同一句问题），但它已经是一条

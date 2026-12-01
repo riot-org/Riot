@@ -363,7 +363,8 @@ export function ProviderEditor({
           </CardBlock>
           <Row
             title={t("settings.provider.editor.headers")}
-            desc={tx("settings.provider.editor.headers.desc", {
+            desc={t("settings.provider.editor.headers.short")}
+            help={tx("settings.provider.editor.headers.desc", {
               session: <code>{"${session_id}"}</code>,
             })}
             stack
@@ -554,7 +555,8 @@ export function ProviderEditor({
 
       <Group
         title={t("settings.provider.editor.sampling")}
-        desc={t("settings.provider.editor.sampling.desc")}
+        desc={t("settings.provider.editor.sampling.short")}
+        help={t("settings.provider.editor.sampling.desc")}
       >
         <Card>
           <CardBlock>

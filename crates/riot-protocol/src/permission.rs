@@ -116,7 +116,7 @@ pub enum DecisionReason {
     /// `[约束]` 不能复用 `Rule` 顶替。理由和 `Preapproved` 一样（用户会
     /// 在解释里看到一条自己没写过的规则），但后果更严重 —— 决策链靠这个
     /// 变体区分"可被 bypass 压过的例行询问"和"必须坚持的询问"。冒充成
-    /// `Rule` 会让「全部放行」对这类工具彻底失效，见
+    /// `Rule` 会让「自动」对这类工具彻底失效，见
     /// [`chain::decide`](../../riot_permissions/chain/fn.decide.html) 第 3 步。
     Consent { what: String },
     /// 静态分析看不懂这次调用，所以问一句。**不是**说它危险。
@@ -126,9 +126,9 @@ pub enum DecisionReason {
     /// 断定它们最终会执行什么，于是保守地问。
     ///
     /// `[约束]` 和 [`DecisionReason::SafetyCheck`] 的区别是**不确定性**
-    /// 与**危险**之别，而这个区别决定了「全部放行」管不管用。这类判定
+    /// 与**危险**之别，而这个区别决定了「自动」管不管用。这类判定
     /// 在正常开发里触发得极其频繁（模型干活必然用变量和管道），标成
-    /// 安全发现的话，「全部放行」会变成一个几乎无法工作的模式 ——
+    /// 安全发现的话，「自动」会变成一个几乎无法工作的模式 ——
     /// 用户开着它，却在 `echo $HOME` 上被拦住。
     Unverifiable { what: String },
     /// 用户在弹窗里的选择。
@@ -138,18 +138,18 @@ pub enum DecisionReason {
 }
 
 impl DecisionReason {
-    /// 这个理由产生的 ask，能不能被「全部放行」压过。
+    /// 这个理由产生的 ask，能不能被「自动」压过。
     ///
     /// 收成一个谓词而不是散在决策链里，是因为它是**安全边界的定义**：
     /// 哪些询问在用户说"别问了"之后仍然坚持。散开写的话，每加一个
     /// `DecisionReason` 变体都要有人想起来去改决策链，而漏改的那一侧
-    /// 不会有任何报错 —— 要么变成"放行模式下还在弹框"（烦），要么变成
+    /// 不会有任何报错 —— 要么变成"「自动」档下还在弹框"（烦），要么变成
     /// "该拦的没拦"（危险）。两种都发生过。
     ///
     /// 判据是**不确定性 vs 危险**，不是"重要程度"：
     ///
     /// - 让步：例行同意请求、静态分析看不懂 —— 这些是保守的默认行为，
-    ///   而「全部放行」的语义正是替用户回答这类默认询问。
+    ///   而「自动」的语义正是替用户回答这类默认询问。
     /// - 坚持：安全发现、用户亲手写下的规则 —— 前者指向具体的高价值
     ///   目标（SSH 密钥、shell 启动脚本），后者是用户明确表达过的意愿。
     pub fn yields_to_bypass(&self) -> bool {
@@ -165,6 +165,21 @@ impl DecisionReason {
             | DecisionReason::UserChoice { .. }
             | DecisionReason::Timeout => false,
         }
+    }
+
+    /// 这次询问是不是**例行**的：没有规则点名、也不是安全发现，只是按默认该
+    /// 问一句。小模型判危只碰这一类（[`SafetyClassifier`]）。
+    ///
+    /// 比 [`Self::yields_to_bypass`] 多一样：权限档兜底的询问（`Mode`）。
+    /// 「自动」在没有沙箱时不替用户放行命令，那次询问的理由就是 `Mode` ——
+    /// 它不该被 bypass 压过（压过就等于没有沙箱也直接跑），但它和"看不懂的
+    /// 命令"一样是默认行为，让小模型筛掉明显安全的正合适。
+    ///
+    /// `[约束]` 安全发现、用户亲手写的 ask 规则、hook 的询问、提问永远不在
+    /// 这里。这是小模型判危的安全边界：把它放宽，便宜档模型就能替用户批准
+    /// 写 SSH 密钥。
+    pub fn is_routine_ask(&self) -> bool {
+        self.yields_to_bypass() || matches!(self, DecisionReason::Mode { .. })
     }
 }
 
@@ -190,40 +205,78 @@ pub enum RuleSource {
     User,
 }
 
+/// 权限档：动手之前问不问。界面上是三档，一档一句话：
+///
+/// | 界面名 | 变体 | 承诺 |
+/// |---|---|---|
+/// | 每次询问 | [`Self::Default`] | 改文件、跑会改东西的命令之前都问 |
+/// | 自动 | [`Self::BypassPermissions`] | 常规的直接做，只有危险操作才问 |
+/// | 全部放行 | [`Self::Unattended`] | 什么都不问 |
+///
+/// 早先是五档（每次询问 / 编辑放行 / 自动判危 / 全部放行 / 无人值守），名字和
+/// 行为对不上：「全部放行」不是全部（危险操作照问），真正什么都不问的叫
+/// 「无人值守」；「自动判危」改文件每次都问、还得先配一个小模型，比「编辑
+/// 放行」还严。收成三档时**行为没有挪**，挪的是名字：原来叫「全部放行」的
+/// 那一档现在叫「自动」，原来叫「无人值守」的现在叫「全部放行」。
+///
+/// `[约束]` 变体名和线上的写法（`bypassPermissions`、`unattended`）是**机制**
+/// 的名字，没有跟着界面改。改了的话同一个字符串在新旧数据里是两个意思：
+/// 旧索引里的 `bypassPermissions`（危险操作照问）会被读成"什么都不问"——
+/// 升级一次就把保护悄悄撤了。所以代码里说 bypass 指的一直是"替用户回答
+/// 例行询问、安全检查不让"这层机制，它现在的界面名是「自动」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
-    /// 默认：写操作询问。
+    /// 「每次询问」：改文件、跑会改东西的命令之前都问；只读的不问。
+    ///
+    /// 沙箱开着也问。早先沙箱里的命令在这一档也直接放行（`rm -rf build`
+    /// 不问就跑）—— 边界确实由 OS 守着，但选这一档的人要的是"先让我看一眼"，
+    /// 不是"出不了事"。
     Default,
-    /// 工作区内编辑自动通过。
-    AcceptEdits,
-    /// 只读规划模式。
+    /// 规划模式。**不是权限档**，留着只为认旧数据。
+    ///
+    /// 权限档（要不要问用户）和工作方式（agent / 规划）是两个维度：规划管的是
+    /// "能不能动手"，权限档管的是"动手之前问不问"。早先两者挤在这一个枚举
+    /// 里，进规划就把权限档覆盖掉 —— 用户开着放行进了规划，判权限时
+    /// 内核只看得到 `Plan`，于是每条看不懂的命令都来问。现在规划是单独的一个
+    /// 布尔值（[`PermissionContext::planning`]、`TurnConfig::planning`、会话的
+    /// `planning`），这个变体只在入口处认一下（旧的会话索引、配置里的默认模式、
+    /// 命令行的 `--mode plan`），随即拆开（[`PermissionMode::split`]）；另外
+    /// 还当一个标签用 —— 规划的限制拦下一次调用时，理由写的是
+    /// `DecisionReason::Mode { mode: Plan }`。
+    ///
+    /// `[约束]` 不要再把它当权限档存、当权限档比：判"在不在规划"用
+    /// [`PermissionContext::is_planning`]，取权限档用 [`PermissionContext::tier`]。
     Plan,
-    /// 小模型判危：明确安全的自动放行，其余照常弹窗。
+    /// 「自动」：常规的直接做，只有危险操作才问。新会话的默认档。
     ///
-    /// 定位是 [`Self::Default`] 和 [`Self::Unattended`] 之间缺的那一档。
-    /// 长任务里的绝大多数询问是 `cargo check`、`ls`、读一个文件这类东西，
-    /// 逐个点"允许"会把人训练成无脑点 —— 而无脑点的人在真正危险的那次
-    /// 也会点。让小模型先筛掉显然安全的，剩下的才值得打断人。
+    /// 机制是 bypass：例行询问（`yields_to_bypass()` 为真的那些）替用户答了，
+    /// 安全检查（SSH 密钥、shell 启动脚本、git 钩子、出沙箱……）和用户亲手写的
+    /// ask 规则照问 —— 分层免疫，见 `riot_permissions::chain`。问了没人答，
+    /// 到点按拒绝处理、任务继续，所以挂着跑也不会卡死。
     ///
-    /// `[约束]` 分类器的权力**不超过** [`Self::BypassPermissions`]：只有
-    /// `yields_to_bypass()` 为真的询问才可能被它自动放行。安全检查
-    /// （SSH 密钥、shell 启动脚本）和用户亲手写的 ask 规则对它免疫 ——
-    /// 判据和分层免疫是同一条，见 [`DecisionReason::yields_to_bypass`]。
-    Auto,
-    /// 全部放行 —— 但敏感操作安全检查仍然生效。
+    /// `[约束]` "直接做"的前提是**有东西兜着**。改文件有检查点能回退；命令
+    /// 靠 OS 沙箱。没有沙箱（Windows 还没装、用户关了）时，会改东西的命令
+    /// 没有任何边界，这一档就不替用户答了，照常问 —— 配了便宜档模型的话由它
+    /// 先筛掉明显安全的（[`SafetyClassifier`]）。早先这是单独的一档「自动
+    /// 判危」，也是 Windows 上默认档要特判的原因；现在是「自动」自己的事。
+    ///
+    /// 旧数据里的 `auto`（自动判危）和 `acceptEdits`（编辑放行）读进来就是
+    /// 这一档：那两档已经没有了，这是离它们最近的。
+    #[serde(alias = "auto", alias = "acceptEdits")]
     BypassPermissions,
-    /// 什么都不问，安全检查也一并放行。
+    /// 「全部放行」：什么都不问，安全检查也一并放行。
     ///
-    /// `[约束]` 这是本产品能给出的最弱保护，只有显式的 deny 规则还拦得住。
-    /// 它存在的理由是长任务：用户要离开电脑，而每一次询问都会把任务
-    /// 停在那里等一个不在场的人。
+    /// `[约束]` 这是本产品能给出的最弱保护，只有显式的 deny 规则和规划的限制
+    /// 还拦得住。和 [`Self::BypassPermissions`] 的区别就是那层分层免疫 ——
+    /// 「自动」仍然守着 SSH 密钥、shell 启动脚本这些能换来持久执行权的目标，
+    /// 也不许模型自己出沙箱；这一档连它们一起交出去。界面上切到它要二次
+    /// 确认，选中后带风险标记。
     ///
-    /// 和 [`PermissionMode::BypassPermissions`] 的区别就是那层分层免疫 ——
-    /// 放行模式仍然守着 SSH 密钥、shell 启动脚本这些能换来持久执行权的
-    /// 目标，这个模式连它们一起交出去。UI 上必须写清这一点。
+    /// 提问（[`DecisionReason::UserChoice`]）不在放行之列：那要的是信息，
+    /// 不是许可。
     Unattended,
-    /// ask 一律转 deny（无人值守场景）。
+    /// ask 一律转 deny。界面上没有这一档，给没人能回答的场合用。
     DontAsk,
 }
 
@@ -255,17 +308,17 @@ pub enum SafetyKind {
     /// 主动渗透动作打到了**未授权**的目标（不在渗透 scope 内）。
     ///
     /// `[约束]` 归到安全检查而不是普通同意，就是为了让它**对 bypass 免疫**:
-    /// 「全部放行」的语义是"信任 agent 做常规开发"，不是"允许它对任意目标
+    /// 「自动」的语义是"信任 agent 做常规开发"，不是"允许它对任意目标
     /// 发起攻击"。scope 外的改包、fuzzing、爬虫必须由用户显式授权目标，
-    /// 哪怕开着 bypass。只有无人值守模式（用户明示交出一切）才放行。
+    /// 哪怕开着 bypass。只有「全部放行」（用户明示交出一切）才放行。
     OutOfScope,
     /// 这条命令会在 **OS 沙箱之外**执行。
     ///
     /// `[约束]` 归到安全检查而不是普通询问，是为了让它**对 bypass 免疫**。
-    /// 「全部放行」的语义是"信任 agent 做常规开发"，而开着沙箱的会话里，
+    /// 「自动」的语义是"信任 agent 做常规开发"，而开着沙箱的会话里，
     /// 沙箱是最后一道边界 —— 允许模型自己把它关掉、还不用问一声，等于
     /// bypass 模式下根本没有边界。这一档存在的全部意义就是：出沙箱这件事
-    /// 由**用户**点头，不由模型决定。只有无人值守模式（用户明示交出一切）
+    /// 由**用户**点头，不由模型决定。只有「全部放行」（用户明示交出一切）
     /// 才放行。
     SandboxEscape,
 }
@@ -281,11 +334,14 @@ pub enum PermissionUpdate {
         decision: RuleDecision,
         scope: UpdateScope,
     },
-    /// 切换权限模式。
+    /// 切换权限档。
     SetMode {
         mode: PermissionMode,
         scope: UpdateScope,
     },
+    /// 进 / 出规划模式（SwitchMode 的卡片上用户点了「切换」）。权限档不动：
+    /// 那是用户的事，模型无权建议。
+    SetPlanning { on: bool, scope: UpdateScope },
     /// 把目录加入工作区围栏。
     AddWorkingDirectory { path: PathBuf, scope: UpdateScope },
 }
@@ -463,7 +519,8 @@ pub enum SafetyVerdict {
     Hold,
 }
 
-/// 小模型判危。[`PermissionMode::Auto`] 用它。
+/// 小模型判危。「自动」档（[`PermissionMode::BypassPermissions`]）在没有沙箱
+/// 兜底、不得不问的时候用它先筛一遍。
 ///
 /// 和 [`PermissionGate`] 同一个路子：决策链是纯函数，跑不了 IO，所以这层
 /// 判断挂在闸上（那里本来就是 async，也本来就是弹窗与等待的地方）。
@@ -490,13 +547,46 @@ impl SafetyClassifier for NoClassifier {
 /// 工具做权限判断时能看到的上下文。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PermissionContext {
+    /// 权限档：动手之前问不问（每次询问 / 自动 / 全部放行）。
+    /// 取值用 [`PermissionContext::tier`]。
     pub mode: PermissionModeState,
+    /// 规划模式（工作方式）：只侦察、不动手。和权限档是两个维度，同时生效 ——
+    /// 规划的限制先拦，剩下"要不要问"的按权限档定。判断用
+    /// [`PermissionContext::is_planning`]。
+    pub planning: bool,
     /// 已生效的规则，按来源优先级排序。
     pub rules: Vec<PermissionRule>,
     /// 该工具是否运行在 OS 沙箱内。沙箱已提供硬边界时策略层可放宽。
     pub sandboxed: bool,
     /// 异步子 agent 不能弹窗，ask 只能收敛为 deny。
     pub can_prompt_user: bool,
+}
+
+impl PermissionContext {
+    /// 在不在规划模式。
+    ///
+    /// 旧写法（把 `Plan` 放在 `mode` 里）也认：漏改一处的后果必须是"还当它在
+    /// 规划"（多拦），不能是"规划的限制悄悄没了"（少拦）。
+    pub fn is_planning(&self) -> bool {
+        self.planning || self.mode.0 == Some(PermissionMode::Plan)
+    }
+
+    /// 权限档：动手之前问不问。和在不在规划无关。旧写法里 `mode` 是 `Plan`
+    /// 的，没人记得权限档是什么，按最严的算。
+    pub fn tier(&self) -> PermissionMode {
+        self.mode.get().split().0
+    }
+}
+
+impl PermissionMode {
+    /// 拆成（权限档, 在不在规划）。`Plan` 是旧数据里"规划"的写法，拆出来权限档
+    /// 按最严的 `Default` 算 —— 那时没有地方记进规划前用的是哪一档。
+    pub fn split(self) -> (PermissionMode, bool) {
+        match self {
+            PermissionMode::Plan => (PermissionMode::Default, true),
+            tier => (tier, false),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -545,6 +635,76 @@ mod tests {
     #[test]
     fn passthrough_is_not_allow() {
         assert!(!PermissionResult::Passthrough.is_allow());
+    }
+
+    /// 权限档的线上写法：新旧数据里同一个字符串必须是同一个意思。
+    ///
+    /// 收成三档时改的是界面名，不是这些字符串。守着两件事：
+    /// 1. 已经没有的两档（自动判危、编辑放行）读进来归到「自动」，而不是
+    ///    解析失败 —— 会话索引是整份解析的，一个认不出的值就是整份作废。
+    /// 2. `bypassPermissions` / `unattended` 写出去还是原来的字符串。把
+    ///    「自动」写成别的名字、或者让 `bypassPermissions` 指向"什么都不问"，
+    ///    都会让旧版本、旧数据悄悄换一档。
+    #[test]
+    fn 权限档的线上写法不变_旧的两档归入自动() {
+        let read = |s: &str| serde_json::from_value::<PermissionMode>(serde_json::json!(s));
+        for legacy in ["auto", "acceptEdits", "bypassPermissions"] {
+            assert_eq!(
+                read(legacy).ok(),
+                Some(PermissionMode::BypassPermissions),
+                "{legacy}"
+            );
+        }
+        assert_eq!(read("unattended").ok(), Some(PermissionMode::Unattended));
+        assert_eq!(read("default").ok(), Some(PermissionMode::Default));
+        assert_eq!(read("plan").ok(), Some(PermissionMode::Plan), "旧索引里的规划");
+        assert!(read("yolo").is_err(), "认不出的值不能悄悄落到某一档上");
+
+        let written = |m: PermissionMode| serde_json::to_value(m).unwrap();
+        assert_eq!(written(PermissionMode::BypassPermissions), "bypassPermissions");
+        assert_eq!(written(PermissionMode::Unattended), "unattended");
+        assert_eq!(written(PermissionMode::Default), "default");
+    }
+
+    /// 小模型判危能碰的询问：例行的（看不懂、例行同意、权限档兜底）。安全
+    /// 发现、用户写的规则、hook、提问一样都不许。
+    #[test]
+    fn 小模型只判例行询问() {
+        let routine = [
+            DecisionReason::Unverifiable { what: "$X".into() },
+            DecisionReason::Consent {
+                what: "example.com".into(),
+            },
+            DecisionReason::Mode {
+                mode: PermissionMode::BypassPermissions,
+            },
+        ];
+        for r in routine {
+            assert!(r.is_routine_ask(), "{r:?}");
+        }
+        let firm = [
+            DecisionReason::SafetyCheck {
+                safety: SafetyKind::ShellRc,
+            },
+            DecisionReason::Rule {
+                source: RuleSource::User,
+                pattern: "Bash(rm *)".into(),
+            },
+            DecisionReason::Hook { name: "h".into() },
+            DecisionReason::UserChoice { remembered: false },
+        ];
+        for r in firm {
+            assert!(!r.is_routine_ask(), "{r:?}");
+            assert!(!r.yields_to_bypass(), "{r:?}");
+        }
+        // 权限档兜底的询问归小模型判，但不许被 bypass 压过 —— 压过就是
+        // "没有沙箱也直接跑"。
+        assert!(
+            !DecisionReason::Mode {
+                mode: PermissionMode::BypassPermissions
+            }
+            .yields_to_bypass()
+        );
     }
 
     #[test]

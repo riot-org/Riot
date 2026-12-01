@@ -42,7 +42,9 @@ export type WorkbenchTab =
   | { kind: "subagent"; agentId: string; title: string }
   /** 规划模式产出的计划（照 Cursor：计划在对话旁边的一页）。每会话至多
    *  一个，内容是对话里最近那份计划 —— 标签自己不存正文。 */
-  | { kind: "plan" };
+  | { kind: "plan" }
+  /** 一个应用的实时预览（修改应用的会话里，边说边看）。见 AppsPage。 */
+  | { kind: "app"; appId: string; title: string };
 
 /** 工作台的全部状态。收成一个对象是为了跟会话整存整取。 */
 export interface WorkbenchState {
@@ -66,6 +68,7 @@ export const EMPTY_WORKBENCH: WorkbenchState = {
 export function tabId(t: WorkbenchTab): string {
   if (t.kind === "preview") return `preview:${t.path}`;
   if (t.kind === "subagent") return `subagent:${t.agentId}`;
+  if (t.kind === "app") return `app:${t.appId}`;
   return t.kind;
 }
 
@@ -143,7 +146,7 @@ export function WorkbenchTabs({
               ? tr("app.workbench.changes")
               : t.kind === "files"
                 ? tr("app.workbench.files")
-                : t.kind === "subagent"
+                : t.kind === "subagent" || t.kind === "app"
                   ? t.title
                   : t.kind === "plan"
                     ? planTitle?.trim() || tr("app.workbench.plan")
@@ -161,6 +164,8 @@ export function WorkbenchTabs({
                   <ForkIcon />
                 ) : t.kind === "plan" ? (
                   <PlanModeIcon />
+                ) : t.kind === "app" ? (
+                  <AppGridIcon />
                 ) : (
                   <FileDocIcon />
                 )
@@ -211,10 +216,17 @@ export function WorkbenchEmpty({
   onChanges,
   onBrowser,
   onFiles,
+  apps = [],
+  onApp,
+  onAllApps,
 }: {
   onChanges: () => void;
   onBrowser: () => void;
   onFiles: () => void;
+  /** 能挂到对话旁边的应用（这个对话在改的那个 `editing`）。 */
+  apps?: { id: string; name: string; editing: boolean }[];
+  onApp?: (id: string) => void;
+  onAllApps?: () => void;
 }) {
   const { t } = useT();
   return (
@@ -240,6 +252,24 @@ export function WorkbenchEmpty({
         <span className="wb-empty-label">{t("app.workbench.files")}</span>
         <kbd className="wb-empty-kbd">{shortcut("E", { shift: true })}</kbd>
       </button>
+      {onAllApps ? (
+        <>
+          <div className="wb-empty-caption">{t("apps.title")}</div>
+          {apps.map((a) => (
+            <button type="button" key={a.id} className="wb-empty-item" onClick={() => onApp?.(a.id)}>
+              <span className="wb-empty-icon">
+                <AppGridIcon />
+              </span>
+              <span className="wb-empty-label">{a.name}</span>
+              {a.editing ? <span className="wb-empty-kbd">{t("apps.editingHint")}</span> : null}
+            </button>
+          ))}
+          <button type="button" className="wb-empty-item" onClick={onAllApps}>
+            <span className="wb-empty-icon" />
+            <span className="wb-empty-label">{t("apps.allApps")}</span>
+          </button>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -337,3 +367,14 @@ function GlobeIcon() {
   );
 }
 
+/** 应用标签的图标：四个小方块。 */
+export function AppGridIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="9" y="2.5" width="4.5" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="2.5" y="9" width="4.5" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="9" y="9" width="4.5" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+}

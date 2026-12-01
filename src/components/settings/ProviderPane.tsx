@@ -209,7 +209,11 @@ function VisionFallback({
 
   return (
     <>
-      <Row title={t("settings.provider.vision")} desc={t("settings.provider.vision.desc")}>
+      <Row
+        title={t("settings.provider.vision")}
+        desc={t("settings.provider.vision.short")}
+        help={t("settings.provider.vision.desc")}
+      >
         <FieldSelect
           value={known ? cfg.visionModel : ""}
           onChange={(v) => void onCommit({ ...cfg, visionModel: v })}
@@ -264,7 +268,11 @@ function SubagentModel({
 
   return (
     <>
-      <Row title={t("settings.provider.subagent")} desc={t("settings.provider.subagent.desc")}>
+      <Row
+        title={t("settings.provider.subagent")}
+        desc={t("settings.provider.subagent.short")}
+        help={t("settings.provider.subagent.desc")}
+      >
         <FieldSelect
           value={known ? cfg.subagentModel : ""}
           onChange={(v) => void onCommit({ ...cfg, subagentModel: v })}

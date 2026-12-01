@@ -105,6 +105,11 @@ pub(crate) fn profile(policy: &SandboxPolicy) -> String {
     if !protected.is_empty() {
         p.push_str(&deny_section(protected.iter().map(|pp| pp.path.as_path())));
     }
+    // 上面只列得出**已有**应用的 `.git`；沙箱里新建一个应用目录、顺手
+    // 种一份 `.git/config`，宿主下次存版本就在沙箱外跑了它。按模式挡。
+    if let Some(apps) = crate::sandbox::apps_dir() {
+        p.push_str(&app_git_section(&apps));
+    }
 
     // 密钥文件读写都挡（见 secret_files）。同样排在 allow 之后。
     p.push_str(&secret_section(&crate::sandbox::secret_files()));
@@ -185,6 +190,26 @@ fn deny_section<'a>(paths: impl Iterator<Item = &'a Path>) -> String {
     }
     s.push_str(")\n");
     s
+}
+
+/// 应用根下任意一个应用的 `.git`（含它自己和里面的一切）都不许写。
+///
+/// `[约束]` 路径进的是 SBPL 的 `#"…"` 正则字面量：元字符要转义，而带 `"`
+/// 的路径没法放进去 —— 那种就不出这一段（已有应用仍由 escape_surfaces
+/// 逐个挡着），总比整份 profile 解析失败、沙箱整个退掉强。
+fn app_git_section(apps: &Path) -> String {
+    let root = apps.to_string_lossy();
+    if root.contains('"') {
+        return String::new();
+    }
+    let mut re = String::with_capacity(root.len() + 16);
+    for c in root.chars() {
+        if r"\.^$|?*+()[]{}".contains(c) {
+            re.push('\\');
+        }
+        re.push(c);
+    }
+    format!("(deny file-write* (regex #\"^{re}/[^/]+/\\.git(/|$)\"))\n")
 }
 
 /// 读写都不许的文件。`literal` 而不是 `subpath`：挡的是这一个文件，
@@ -387,6 +412,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 应用根可写，而任何应用（包括沙箱里现建的）的 `.git` 写不进。真跑
+    /// sandbox-exec：正则写错的表现是整份 profile 解析失败或静默不匹配，
+    /// 只看字符串验不出来。路径带空格和点，和真实的 `Application Support`
+    /// 同形。
+    #[test]
+    fn 应用目录可写而各应用的_git_写不进() {
+        if !supported() {
+            eprintln!("没有 sandbox-exec，跳过");
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("临时目录");
+        let apps = tmp.path().join("Application Support/ri.ot/apps");
+        std::fs::create_dir_all(apps.join("app-x/.git")).expect("建目录");
+        let apps = apps.canonicalize().expect("规范化");
+        let p = profile(&policy_for(&apps)) + &app_git_section(&apps);
+        let run = |cmd: &str| {
+            std::process::Command::new(SANDBOX_EXEC)
+                .args(["-p", &p, "/bin/sh", "-c", cmd])
+                .output()
+                .expect("跑得起来")
+                .status
+                .success()
+        };
+        let q = |rel: &str| format!("'{}'", apps.join(rel).display());
+        assert!(run(&format!("echo 1 > {}", q("app-x/index.html"))), "{p}");
+        assert!(run(&format!("echo 1 > {}", q("app-x/.gitignore"))), "`.gitignore` 不是 `.git`");
+        assert!(run(&format!("mkdir -p {}", q("app-new"))), "新建应用目录要放行");
+        assert!(!run(&format!("echo 1 > {}", q("app-x/.git/config"))), "已有应用的 .git");
+        assert!(!run(&format!("mkdir {}", q("app-new/.git"))), "新建应用的 .git");
+        assert!(!apps.join("app-new/.git").exists());
+
+        assert_eq!(app_git_section(Path::new("/a\"b/apps")), "", "带引号的路径不出这一段");
     }
 
     /// 带空格和引号的路径不能把 profile 撑破。sandbox-exec 的解析错误

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-server-status"
+description = "Enables the app_server_status command without any pre-configured scope."
+commands.allow = ["app_server_status"]
+
+[[permission]]
+identifier = "deny-app-server-status"
+description = "Denies the app_server_status command without any pre-configured scope."
+commands.deny = ["app_server_status"]

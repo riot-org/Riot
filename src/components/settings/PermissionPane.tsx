@@ -50,6 +50,11 @@ const SANDBOX_MODES: { id: SandboxMode; labelKey: MessageKey; descKey: MessageKe
   },
 ];
 
+// 这一列是权限档（动手之前问不问），三档：每次询问 / 自动 / 全部放行。规划
+// 不在里面：它是工作方式，和权限档是两个维度，在输入框的模式菜单里切。
+//
+// id 是线上的取值，没有跟着界面改名：`bypassPermissions` 是「自动」，
+// `unattended` 是「全部放行」（见 pickers.tsx 的 MODE_LABEL_KEY）。
 const MODES: { id: PermissionMode; labelKey: MessageKey; descKey: MessageKey; danger?: boolean }[] = [
   {
     id: "default",
@@ -57,29 +62,11 @@ const MODES: { id: PermissionMode; labelKey: MessageKey; descKey: MessageKey; da
     descKey: "settings.permission.mode.default.desc",
   },
   {
-    id: "acceptEdits",
-    labelKey: "settings.permission.mode.acceptEdits",
-    descKey: "settings.permission.mode.acceptEdits.desc",
-  },
-  {
-    id: "plan",
-    labelKey: "settings.permission.mode.plan",
-    descKey: "settings.permission.mode.plan.desc",
-  },
-  {
-    id: "auto",
-    labelKey: "settings.permission.mode.auto",
-    // 不写"自动放行安全操作"就完了 —— 用户会以为它替他做了全部判断。
-    // 要点出两件事：靠的是小模型（所以要配便宜档），以及它压不过安全检查。
-    descKey: "settings.permission.mode.auto.desc",
-  },
-  {
     id: "bypassPermissions",
     labelKey: "settings.permission.mode.bypassPermissions",
-    // 必须点出"仍会拦"。写成"所有操作不再询问"是假承诺：用户照着这句话
-    // 挂机走人，回来发现任务停在一个弹窗上。
+    // 必须点出"危险操作才问"和"没有隔离时命令也问"。写成"不再询问"是假
+    // 承诺：用户照着这句话挂机走人，回来发现任务在一个弹窗上超时跳过了。
     descKey: "settings.permission.mode.bypassPermissions.desc",
-    danger: true,
   },
   {
     id: "unattended",
@@ -198,7 +185,10 @@ export function PermissionPane({
 }) {
   const { t, tx } = useT();
   const [error, setError] = useState("");
-  const current = status.config.defaultMode ?? DEFAULT_MODE;
+  // 旧配置里这一项可能是 "plan"（规划曾经列在权限档里）。它对应的权限档是最严的
+  // 那一档，照那一档显示；选一次别的就改写掉了。
+  const stored = status.config.defaultMode ?? DEFAULT_MODE;
+  const current = stored === "plan" ? "default" : stored;
   // 编辑期间存字符串：绑成 number 的话，用户删到空输入框会立刻变成 0，
   // 而 0 在这里的含义是"每个弹窗瞬间超时"。等失焦再解析并夹紧。
   const [timeout, setTimeout_] = useState(String(status.config.askTimeoutSecs));
@@ -358,7 +348,7 @@ export function PermissionPane({
 
   const sandbox = status.config.sandbox ?? DEFAULT_SANDBOX;
   const pickSandbox = (mode: SandboxMode) => {
-    // 关沙箱要确认一次。它和"无人值守"是同一类决定：关掉之后唯一挡在
+    // 关沙箱要确认一次。它和选「全部放行」是同一类决定：关掉之后唯一挡在
     // 危险命令前面的就只剩规则判断了，而判断是会错的。
     const commit = () => {
       setError("");
@@ -379,7 +369,7 @@ export function PermissionPane({
   };
 
   const pick = (mode: PermissionMode) => {
-    // 无人值守要额外确认一次。它是唯一一个连安全检查都关掉的模式，
+    // 「全部放行」要额外确认一次。它是唯一一个连安全检查都关掉的档，
     // 而且这里设的是**新会话的默认值** —— 手滑点中的话，之后每个新
     // 会话都不设防，且没有任何弹窗会再提醒。
     if (mode === "unattended" && current !== "unattended") {
@@ -402,7 +392,11 @@ export function PermissionPane({
 
   return (
     <>
-      <Group title={t("settings.permission.defaultMode")} desc={t("settings.permission.defaultMode.desc")}>
+      <Group
+        title={t("settings.permission.defaultMode")}
+        desc={t("settings.permission.defaultMode.short")}
+        help={t("settings.permission.defaultMode.desc")}
+      >
         <div className="mode-cards" role="radiogroup" aria-label={t("settings.permission.defaultMode.aria")}>
           {MODES.map((m) => (
             <button
@@ -422,7 +416,11 @@ export function PermissionPane({
         </div>
       </Group>
 
-      <Group title={t("settings.permission.sandbox")} desc={t("settings.permission.sandbox.desc")}>
+      <Group
+        title={t("settings.permission.sandbox")}
+        desc={t("settings.permission.sandbox.short")}
+        help={t("settings.permission.sandbox.desc")}
+      >
         <div className="mode-cards" role="radiogroup" aria-label={t("settings.permission.sandbox")}>
           {SANDBOX_MODES.map((m) => (
             <button
@@ -451,7 +449,12 @@ export function PermissionPane({
         />
         {IS_WINDOWS && sandbox !== "off" ? (
           <Card>
-            <Row title={t("settings.permission.allowRead")} desc={t("settings.permission.allowRead.desc")} stack>
+            <Row
+              title={t("settings.permission.allowRead")}
+              desc={t("settings.permission.allowRead.short")}
+              help={t("settings.permission.allowRead.desc")}
+              stack
+            >
               <ResizableTextarea
                 className="paths-input"
                 value={allowRead}
@@ -470,7 +473,8 @@ export function PermissionPane({
         <Card>
           <Row
             title={t("settings.permission.timeout")}
-            desc={t("settings.permission.timeout.desc", { min: MIN_TIMEOUT, max: MAX_TIMEOUT })}
+            desc={t("settings.permission.timeout.short")}
+            help={t("settings.permission.timeout.desc", { min: MIN_TIMEOUT, max: MAX_TIMEOUT })}
           >
             <span className="field-inline">
               <FieldNumber
@@ -490,7 +494,8 @@ export function PermissionPane({
           </Row>
           <Row
             title={t("settings.permission.turns")}
-            desc={t("settings.permission.turns.desc", { min: MIN_TURNS, max: MAX_TURNS })}
+            desc={t("settings.permission.turns.short")}
+            help={t("settings.permission.turns.desc", { min: MIN_TURNS, max: MAX_TURNS })}
           >
             <span className="field-inline">
               <FieldNumber
@@ -510,7 +515,8 @@ export function PermissionPane({
           </Row>
           <Row
             title={t("settings.permission.compactAt")}
-            desc={tx("settings.permission.compactAt.desc", {
+            desc={t("settings.permission.compactAt.short")}
+            help={tx("settings.permission.compactAt.desc", {
               noWindow: <b>{t("settings.permission.compactAt.noWindow")}</b>,
               min: numberFormat().format(MIN_COMPACT_AT),
               max: numberFormat().format(MAX_COMPACT_AT),
@@ -537,7 +543,11 @@ export function PermissionPane({
 
       <Group title={t("settings.permission.memory")}>
         <Card>
-          <Row title={t("settings.permission.recall")} desc={t("settings.permission.recall.desc")}>
+          <Row
+            title={t("settings.permission.recall")}
+            desc={t("settings.permission.recall.short")}
+            help={t("settings.permission.recall.desc")}
+          >
             <Switch
               on={status.config.sessionRecall ?? true}
               label={t("settings.permission.recall")}
@@ -554,7 +564,11 @@ export function PermissionPane({
 
       <Group title={t("settings.permission.chat")}>
         <Card>
-          <Row title={t("settings.permission.nextStep")} desc={t("settings.permission.nextStep.desc")}>
+          <Row
+            title={t("settings.permission.nextStep")}
+            desc={t("settings.permission.nextStep.short")}
+            help={t("settings.permission.nextStep.desc")}
+          >
             <Switch
               on={status.config.nextStep ?? true}
               label={t("settings.permission.nextStep")}

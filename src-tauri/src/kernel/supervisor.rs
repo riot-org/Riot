@@ -139,7 +139,7 @@ impl KernelHandle {
 /// 读不到。完整分析见 riot-runtime 的命令执行器。
 #[cfg(windows)]
 #[derive(Debug)]
-struct NoWindow;
+pub(crate) struct NoWindow;
 
 #[cfg(windows)]
 impl process_wrap::tokio::CommandWrapper for NoWindow {

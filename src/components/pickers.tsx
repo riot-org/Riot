@@ -13,31 +13,39 @@ import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog";
 import { scrollIntoViewWithin } from "../lib/popoverFit";
 import { AgentModeIcon, EyeIcon, MenuPickCheck, MultitaskIcon, PlanModeIcon } from "./icons";
 
-/** 权限档名的词典键。渲染时 `t()`，不缓存翻译结果。 */
+/**
+ * 权限档名的词典键。渲染时 `t()`，不缓存翻译结果。
+ *
+ * 界面上是三档：每次询问 / 自动 / 全部放行。键和线上的取值（`bypassPermissions`、
+ * `unattended`）是机制的名字，没有跟着界面改名 —— 改了的话同一个字符串在
+ * 新旧数据里是两个意思，见 Rust 侧 `PermissionMode` 的说明。所以：
+ * `bypassPermissions` 显示成「自动」，`unattended` 显示成「全部放行」。
+ */
 export const MODE_LABEL_KEY: Record<string, MessageKey> = {
   default: "composer.perm.default",
-  acceptEdits: "composer.perm.acceptEdits",
   plan: "composer.perm.plan",
-  auto: "composer.perm.auto",
   bypassPermissions: "composer.perm.bypassPermissions",
   unattended: "composer.perm.unattended",
 };
 
 /**
  * 权限档位：执行前问多少。在顶栏的权限下拉里选。
- * 后端把 plan 也收在 PermissionMode 里，但它是「工作方式」，不在这一列。
+ * 规划不在这一列：它是「工作方式」，宿主那边另有一个开关（`planning`），
+ * 和权限档各管各的。`PermissionMode` 里的 plan 只是界面的合并视图和旧数据的写法。
  */
 export const PERMISSION_MODES = [
   "default",
-  "acceptEdits",
-  "auto",
   "bypassPermissions",
   "unattended",
 ] as const satisfies readonly PermissionMode[];
 
-/** 跟在权限档名后面的警示语（词典键）。没有就是不需要提醒。 */
+/**
+ * 跟在权限档名后面的警示语（词典键）。没有就是不需要提醒。
+ *
+ * 只有「全部放行」带：它连危险操作都不问。「自动」不带 —— 它是默认档，危险
+ * 操作照问；给默认档常驻一个警示色，用户很快就学会不看它。
+ */
 export const MODE_WARN_KEY: Record<string, MessageKey> = {
-  bypassPermissions: "composer.perm.bypassPermissions.warn",
   unattended: "composer.perm.unattended.warn",
 };
 
@@ -295,8 +303,8 @@ function WorkModeMark({ mode }: { mode: WorkMode }) {
  * 工作方式菜单：Agent / Plan / 多任务，互斥单选，右侧勾号（Cursor 同款）。
  *
  * 只管工作方式，不管权限 —— 权限是"设一次长期不动"的，混进每条消息都
- * 可能切的菜单里，每次切 Plan 都要扫过五个权限档。后端仍把 plan 收在
- * PermissionMode 里，多任务是独立开关，两者的互斥在 Composer 里做。
+ * 可能切的菜单里，每次切 Plan 都要扫过五个权限档。规划和多任务在宿主那边
+ * 是两个独立开关，两者的互斥在 Composer 里做。
  */
 export function ModeMenu({
   value,
@@ -359,10 +367,9 @@ export function ModeMenu({
 /**
  * 顶栏里跟在会话标题后面的权限下拉：既是状态也是唯一的切换入口。
  *
- * 危险档（全部放行 / 无人值守）常驻警示色和黄点，安全档淡灰 —— 它和
- * 标题同一行，一直在视野里，开着无人值守不至于忘掉。菜单向下展开
- * （输入框里那几个是向上）。无人值守要二次确认：它关掉的是最后一层
- * 保护，不能一次点击就生效。
+ * 「全部放行」常驻警示色和黄点，另外两档淡灰 —— 它和标题同一行，一直在
+ * 视野里，开着全部放行不至于忘掉。菜单向下展开（输入框里那几个是向上）。
+ * 切到「全部放行」要二次确认：它关掉的是最后一层保护，不能一次点击就生效。
  */
 export function PermissionMenu({
   mode,

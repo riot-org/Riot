@@ -141,7 +141,7 @@ git diff | riot exec --mode plan "审查这个改动，只指出 bug"
 riot exec --json "..." > events.jsonl
 ```
 
-- 默认 `auto` 模式：明显安全的操作自动放行，其余需要人确认的一律拒绝并告诉模型"无人值守"，退出前在 stderr 列出被拒的操作。要全部放开用 `--mode bypass`。
+- 权限三档和桌面版一样，用 `--mode` 选：`ask`（每次询问）、`auto`（自动，默认）、`full`（全部放行），另有 `plan`（只调研写计划，不改东西）。默认的 `auto` 下改文件、沙箱里的命令直接做；危险操作、没有沙箱时会改东西的命令本该问人 —— 这里没人可问，一律拒绝并告诉模型"没有人在场"，退出前在 stderr 列出被拒的操作。一次性环境里什么都不拦用 `--mode full`。旧名字 `default` / `bypass` / `accept-edits` / `unattended` 照收，按行为对到三档上（`bypass` 是 `auto`，`unattended` 是 `full`）。
 - 项目自带的 hooks / 技能 / 命令默认不加载（没被信任），加 `--trust` 只对这一次运行信任它。
 - stdout 只有最终回答（`--json` 时是一行一个事件），过程写 stderr。
 - 退出码：0 完成，1 出错，2 参数错误，3 停下来等人，124 超时，130 被中断。
@@ -151,7 +151,7 @@ riot exec --json "..." > events.jsonl
 
 ```bash
 riot-server exec --protocol anthropic --model claude-sonnet-5-5 \
-  --api-key-env ANTHROPIC_API_KEY --trust --mode bypass "修复失败的测试"
+  --api-key-env ANTHROPIC_API_KEY --trust --mode auto "修复失败的测试"
 ```
 
 `--protocol` 是 `anthropic` 或 `openai`（OpenAI 兼容的服务，如 DeepSeek，再加 `--base-url https://api.deepseek.com`）。GitHub Actions 里可以直接用 `ghcr.io/riot-org/riot-server` 镜像跑这条命令。

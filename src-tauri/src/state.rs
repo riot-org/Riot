@@ -105,19 +105,24 @@ pub struct SessionInfo {
     pub id: String,
     /// 这个会话绑定的项目根。创建后不会变。
     pub root: String,
-    /// 第一条用户消息的开头；还没说过话就是 None。
+    /// 会话的名字：手动改的优先；否则是模型按第一句话起的名字，起名之前
+    /// （或没起出来）是第一句话的开头。还没说过话就是 None。
     pub title: Option<String>,
     /// 创建顺序号，前端按它排序。HashMap 不保序，这里必须自带。
     pub seq: u64,
     /// 会话级采样覆盖。前端刷新后靠它恢复参数面板的显示。
     pub sampling: crate::config::Sampling,
-    /// 当前权限模式。
+    /// 当前权限档（动手之前问不问）。从不是 `plan` —— 规划是另一个维度，
+    /// 见 `planning`。
     ///
     /// 和 `sampling` 同理，但漏掉它的后果重得多：前端原先拿全局默认值
     /// 当显示值，于是用户切到「全部放行」后，composer 一重挂载就退回显示
     /// 「每次询问」，而宿主这边仍然是放行的 —— 用户以为每步都会问他，
     /// 实际全部静默放行。**权限状态的显示必须以宿主为准。**
     pub mode: riot_protocol::permission::PermissionMode,
+    /// 在不在规划模式（工作方式）。和权限档各管各的：进出规划不动权限档，
+    /// 换权限档也不动它。显示以宿主为准（理由同 `mode`）。
+    pub planning: bool,
     /// 会话级思考策略。和 `sampling` 同理，前端刷新后靠它恢复显示。
     pub thinking: riot_protocol::ThinkingPolicy,
     /// 多任务模式。显示以宿主为准（理由同 `mode`）。
@@ -254,7 +259,10 @@ struct Meta {
     /// 第一句话起的名字。
     auto_title: Option<String>,
     sampling: crate::config::Sampling,
+    /// 权限档。从不是 `Plan`（入口处都拆过了，见 `PermissionMode::split`）。
     mode: PermissionMode,
+    /// 在不在规划模式。
+    planning: bool,
     python_venv: Option<String>,
     system_prompt: Option<String>,
     thinking: riot_protocol::ThinkingPolicy,
@@ -307,6 +315,7 @@ impl Meta {
             seq: self.seq,
             sampling: self.sampling,
             mode: self.mode,
+            planning: self.planning,
             thinking: self.thinking,
             multitask: self.multitask,
             python_venv: self.python_venv.clone(),
@@ -331,6 +340,7 @@ impl Meta {
             provider: self.provider.clone(),
             model: self.model.clone(),
             mode: self.mode,
+            planning: self.planning,
             sampling: self.sampling,
             python_venv: self.python_venv.clone(),
             system_prompt: self.system_prompt.clone(),
@@ -339,6 +349,19 @@ impl Meta {
             forked_from: self.forked_from.clone(),
         }
     }
+}
+
+/// 一个会话在轮次之外、后台任务还在干活的那段时间。
+///
+/// 应用"谁改的"按"哪个会话的一轮里改的"认（见 [`AppState::settle_turn_apps`]），
+/// 而后台子 agent 是在派它的那一轮结束之后才干活的。这段时间里它改的应用
+/// 不属于任何一轮，得另外记着：从哪一刻起算、接着算这个会话在改的是哪些。
+/// 见 [`AppState::note_background_task`]。
+struct BgWindow {
+    /// 从什么时刻起的改动算这个会话的（上一轮结束的时刻）。
+    since_ms: u64,
+    /// 上一轮点过名的应用：后台任务多半接着改它们，别的会话结束时要让。
+    apps: HashSet<String>,
 }
 
 struct Inner {
@@ -416,6 +439,32 @@ struct Inner {
     /// `env` 里引用了还没配的环境变量、因此没有启动的 MCP 服务器：
     /// id → 缺的变量名。内核不知道它们，状态由宿主补报。
     mcp_env_missing: Mutex<Vec<(String, Vec<String>)>>,
+    /// 会话这一轮从什么时刻开始（毫秒）。轮次结束时据此找出这一轮改过的
+    /// 应用、各存一版（见 [`crate::apps::snapshot_touched`]）。
+    turn_starts: Mutex<HashMap<String, u64>>,
+    /// 会话这一轮的工具调用动过哪些应用（会话 id → 应用 id）。一轮结束存版本
+    /// 时据此分清是谁改的：别的还在跑的会话正在改的应用，不算到先结束的这个
+    /// 头上（见 [`AppState::apps_left_to_others`]）。一轮结束就清。
+    turn_apps: Mutex<HashMap<String, HashSet<String>>>,
+    /// 会话里用户最近说的那句话。一轮结束给改过的应用存版本时写进版本说明
+    /// （见 [`crate::apps::said_excerpt`]）—— 版本页靠它区分每一版改了什么。
+    turn_said: Mutex<HashMap<String, String>>,
+    /// 会话 → 它还在跑的后台子 agent（见 [`AppState::note_background_task`]）。
+    bg_tasks: Mutex<HashMap<String, HashSet<String>>>,
+    /// 轮次之外还有后台任务在干活的会话（见 [`BgWindow`]）。
+    bg_windows: Mutex<HashMap<String, BgWindow>>,
+    /// 应用运行时：界面地址的令牌、服务端进程（见 app_host）。
+    app_host: crate::app_host::AppHost,
+    /// 要不要请模型起名：会话的标题（[`AppState::spawn_title_suggestion`]）、
+    /// 应用每一版的名字（[`AppState::name_app_versions`]）。`riot exec` 不要：
+    /// 一次性运行，没有侧栏也没有版本页，名字没人看，那些请求白花。
+    name_sessions: bool,
+    /// 正在给哪些应用的版本起名（应用 id）。同一个应用同时只跑一趟 —— 一轮
+    /// 结束和打开版本页会同时来，各问一遍就是同一版花两次请求。
+    naming_apps: std::sync::Mutex<HashSet<String>>,
+    /// 这次运行里问过模型、没起出来的版本（应用 id, 提交号）。不反复问：
+    /// 每开一次版本页就为同一批起不出名字的版本再花一轮请求，没有意义。
+    naming_failed: Mutex<HashSet<(String, String)>>,
 }
 
 /// 定时任务的内存状态。
@@ -438,9 +487,13 @@ impl Inner {
         Self::at_dirs(config_path, sessions_dir, true)
     }
 
-    /// `browser = false`：不挂浏览器。`riot-server exec` 用 —— 浏览器
-    /// profile 有进程单例锁，和开着的桌面版抢会让其中一个静默失去浏览器。
-    fn at_dirs(config_path: PathBuf, sessions_dir: PathBuf, browser: bool) -> Self {
+    /// `interactive = false`：一次性的无界面运行（`riot-server exec`）。
+    ///
+    /// - 不挂浏览器：浏览器 profile 有进程单例锁，和开着的桌面版抢会让其中
+    ///   一个静默失去浏览器。
+    /// - 不请模型给会话起名：没有侧栏，名字没人看。
+    fn at_dirs(config_path: PathBuf, sessions_dir: PathBuf, interactive: bool) -> Self {
+        let browser = interactive;
         let kernel_exe = crate::kernel::locate_kernel().unwrap_or_else(|e| {
             // 起不来的时候报错在 ensure_running(第一次真正用到内核时),
             // 这里只留日志 —— 纯本地操作(建会话、看列表)不该被它挡住。
@@ -474,6 +527,15 @@ impl Inner {
             market_cache: Mutex::default(),
             mcp_quiesced: Mutex::default(),
             mcp_env_missing: Mutex::default(),
+            turn_starts: Mutex::default(),
+            turn_apps: Mutex::default(),
+            turn_said: Mutex::default(),
+            bg_tasks: Mutex::default(),
+            bg_windows: Mutex::default(),
+            app_host: crate::app_host::AppHost::default(),
+            name_sessions: interactive,
+            naming_apps: std::sync::Mutex::default(),
+            naming_failed: Mutex::default(),
         }
     }
 }
@@ -549,7 +611,10 @@ impl AppState {
                     custom_title: p.custom_title,
                     auto_title: p.auto_title,
                     sampling: p.sampling,
-                    mode: p.mode,
+                    // 旧索引里"规划"写在权限档的位置上：拆开。那时没有地方记
+                    // 进规划前用的是哪一档，权限档按最严的算。
+                    mode: p.mode.split().0,
+                    planning: p.planning || p.mode.split().1,
                     python_venv: p.python_venv,
                     system_prompt: p.system_prompt,
                     thinking: p.thinking,
@@ -631,6 +696,7 @@ impl AppState {
                             // 新一轮开始,上一轮的失败就过时了(不论这轮是谁发起的)。
                             m.last_error = None;
                         }
+                        state.open_turn_window(&session_id).await;
                         // busy 不进索引，但侧栏指示点要跨观看者跟上。
                         state.emit_sessions_changed();
                     }
@@ -645,6 +711,17 @@ impl AppState {
                             m.last_error = error;
                         }
                         state.emit_sessions_changed();
+                        // 这轮改过的应用各存一版，说明记这个会话和用户这一轮说的话。
+                        // 往前留两秒：Started 通知到这里有延迟，文件时间戳也有粒度。
+                        // 存了版本的（代码变了）、服务端在跑的，重启它；然后告诉
+                        // 界面 —— 应用列表、对话里的应用更新条都要等版本存完才
+                        // 读得到，不能在「一轮结束」那一下就去拉。
+                        //
+                        // "改过"按文件的修改时刻认，说不出是谁改的：别的还在跑的
+                        // 会话正在改的应用让给它，不算到这个先结束的会话头上。
+                        if let Some((since, not_mine)) = state.close_turn_window(&session_id).await {
+                            state.spawn_app_snapshot(&session_id, since, not_mine);
+                        }
                         // 模型这轮开来查数据、渲染截图的页，用户一眼没看过，
                         // 收掉 —— 每页是一个几十 MB、脚本照跑的 CEF browser。
                         // 另起任务：关页要等 CDP，别堵着这条通知循环。
@@ -659,11 +736,25 @@ impl AppState {
                             state.finish_schedule_run(&session_id).await;
                         }
                     }
-                    HostNotice::ModeChanged { session_id, mode } => {
+                    HostNotice::ToolCalled {
+                        session_id,
+                        tool,
+                        input,
+                    } => state.note_tool_call(&session_id, tool, input).await,
+                    HostNotice::BackgroundTask {
+                        session_id,
+                        task_id,
+                        running,
+                    } => state.note_background_task(&session_id, task_id, running).await,
+                    HostNotice::ModeChanged {
+                        session_id,
+                        mode,
+                        planning,
+                    } => {
                         if let Some(m) = state.0.sessions.lock().await.get_mut(&session_id) {
-                            m.mode = mode;
+                            (m.mode, m.planning) = (mode.split().0, planning || mode.split().1);
                         }
-                        // 持久化:不记的话下一轮 TurnConfig 又把旧模式传回去。
+                        // 持久化:不记的话下一轮 TurnConfig 又把旧的传回去。
                         state.persist_index().await;
                     }
                     HostNotice::PromptWithdrawn {
@@ -696,6 +787,13 @@ impl AppState {
                         // 跑着的定时任务也随内核没了。不清的话那些 Done
                         // 永远不来，认领表里的条目就永远挂着。
                         state.0.schedules.lock().await.running.clear();
+                        // 同理：没有界面在看的会话收不到补发的 Done，它们的
+                        // "这一轮正在改哪些应用"留着的话，别的会话之后再改
+                        // 这些应用就一直被让给一个早就不在跑的轮次。
+                        state.0.turn_starts.lock().await.clear();
+                        state.0.turn_apps.lock().await.clear();
+                        state.0.bg_tasks.lock().await.clear();
+                        state.0.bg_windows.lock().await.clear();
                         state.emit_sessions_changed();
                     }
                     HostNotice::KernelRestarted => {
@@ -1198,9 +1296,12 @@ impl AppState {
         // 配置里没写这一项时走同一个出厂档 —— 不在这儿兜一个字面量，
         // 那会和 config.rs 的默认分叉（见 `AppConfig::default_mode`）。
         let config = self.config().await;
-        let mode = config
+        // 配置里的默认模式写成 `plan` 是旧选项（设置页曾把规划列在权限档里）：
+        // 拆成"新会话从规划开始 + 最严的权限档"。
+        let (mode, planning) = config
             .default_mode
-            .unwrap_or_else(crate::config::default_permission_mode);
+            .unwrap_or_else(crate::config::default_permission_mode)
+            .split();
         // 新建会话钉死此刻的全局默认。之后在这个会话里换模型只改它自己，
         // 别的会话和「新会话默认」都不跟着跳。
         let provider = config.active_provider.clone();
@@ -1220,6 +1321,7 @@ impl AppState {
             auto_title: None,
             sampling: crate::config::Sampling::default(),
             mode,
+            planning,
             python_venv: None,
             system_prompt: None,
             thinking: riot_protocol::ThinkingPolicy::default(),
@@ -1376,6 +1478,7 @@ impl AppState {
                 auto_title: src.auto_title.clone(),
                 sampling: src.sampling,
                 mode: src.mode,
+                planning: src.planning,
                 python_venv: src.python_venv.clone(),
                 system_prompt: src.system_prompt.clone(),
                 thinking: src.thinking,
@@ -1945,6 +2048,20 @@ impl AppState {
         &self.0.env_alerts
     }
 
+    /// 应用运行时（界面地址的令牌、服务端进程），见 app_host。
+    pub fn app_host(&self) -> &crate::app_host::AppHost {
+        &self.0.app_host
+    }
+
+    /// 应用的根目录（见 apps.rs）：和配置文件同级的 `apps/`。
+    pub fn apps_dir(&self) -> PathBuf {
+        self.0
+            .config_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join("apps")
+    }
+
     /// 会话的项目根（给宿主命令用，比如补丁块的「应用到文件」）。
     pub async fn project_root(&self, id: &str) -> HostResult<PathBuf> {
         self.session_root(id).await
@@ -2066,6 +2183,10 @@ impl AppState {
         // 第一句话定下自动标题，立刻落索引 —— 重启后侧边栏就靠它显示名字。
         // 放在提交之前：轮子在内核异步跑，等它结束才写的话，中途强杀就
         // 是一个"有历史但没标题"的会话。
+        //
+        // 这里定的是首句的截断，够用但不好认；轮子提交成功之后再请模型按
+        // 这句话起个名字换上（见 `spawn_title_suggestion`）。侧栏不等模型。
+        let mut first_title = None;
         {
             let mut g = self.0.sessions.lock().await;
             if let Some(m) = g.get_mut(session_id)
@@ -2073,11 +2194,14 @@ impl AppState {
                 && m.auto_title.is_none()
                 && let Some(t) = crate::session::title_excerpt(&input.text)
             {
-                m.auto_title = Some(t);
+                m.auto_title = Some(t.clone());
+                first_title = Some(t);
                 drop(g);
                 self.persist_index().await;
             }
         }
+
+        self.0.turn_said.lock().await.insert(session_id.to_owned(), input.text.clone());
 
         // 剩下的活全在内核:UserPromptSubmit hook(拦截会变成这条 RPC 的
         // 错误应答,照样当场报给界面)、图片转述、@ 展开、能力装配。
@@ -2085,6 +2209,19 @@ impl AppState {
         let turn_config = self
             .build_turn_config(&config, &provider, model, session_id)
             .await?;
+        // 起名的材料趁 `input` 还在手里先备好：首句截断（之后拿它认"标题还
+        // 是不是当初那个"）、原文、用哪个模型。配了便宜档用便宜档 —— 起名和
+        // 只读侦察、判危是同一类活（便宜、够用、可降级）；没配就用这个会话
+        // 自己的模型，不然绝大多数人（没配便宜档）永远看不到这个功能。
+        let naming = first_title
+            .filter(|_| self.0.name_sessions && riot_kernel::naming::title_needs_model(&input.text))
+            .map(|excerpt| {
+                let model = turn_config
+                    .cheap_model
+                    .clone()
+                    .unwrap_or_else(|| turn_config.model.clone());
+                (excerpt, input.text.clone(), model)
+            });
         let resp = self
             .kernel_call(RpcRequest::TurnSubmit {
                 session_id: sid(session_id),
@@ -2100,7 +2237,487 @@ impl AppState {
         // 无论直接开轮还是进了插话队列,此刻都有轮子在跑(排队的前提就是
         // 上一轮还在)。Done 事件会清掉它。
         self.mark_turn_started(session_id).await;
+        if let Some((excerpt, text, model)) = naming {
+            self.spawn_title_suggestion(session_id, excerpt, text, model);
+        }
         Ok(queued_id)
+    }
+
+    /// 记下这次工具调用动了哪些应用（见 [`crate::apps::apps_written_by`]）。
+    async fn note_tool_call(&self, session_id: &str, tool: String, input: serde_json::Value) {
+        let root = self.apps_dir();
+        // 在通知循环里原地等：这条记录必须赶在同一个会话的 Done 之前落下。
+        let ids = tokio::task::spawn_blocking(move || crate::apps::apps_written_by(&root, &tool, &input))
+            .await
+            .unwrap_or_default();
+        if !ids.is_empty() {
+            self.0
+                .turn_apps
+                .lock()
+                .await
+                .entry(session_id.to_owned())
+                .or_default()
+                .extend(ids);
+        }
+    }
+
+    /// 这个会话这一轮结束时，哪些应用**不该**算到它头上：别的还在跑的会话
+    /// 这一轮动过、而它自己没动过的。顺手清掉它这一轮的记录。
+    ///
+    /// 应用"这一轮改过没有"是按文件修改时刻认的，认不出是谁改的。只有一个
+    /// 会话在跑时没有歧义；两个同时在跑，先结束的那个会把对方改到一半的应用
+    /// 存成自己的一版。所以先结束的要让：对方的工具调用点了名的应用留给
+    /// 对方 —— 它的那一轮开始得更早，结束时这些改动照样在它的时间窗里。
+    ///
+    /// 两边都点了名的不让（确实都在改，各存各的）；谁都没点名的也不让
+    /// （认不出是谁，退回老办法按时间窗算，不比原来差）。
+    #[cfg(test)]
+    async fn apps_left_to_others(&self, session_id: &str) -> HashSet<String> {
+        self.settle_turn_apps(session_id).await.0
+    }
+
+    /// [`Self::apps_left_to_others`] 说的那一份，外加这个会话这一轮自己点过名
+    /// 的应用（它派出去的后台任务还在跑的话，接着算它在改，见 [`BgWindow`]）。
+    async fn settle_turn_apps(&self, session_id: &str) -> (HashSet<String>, HashSet<String>) {
+        let session_root = self
+            .0
+            .sessions
+            .lock()
+            .await
+            .get(session_id)
+            .map(|m| m.root.clone());
+        let mut mine = self.0.turn_apps.lock().await.remove(session_id).unwrap_or_default();
+        // 会话的目录就在某个应用里：它用相对路径改，工具参数里不带应用的名字。
+        if let Some(id) = session_root.and_then(|r| crate::apps::app_containing(&self.apps_dir(), &r)) {
+            mine.insert(id);
+        }
+        (self.apps_of_others(session_id, &mine).await, mine)
+    }
+
+    /// 别的还在干活的会话点过名、而 `mine` 里没有的应用。"还在干活"有两种：
+    /// 一轮正在跑，或者轮次之外有后台任务在跑（[`BgWindow`]）。
+    async fn apps_of_others(&self, session_id: &str, mine: &HashSet<String>) -> HashSet<String> {
+        let running: Vec<String> = self
+            .0
+            .turn_starts
+            .lock()
+            .await
+            .keys()
+            .filter(|k| k.as_str() != session_id)
+            .cloned()
+            .collect();
+        let mut theirs: HashSet<String> = self
+            .0
+            .bg_windows
+            .lock()
+            .await
+            .iter()
+            .filter(|(k, _)| k.as_str() != session_id)
+            .flat_map(|(_, w)| w.apps.iter().cloned())
+            .collect();
+        let g = self.0.turn_apps.lock().await;
+        theirs.extend(running.iter().filter_map(|r| g.get(r)).flatten().cloned());
+        theirs.retain(|id| !mine.contains(id));
+        theirs
+    }
+
+    /// 一个后台子 agent 的状态变了。宿主只记它还在不在跑。
+    ///
+    /// 后台任务在轮与轮之间干活：派它的那一轮早就结束了，它完成时再唤起新的
+    /// 一轮。存版本只认"一轮开始到结束"这段时间里的文件改动，于是它改的应用
+    /// 两头都落空 —— 不存版本、在跑的后台服务不重启，别的会话先结束时还会把
+    /// 这些改动记成自己的。所以：
+    ///
+    /// - 一轮结束时后台任务还在跑，记一个 [`BgWindow`]：从这一刻起的改动算
+    ///   这个会话的，这一轮点过名的应用接着算它在改（别的会话要让）。
+    /// - 这个会话下一轮开始时，时间窗从那一刻算起（通知循环里 `Started` 那支）。
+    /// - 最后一个后台任务结束、而这个会话没有轮次在跑（不唤起新一轮的情况：
+    ///   用户刚按过停止、通知留到了下一轮），当场存一次。
+    ///
+    /// 后台**命令**（`background: true` 的 Bash）不在这里：它没有这类状态通知，
+    /// 改的东西仍然只能等下一轮按时间窗认。
+    async fn note_background_task(&self, session_id: &str, task_id: String, running: bool) {
+        if let Some((since, not_mine)) = self.track_background_task(session_id, task_id, running).await {
+            self.spawn_app_snapshot(session_id, since, not_mine);
+        }
+    }
+
+    /// [`Self::note_background_task`] 的记账部分。返回值不是 `None` 时，调用方
+    /// 要当场存一次版本：（从哪一刻起的改动、让给别的会话的应用）。
+    async fn track_background_task(
+        &self,
+        session_id: &str,
+        task_id: String,
+        running: bool,
+    ) -> Option<(u64, HashSet<String>)> {
+        {
+            let mut g = self.0.bg_tasks.lock().await;
+            if running {
+                // 每个动静都来一次，只有头一回看见这个任务才往下走。
+                if !g.entry(session_id.to_owned()).or_default().insert(task_id) {
+                    return None;
+                }
+            } else {
+                // 结束之后同一个任务还会再报（收场的那几行动静），只认第一次。
+                let set = g.get_mut(session_id)?;
+                if !set.remove(&task_id) || !set.is_empty() {
+                    return None;
+                }
+                g.remove(session_id);
+            }
+        }
+        let in_turn = self.0.turn_starts.lock().await.contains_key(session_id);
+        if running {
+            // 轮次之外开出来的（面板上续接的、子 agent 自己又派的）：一轮结束
+            // 那一下记不到它，从现在算起。
+            if !in_turn {
+                self.0
+                    .bg_windows
+                    .lock()
+                    .await
+                    .entry(session_id.to_owned())
+                    .or_insert_with(|| BgWindow { since_ms: crate::schedule::now_ms(), apps: HashSet::new() });
+            }
+            return None;
+        }
+        // 全都结束了。有轮次在跑的话留给它结束时一起存。
+        if in_turn {
+            return None;
+        }
+        let window = self.0.bg_windows.lock().await.remove(session_id)?;
+        let not_mine = self.apps_of_others(session_id, &window.apps).await;
+        Some((window.since_ms, not_mine))
+    }
+
+    /// 一轮开始：记下这一轮的时间窗从哪一刻算起。上一轮结束之后后台任务一直
+    /// 在干活的话，从那时算起（见 [`BgWindow`]），那一轮点过名的应用也接着算
+    /// 这一轮在改。
+    async fn open_turn_window(&self, session_id: &str) {
+        let now = crate::schedule::now_ms();
+        let carried = self.0.bg_windows.lock().await.remove(session_id);
+        let since = carried.as_ref().map_or(now, |w| w.since_ms.min(now));
+        if let Some(w) = carried.filter(|w| !w.apps.is_empty()) {
+            self.0.turn_apps.lock().await.entry(session_id.to_owned()).or_default().extend(w.apps);
+        }
+        self.0.turn_starts.lock().await.insert(session_id.to_owned(), since);
+    }
+
+    /// 一轮结束：收掉这一轮的时间窗，返回（从哪一刻起的改动、让给别的会话的
+    /// 应用）给调用方存版本；这一轮没记过开始就是 `None`。
+    ///
+    /// 这一轮派出去的后台任务还在跑的话，从现在起它们改的东西不在任何一轮的
+    /// 时间窗里 —— 记一个 [`BgWindow`]。
+    async fn close_turn_window(&self, session_id: &str) -> Option<(u64, HashSet<String>)> {
+        let (not_mine, mine) = self.settle_turn_apps(session_id).await;
+        let since = self.0.turn_starts.lock().await.remove(session_id);
+        if self.0.bg_tasks.lock().await.contains_key(session_id) {
+            self.0
+                .bg_windows
+                .lock()
+                .await
+                .insert(session_id.to_owned(), BgWindow { since_ms: crate::schedule::now_ms(), apps: mine });
+        }
+        since.map(|s| (s, not_mine))
+    }
+
+    /// `since_ms` 之后这个会话改过的应用各存一版（`not_mine` 里的让给别的
+    /// 会话），重启在跑的后台服务，告诉界面，再请模型给新版本起名。另起任务
+    /// 做，不堵通知循环。
+    fn spawn_app_snapshot(&self, session_id: &str, since_ms: u64, not_mine: HashSet<String>) {
+        let s = self.clone();
+        let sid = session_id.to_owned();
+        crate::ipc::spawn(async move {
+            let root = s.apps_dir();
+            let said = s.0.turn_said.lock().await.get(&sid).cloned();
+            let (r, sid2, said2) = (root.clone(), sid.clone(), said.clone());
+            let changed = tokio::task::spawn_blocking(move || {
+                crate::apps::snapshot_touched_except(
+                    &r,
+                    // 往前留两秒：通知到这里有延迟，文件时间戳也有粒度。
+                    since_ms.saturating_sub(2000),
+                    &sid2,
+                    said2.as_deref(),
+                    &not_mine,
+                )
+            })
+            .await
+            .unwrap_or_default();
+            if changed.is_empty() {
+                return;
+            }
+            let mode = s.config().await.sandbox;
+            for id in &changed {
+                s.app_host().restart_if_running(&root, id, mode).await;
+            }
+            s.emit("apps_changed", serde_json::json!({ "sessionId": sid, "ids": changed }));
+            // 版本先存、先告诉界面，名字随后：请模型按这一版的改动起个名字
+            // （起好了再发一次 apps_changed）。只起刚存的这一版；更早没名字的
+            // 留给版本页打开时补。
+            for id in &changed {
+                s.name_app_versions(id, Some(&sid), said.clone(), 1).await;
+            }
+        });
+    }
+
+    /// 起名用哪个模型：配了便宜档用便宜档 —— 起名和只读侦察、判危是同一类活
+    /// （便宜、够用、可降级）；没配就用主模型，不然绝大多数人（没配便宜档）
+    /// 永远看不到这个功能。给了 `session_id` 按那个会话的模型来（它可能钉了
+    /// 别的服务方），没给按全局默认。解析不出来（没配服务方、缺密钥）是 `None`。
+    async fn naming_endpoint(&self, session_id: Option<&str>) -> Option<riot_protocol::ModelEndpoint> {
+        let (config, provider, model) = match session_id {
+            Some(sid) => self.session_endpoint(sid).await.ok()?,
+            None => {
+                let config = self.config().await;
+                let provider = config.active_provider.clone();
+                let model = config.resolve_named(&provider, &config.active_model).ok()?;
+                (config, provider, model)
+            }
+        };
+        // 额外请求头里的 `${session_id}` 按它展开；没有会话就给个固定的名字。
+        let tag = session_id.unwrap_or("riot-naming");
+        config
+            .subagent_target_for(&provider, &model.model)
+            .and_then(|(pid, m)| config.resolve_named(pid, m).ok())
+            .and_then(|cheap| cheap.to_endpoint(tag).ok())
+            .or_else(|| model.to_endpoint(tag).ok())
+    }
+
+    /// 给应用还没名字的版本起名：请模型按每一版的改动说一句"改了什么"，存到
+    /// 版本上（`apps::set_version_name`）。最多起 `limit` 个，新的先起；返回
+    /// 起了几个。每起好一个就广播一次 `apps_changed`，版本页跟着刷新。
+    ///
+    /// 两个入口：
+    ///
+    /// - 一轮结束、存完版本之后（`session_id` 和 `said` 是这一轮的；`said` 是
+    ///   用户这一轮说的整句话，给这个会话刚存的那一版当参考）。
+    /// - 打开版本页时给以前的版本补（都没有；各版本用提交说明里记的那一句）。
+    ///
+    /// 起不出来不报错：版本页照旧显示原来那句话。
+    pub async fn name_app_versions(
+        &self,
+        app_id: &str,
+        session_id: Option<&str>,
+        said: Option<String>,
+        limit: usize,
+    ) -> usize {
+        if !self.0.name_sessions {
+            return 0;
+        }
+        let Some(model) = self.naming_endpoint(session_id).await else {
+            return 0;
+        };
+        let ask = |said: Option<String>, changes: String| {
+            let state = self.clone();
+            let model = model.clone();
+            async move {
+                let resp = state
+                    .kernel_call(RpcRequest::AppSuggestVersionName {
+                        model: Box::new(model),
+                        said,
+                        changes,
+                    })
+                    .await;
+                match resp {
+                    Ok(RpcResponse::NameSuggested { name }) => name,
+                    Ok(_) => None,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "版本起名的请求没发出去");
+                        None
+                    }
+                }
+            }
+        };
+        self.name_app_versions_with(app_id, session_id, said, limit, ask)
+            .await
+    }
+
+    /// [`Self::name_app_versions`] 的编排，问模型那一步由 `ask` 给（测试里换成假的）。
+    async fn name_app_versions_with<F, Fut>(
+        &self,
+        app_id: &str,
+        session_id: Option<&str>,
+        said: Option<String>,
+        limit: usize,
+        ask: F,
+    ) -> usize
+    where
+        F: Fn(Option<String>, String) -> Fut,
+        Fut: std::future::Future<Output = Option<String>>,
+    {
+        // 连着两个起不出来就收手：多半是模型用不了（没额度、断网），剩下的
+        // 一个个去试只是白等。
+        const GIVE_UP_AFTER: usize = 2;
+
+        /// 占着"这个应用正在起名"的位置，离开时（包括任务被丢掉、中途 panic）
+        /// 让出来 —— 不让的话这个应用到重启之前都起不了名。
+        struct Slot<'a>(&'a std::sync::Mutex<HashSet<String>>, &'a str);
+        impl Drop for Slot<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(self.1);
+            }
+        }
+        if limit == 0
+            || !self
+                .0
+                .naming_apps
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(app_id.to_owned())
+        {
+            return 0;
+        }
+        let _slot = Slot(&self.0.naming_apps, app_id);
+        let root = self.apps_dir();
+        let pending = {
+            let (r, id) = (root.clone(), app_id.to_owned());
+            tokio::task::spawn_blocking(move || crate::apps::unnamed_versions(&r, &id, usize::MAX))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        };
+        let mut named = 0;
+        let mut asked = 0;
+        let mut misses_in_a_row = 0;
+        for v in pending {
+            if asked >= limit || misses_in_a_row >= GIVE_UP_AFTER {
+                break;
+            }
+            let key = (app_id.to_owned(), v.id.clone());
+            if self.0.naming_failed.lock().await.contains(&key) {
+                continue;
+            }
+            asked += 1;
+            // 这一轮的整句话只给这个会话的版本用：别的版本是别的轮次改的。
+            let hint = match (&said, session_id) {
+                (Some(full), Some(sid)) if v.session_id.as_deref() == Some(sid) => Some(full.clone()),
+                _ => v.said.clone(),
+            };
+            let changes = {
+                let (r, id, ver) = (root.clone(), app_id.to_owned(), v.id.clone());
+                tokio::task::spawn_blocking(move || crate::apps::version_changes(&r, &id, &ver))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            };
+            let name = match changes {
+                Some(changes) => ask(hint, changes).await,
+                // 没有改动可看（空提交、读不出来）：没什么可起的，也别再试。
+                None => None,
+            };
+            let saved = match name {
+                Some(name) => {
+                    let (r, id, ver) = (root.clone(), app_id.to_owned(), v.id.clone());
+                    tokio::task::spawn_blocking(move || crate::apps::set_version_name(&r, &id, &ver, &name))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .is_some()
+                }
+                None => false,
+            };
+            if saved {
+                named += 1;
+                misses_in_a_row = 0;
+                self.emit(
+                    "apps_changed",
+                    serde_json::json!({ "sessionId": session_id.unwrap_or_default(), "ids": [app_id] }),
+                );
+            } else {
+                misses_in_a_row += 1;
+                self.0.naming_failed.lock().await.insert(key);
+            }
+        }
+        named
+    }
+
+    /// 请模型按会话的第一句话起个名字，起好了换掉首句截断。
+    ///
+    /// 在后台做，不挡这一轮：起名是一次独立的小请求（`session.suggest_title`，
+    /// 内核那边见 `riot_kernel::naming`），和正在跑的轮子互不相干。起不出来
+    /// （请求失败、超时、输出不像标题）什么都不发生 —— 首句截断留着，用户
+    /// 看不到任何报错。
+    ///
+    /// `[约束]` 只在第一句话**提交成功之后**发。被 hook 拦下、内核没起来的
+    /// 那一轮根本没开始，为它花一次请求起名没有意义。
+    fn spawn_title_suggestion(
+        &self,
+        session_id: &str,
+        excerpt: String,
+        text: String,
+        model: riot_protocol::ModelEndpoint,
+    ) {
+        let state = self.clone();
+        let session_id = session_id.to_owned();
+        crate::ipc::spawn(async move {
+            let resp = state
+                .kernel_call(RpcRequest::SessionSuggestTitle {
+                    model: Box::new(model),
+                    text,
+                })
+                .await;
+            let title = match resp {
+                Ok(RpcResponse::NameSuggested { name: Some(t) }) => t,
+                Ok(_) => return,
+                Err(e) => {
+                    tracing::debug!(error = %e, "起名请求没发出去，会话标题留着首句截断");
+                    return;
+                }
+            };
+            state
+                .adopt_suggested_title(&session_id, &excerpt, title)
+                .await;
+        });
+    }
+
+    /// 把模型起的名字换上去 —— 前提是标题**还是当初那个首句截断**。返回换没换。
+    ///
+    /// 起名要一两秒，这期间标题可能已经不是它出发时的样子了：
+    ///
+    /// - 用户手动改了名：那是他自己起的，不动。
+    /// - 那句话被撤回了（`PromptWithdrawn`）：自动标题跟着清掉了，这个名字
+    ///   说的是一句没发出去的话。
+    /// - 撤回之后又发了另一句：标题已经是新那句的截断，新的起名请求在路上。
+    ///
+    /// 三种都落在同一个判据上：自动标题不等于 `excerpt`，或者有手动标题。
+    pub(crate) async fn adopt_suggested_title(
+        &self,
+        session_id: &str,
+        excerpt: &str,
+        title: String,
+    ) -> bool {
+        {
+            let mut g = self.0.sessions.lock().await;
+            let Some(m) = g.get_mut(session_id) else {
+                return false;
+            };
+            if m.custom_title.is_some()
+                || m.auto_title.as_deref() != Some(excerpt)
+                || title == excerpt
+            {
+                return false;
+            }
+            m.auto_title = Some(title.clone());
+        }
+        self.persist_index().await;
+        // 侧栏（桌面窗口和网页版）靠这条重拉会话表。
+        self.emit_sessions_changed();
+        // 尽力同步给内核：会话摘录的头部和 INDEX 里有会话的名字。失败无妨 ——
+        // 标题以宿主为准，摘录下次重写时会从索引里读到它。
+        if let Err(e) = self
+            .kernel_call(RpcRequest::SessionSetAutoTitle {
+                session_id: sid(session_id),
+                title: Some(title),
+            })
+            .await
+        {
+            tracing::debug!(error = %e, "新标题没同步到内核(以宿主为准,无妨)");
+        }
+        true
     }
 
     /// 宿主自己发起了一轮:置 busy,顺手把上一轮的失败清掉 —— 用户又发
@@ -2146,6 +2763,7 @@ impl AppState {
         let turn_config = self
             .build_turn_config(&config, &provider, model, session_id)
             .await?;
+        self.0.turn_said.lock().await.insert(session_id.to_owned(), text.to_owned());
         self.kernel_call(RpcRequest::TurnResend {
             session_id: sid(session_id),
             message_id: message_id.to_owned(),
@@ -2188,11 +2806,12 @@ impl AppState {
         let distill = named(config.web.distill_target());
         let describe = named(config.vision_target_for(provider, &model.model));
 
-        let (mode, python_venv, system_prompt, thinking, multitask) = {
+        let (mode, planning, python_venv, system_prompt, thinking, multitask) = {
             let g = self.0.sessions.lock().await;
             let m = g.get(session_id).ok_or(HostError::NoSession)?;
             (
                 m.mode,
+                m.planning,
                 m.python_venv.clone(),
                 m.system_prompt.clone(),
                 m.thinking,
@@ -2203,6 +2822,7 @@ impl AppState {
         Ok(riot_protocol::TurnConfig {
             model: endpoint,
             cheap_model,
+            planning,
             web: riot_protocol::WebSetup {
                 fetch_enabled: config.web.fetch_enabled,
                 search_enabled: config.web.search_ready(),
@@ -2958,14 +3578,21 @@ impl AppState {
         }
     }
 
+    /// 换权限档（动手之前问不问）。不动"在不在规划"—— 那是另一个维度，见
+    /// [`Self::set_planning`]。
+    ///
+    /// 传 `Plan` 是旧写法（规划曾经挤在权限档里）：当成"进规划"，权限档不动。
     pub async fn set_mode(&self, session_id: &str, mode: PermissionMode) -> HostResult<()> {
+        if mode == PermissionMode::Plan {
+            return self.set_planning(session_id, true).await;
+        }
         {
             let mut g = self.0.sessions.lock().await;
             g.get_mut(session_id).ok_or(HostError::NoSession)?.mode = mode;
         }
         self.persist_index().await;
-        // 尽力同步给内核,让**正在跑的轮子**立刻按新模式办。失败无妨:
-        // 下一轮 TurnConfig 会带上新模式。
+        // 尽力同步给内核,让**正在跑的轮子**立刻按新档办。失败无妨:
+        // 下一轮 TurnConfig 会带上新档。
         if let Err(e) = self
             .kernel_call(RpcRequest::ConfigSetMode {
                 session_id: sid(session_id),
@@ -2973,7 +3600,28 @@ impl AppState {
             })
             .await
         {
-            tracing::debug!(error = %e, "模式没同步到内核(下一轮 TurnConfig 会带)");
+            tracing::debug!(error = %e, "权限档没同步到内核(下一轮 TurnConfig 会带)");
+        }
+        Ok(())
+    }
+
+    /// 进 / 出规划模式。不动权限档：用户进规划前是哪一档，规划中、出规划后
+    /// 还是哪一档。
+    pub async fn set_planning(&self, session_id: &str, planning: bool) -> HostResult<()> {
+        {
+            let mut g = self.0.sessions.lock().await;
+            g.get_mut(session_id).ok_or(HostError::NoSession)?.planning = planning;
+        }
+        self.persist_index().await;
+        // 同步给内核的理由同 set_mode：正在跑的轮子立刻按新的工作方式办。
+        if let Err(e) = self
+            .kernel_call(RpcRequest::ConfigSetPlanning {
+                session_id: sid(session_id),
+                planning,
+            })
+            .await
+        {
+            tracing::debug!(error = %e, "规划开关没同步到内核(下一轮 TurnConfig 会带)");
         }
         Ok(())
     }
@@ -3333,6 +3981,8 @@ impl AppState {
     /// 关闭:走内核的四步关闭序列(shutdown RPC → EOF → 等退出 → 杀进程组)。
     /// 会话 flush、MCP 子进程清理都在内核那边做。
     pub async fn shutdown(&self) {
+        // 应用的服务端是宿主起的，不在内核的进程组里，得自己停。
+        self.0.app_host.stop_all().await;
         self.0.kernel.shutdown().await;
     }
 
@@ -4135,7 +4785,8 @@ async fn browser_call(
             method,
             headers,
             body,
-        } => text(b.replay(&url, &method, headers, body).await),
+            full,
+        } => text(b.replay(&url, &method, headers, body, full).await),
         C::Intercept { op } => text(b.intercept(op).await),
     }
 }
@@ -4612,13 +5263,525 @@ mod tests {
         assert_eq!(s.mode, crate::config::default_permission_mode());
 
         state
-            .set_mode(&s.id, PermissionMode::Plan)
+            .set_mode(&s.id, PermissionMode::Unattended)
             .await
             .expect("切模式");
 
         let listed = state.list_sessions().await;
         let it = listed.iter().find(|i| i.id == s.id).expect("在列表里");
-        assert_eq!(it.mode, PermissionMode::Plan, "列表必须报告宿主的真实模式");
+        assert_eq!(it.mode, PermissionMode::Unattended, "列表必须报告宿主的真实模式");
+    }
+
+    /// 权限档和规划是两个维度：各有各的命令，谁也不动谁，重启后都还在。
+    ///
+    /// 早先规划挤在权限档里，进规划就把「全部放行」覆盖成了"规划"；用户进规划
+    /// 前用的哪一档只有界面记着，宿主和内核都不知道。
+    #[tokio::test]
+    async fn 权限档和规划各管各的_重启后都在() {
+        let cfg = temp_cfg("planning");
+        let ws = temp_ws("planning");
+        let id = {
+            let state = AppState::restore_at(cfg.clone());
+            let s = state.create_session(&ws).await.expect("建会话");
+            assert!(!s.planning, "新会话不在规划里");
+            state
+                .set_mode(&s.id, PermissionMode::BypassPermissions)
+                .await
+                .expect("换档");
+            state.set_planning(&s.id, true).await.expect("进规划");
+            let of = |l: Vec<SessionInfo>| l.into_iter().find(|i| i.id == s.id).expect("在列表里");
+            let it = of(state.list_sessions().await);
+            assert_eq!((it.mode, it.planning), (PermissionMode::BypassPermissions, true), "进规划不动权限档");
+            // 规划中换权限档：不把人从规划里踢出去。
+            state
+                .set_mode(&s.id, PermissionMode::Unattended)
+                .await
+                .expect("规划中换档");
+            let it = of(state.list_sessions().await);
+            assert_eq!((it.mode, it.planning), (PermissionMode::Unattended, true));
+            // 旧写法：把 `Plan` 当权限档传进来 = 进规划，权限档不动。
+            state.set_planning(&s.id, false).await.expect("出规划");
+            state.set_mode(&s.id, PermissionMode::Plan).await.expect("旧写法");
+            let it = of(state.list_sessions().await);
+            assert_eq!((it.mode, it.planning), (PermissionMode::Unattended, true));
+            s.id
+        };
+        let state = AppState::restore_at(cfg);
+        let it = state
+            .list_sessions()
+            .await
+            .into_iter()
+            .find(|i| i.id == id)
+            .expect("重启后还在");
+        assert_eq!((it.mode, it.planning), (PermissionMode::Unattended, true));
+    }
+
+    /// 旧索引里"规划"写在权限档的位置上：恢复时拆成"在规划 + 最严的档"。
+    #[tokio::test]
+    async fn 旧索引里的规划模式恢复时拆开() {
+        let cfg = temp_cfg("legacy-plan");
+        let sessions_dir = cfg.parent().expect("有父目录").join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("建目录");
+        let ws = temp_ws("legacy-plan-ws");
+        let index = serde_json::json!({
+            "sessions": [
+                { "id": "old", "root": ws, "seq": 0, "createdAtMs": 1, "mode": "plan" },
+                { "id": "by", "root": ws, "seq": 1, "createdAtMs": 2, "mode": "bypassPermissions" },
+                // 收成三档之前的两档：已经没有了，读进来归到「自动」。认不出的话
+                // 整份索引解析失败 —— 会话列表就空了。
+                { "id": "judge", "root": ws, "seq": 2, "createdAtMs": 3, "mode": "auto" },
+                { "id": "edits", "root": ws, "seq": 3, "createdAtMs": 4, "mode": "acceptEdits" },
+                { "id": "full", "root": ws, "seq": 4, "createdAtMs": 5, "mode": "unattended" }
+            ]
+        });
+        std::fs::write(sessions_dir.join("index.json"), index.to_string()).expect("写索引");
+        let state = AppState::restore_at(cfg);
+        let listed = state.list_sessions().await;
+        let of = |id: &str| listed.iter().find(|i| i.id == id).expect("在列表里");
+        assert_eq!(listed.len(), 5, "一条都不能丢");
+        assert_eq!((of("old").mode, of("old").planning), (PermissionMode::Default, true));
+        assert_eq!((of("by").mode, of("by").planning), (PermissionMode::BypassPermissions, false));
+        assert_eq!(of("judge").mode, PermissionMode::BypassPermissions, "自动判危 → 自动");
+        assert_eq!(of("edits").mode, PermissionMode::BypassPermissions, "编辑放行 → 自动");
+        assert_eq!(of("full").mode, PermissionMode::Unattended, "什么都不问的那一档原样");
+    }
+
+    /// 模型起的名字只在标题**还是当初那个首句截断**时换上。
+    ///
+    /// 起名要一两秒，这期间用户可能手动改了名、可能把那句话撤回了、可能撤回
+    /// 之后又发了另一句。哪一种都不该被一个晚到的名字盖掉。
+    #[tokio::test]
+    async fn 模型起的名字只换掉当初那个首句截断() {
+        let cfg = temp_cfg("title-adopt");
+        let ws = temp_ws("title-adopt-ws");
+        let excerpt = "把当前demo改成正式应用，去掉后台那个nodejs，然后你帮我设计一下页面";
+        let id = {
+            let state = AppState::restore_at(cfg.clone());
+            let s = state.create_session(&ws).await.expect("建会话");
+            let id = s.id.clone();
+            let title = || async {
+                let l = state.list_sessions().await;
+                l.iter().find(|i| i.id == id).expect("在列表里").title.clone()
+            };
+            let set_auto = |t: Option<&str>| {
+                let t = t.map(str::to_owned);
+                let state = state.clone();
+                let id = id.clone();
+                async move {
+                    state.0.sessions.lock().await.get_mut(&id).expect("会话").auto_title = t;
+                }
+            };
+            let adopt = |from: &'static str, to: &'static str| {
+                let state = state.clone();
+                let id = id.clone();
+                async move { state.adopt_suggested_title(&id, from, to.to_owned()).await }
+            };
+
+            // 还没说过话：没有首句截断可换。
+            assert!(!adopt(excerpt, "看盘程序改造").await);
+            assert_eq!(title().await, None);
+
+            // 那句话被撤回之后又发了另一句：标题是新那句的截断，晚到的名字
+            // 说的是旧那句，不用。
+            set_auto(Some("另一句话的开头")).await;
+            assert!(!adopt(excerpt, "看盘程序改造").await);
+            assert_eq!(title().await.as_deref(), Some("另一句话的开头"));
+
+            // 用户这期间手动改了名：不动。清掉手动名，回退到的还是首句截断。
+            set_auto(Some(excerpt)).await;
+            state.rename_session(&id, "我起的名字").await.expect("改名");
+            assert!(!adopt(excerpt, "看盘程序改造").await);
+            assert_eq!(title().await.as_deref(), Some("我起的名字"));
+            state.rename_session(&id, "").await.expect("清掉手动名");
+            assert_eq!(title().await.as_deref(), Some(excerpt));
+
+            // 模型原样把首句还回来了：没什么可换的，不为它重写索引、刷侧栏。
+            assert!(!adopt(excerpt, excerpt).await);
+
+            // 正常情况：标题还是当初那个首句截断，换上。
+            assert!(adopt(excerpt, "看盘程序改造").await);
+            assert_eq!(title().await.as_deref(), Some("看盘程序改造"));
+            // 同一个请求的结果再到一次（或者另一个晚到的）：标题已经不是
+            // 首句截断了，不再动。
+            assert!(!adopt(excerpt, "又一个名字").await);
+            assert_eq!(title().await.as_deref(), Some("看盘程序改造"));
+
+            // 不认识的会话：没有就是没有。
+            assert!(!state.adopt_suggested_title("ses_nope", excerpt, "x".into()).await);
+            id
+        };
+        // 重启之后还在：换上去的时候就落了索引。
+        let state = AppState::restore_at(cfg);
+        let listed = state.list_sessions().await;
+        let it = listed.iter().find(|i| i.id == id).expect("重启后还在");
+        assert_eq!(it.title.as_deref(), Some("看盘程序改造"));
+    }
+
+    /// 两个会话同时在跑，先结束的那个不能把对方正在改的应用记到自己头上。
+    ///
+    /// 真出过：一个定时任务的会话结束时，旁边另一个会话正在重写应用（四千行
+    /// 改动）。应用"这一轮改过没有"是按文件修改时刻认的，于是这一版被记成了
+    /// 定时任务改的 —— 版本页上写着定时任务的提示词，定时任务的对话里多出
+    /// 一条应用更新条，真正干活的那个会话里反而没有。
+    #[tokio::test]
+    async fn 应用的版本记在真正改它的会话头上() {
+        let state = AppState::restore_at(temp_cfg("app-owner"));
+        let ws = temp_ws("app-owner-ws");
+        let root = state.apps_dir();
+        std::fs::create_dir_all(&root).expect("建应用根");
+        let app = crate::apps::create(&root, "看盘", "", "v1", vec![], "new").expect("建");
+        let other = crate::apps::create(&root, "记账", "", "v1", vec![], "new").expect("建");
+        let rebuild = state.create_session(&ws).await.expect("建会话").id;
+        let task = state.create_session(&ws).await.expect("建会话").id;
+        let start = |id: &str| {
+            let (state, id) = (state.clone(), id.to_owned());
+            async move {
+                state.0.turn_starts.lock().await.insert(id, 0);
+            }
+        };
+        let write = |id: &str, dir: &str| {
+            let (state, id) = (state.clone(), id.to_owned());
+            let input = serde_json::json!({ "path": format!("{dir}/index.html"), "content": "x" });
+            async move { state.note_tool_call(&id, "Write".to_owned(), input).await }
+        };
+        // 这个会话的轮次结束：算出让给别人的，再把自己从"在跑"里摘掉（和通知
+        // 循环里的顺序一样）。
+        let finish = |id: &str| {
+            let (state, id) = (state.clone(), id.to_owned());
+            async move {
+                let skip = state.apps_left_to_others(&id).await;
+                state.0.turn_starts.lock().await.remove(&id);
+                skip
+            }
+        };
+
+        // 两个会话都在跑；重写的那个改了「看盘」，定时任务什么应用都没碰。
+        start(&rebuild).await;
+        start(&task).await;
+        write(&rebuild, &app.dir).await;
+        // 定时任务先结束：「看盘」让给正在改它的会话。
+        assert_eq!(finish(&task).await, HashSet::from([app.id.clone()]));
+        // 重写的会话结束：没有要让的，这一版算它的。
+        assert!(finish(&rebuild).await.is_empty());
+
+        // 两边都在改同一个应用：各存各的，谁也不让。
+        start(&rebuild).await;
+        start(&task).await;
+        write(&rebuild, &app.dir).await;
+        write(&task, &app.dir).await;
+        assert!(finish(&task).await.is_empty());
+        assert!(finish(&rebuild).await.is_empty());
+
+        // 只读的调用不算"在改"：对方只是看了一眼，不用让。
+        start(&rebuild).await;
+        start(&task).await;
+        let read = serde_json::json!({ "path": format!("{}/index.html", app.dir) });
+        state.note_tool_call(&rebuild, "Read".to_owned(), read).await;
+        assert!(finish(&task).await.is_empty());
+        assert!(finish(&rebuild).await.is_empty());
+
+        // 记录是按轮次的：上一轮改过「看盘」，这一轮没碰，就不再替它占着。
+        start(&rebuild).await;
+        start(&task).await;
+        write(&rebuild, &other.dir).await;
+        assert_eq!(finish(&task).await, HashSet::from([other.id.clone()]), "只让这一轮在改的那个");
+        assert!(finish(&rebuild).await.is_empty());
+
+        // 对方已经不在跑了（轮次结束在先）：没有人可让。
+        start(&task).await;
+        assert!(finish(&task).await.is_empty());
+    }
+
+    /// 应用包里的文件、后台服务转发回来的响应，内容都是应用定的，而它们和
+    /// 沙箱页同一个 origin（网页版上就是 Riot 界面的 origin）。响应头里得带着
+    /// `sandbox`：单独打开（`riot.openLink` 开成顶层页面）时也落到不透明
+    /// origin，读不到界面的 `localStorage`；iframe 自己跳过去时也还受应用那条
+    /// CSP 管着，不能绕开联网权限。
+    #[tokio::test]
+    async fn 应用的文件和转发的响应带着沙箱_csp() {
+        use crate::widget_frame::{FrameRequest, respond};
+        let state = AppState::restore_at(temp_cfg("app-csp"));
+        let root = state.apps_dir();
+        std::fs::create_dir_all(&root).expect("建应用根");
+        let app = crate::apps::create(&root, "x", "", "<p/>", vec![], "new").expect("建");
+        std::fs::write(std::path::Path::new(&app.dir).join("x.html"), "<script>1</script>").expect("写");
+        let token = state.app_host().token(&app.id).expect("令牌");
+        let get = |tail: &str| {
+            let (state, path) = (state.clone(), format!("/app/{}/{token}/{tail}", app.id));
+            async move {
+                respond(
+                    &state,
+                    FrameRequest {
+                        path,
+                        query: None,
+                        origin: "https://riot.example".into(),
+                        method: "GET".into(),
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                    },
+                )
+                .await
+            }
+        };
+        let csp_of = |res: &crate::widget_frame::FrameResponse| -> Vec<String> {
+            res.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("content-security-policy"))
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+
+        // 包里的 HTML。
+        let file = get("x.html").await;
+        assert_eq!(file.status, 200);
+        let csp = csp_of(&file);
+        assert_eq!(csp.len(), 1, "{csp:?}");
+        assert!(csp[0].contains("sandbox allow-scripts"), "{}", csp[0]);
+        assert!(!csp[0].contains("allow-same-origin"), "{}", csp[0]);
+        assert!(csp[0].contains("connect-src 'self' https://riot.example;"), "联网仍然只到自己的 origin：{}", csp[0]);
+
+        // 转给后台服务的（这里没在跑，宿主自己答的 503 也一样带）。
+        let proxied = get("_server/page").await;
+        let csp = csp_of(&proxied);
+        assert_eq!(csp.len(), 1, "{csp:?}");
+        assert!(csp[0].contains("sandbox allow-scripts"), "{}", csp[0]);
+
+        // 令牌不对的照旧什么都不给。
+        let wrong = respond(
+            &state,
+            FrameRequest {
+                path: format!("/app/{}/nope/x.html", app.id),
+                query: None,
+                origin: "https://riot.example".into(),
+                method: "GET".into(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+        )
+        .await;
+        assert_eq!(wrong.status, 404);
+    }
+
+    /// 后台子 agent 在派它的那一轮结束之后才干活。它改的应用要算在这个会话
+    /// 头上：唤醒轮的时间窗从上一轮结束算起，别的会话先结束时要让。
+    ///
+    /// 早先只认"一轮开始到结束"：后台任务的改动落在两轮之间，唤醒轮开始时
+    /// 它们已经写完了 —— 不存版本、在跑的后台服务不重启；这期间别的会话结束，
+    /// 还会把这些改动存成自己的一版。
+    #[tokio::test]
+    async fn 后台任务在轮次之外改的应用算在它的会话头上() {
+        let state = AppState::restore_at(temp_cfg("app-bg"));
+        let ws = temp_ws("app-bg-ws");
+        let root = state.apps_dir();
+        std::fs::create_dir_all(&root).expect("建应用根");
+        let app = crate::apps::create(&root, "看盘", "", "v1", vec![], "new").expect("建");
+        let builder = state.create_session(&ws).await.expect("建会话").id;
+        let other = state.create_session(&ws).await.expect("建会话").id;
+        let task_input = serde_json::json!({ "prompt": format!("重写 {}/index.html", app.dir) });
+
+        // 这一轮派了一个后台子 agent 去改「看盘」，然后结束。
+        state.open_turn_window(&builder).await;
+        state.note_tool_call(&builder, "Task".to_owned(), task_input.clone()).await;
+        assert_eq!(state.track_background_task(&builder, "agt_1".into(), true).await, None);
+        let (_, not_mine) = state.close_turn_window(&builder).await.expect("这一轮有时间窗");
+        assert!(not_mine.is_empty());
+        let ended = state.0.bg_windows.lock().await.get(&builder).map(|w| w.since_ms).expect("记下了轮次之外的窗");
+
+        // 子 agent 还在干活时别的会话结束：「看盘」让给它。
+        state.open_turn_window(&other).await;
+        let (_, skip) = state.close_turn_window(&other).await.expect("时间窗");
+        assert_eq!(skip, HashSet::from([app.id.clone()]), "后台任务正在改的应用不算到别的会话头上");
+
+        // 同一个任务的动静接着来，不重复记账。
+        assert_eq!(state.track_background_task(&builder, "agt_1".into(), true).await, None);
+
+        // 子 agent 完成，随即唤起新的一轮：时间窗从上一轮结束算起，盖住它干活的那段。
+        state.open_turn_window(&builder).await;
+        assert_eq!(state.track_background_task(&builder, "agt_1".into(), false).await, None, "有轮次在跑，留给它结束时存");
+        let (since, not_mine) = state.close_turn_window(&builder).await.expect("时间窗");
+        assert_eq!(since, ended, "唤醒轮的时间窗从上一轮结束算起");
+        assert!(not_mine.is_empty());
+        assert!(state.0.bg_windows.lock().await.is_empty(), "后台任务都结束了，不再占着");
+        assert!(state.0.bg_tasks.lock().await.is_empty());
+
+        // 没有唤起新一轮的情况（用户刚按过停止）：最后一个任务结束时当场存。
+        state.open_turn_window(&builder).await;
+        state.note_tool_call(&builder, "Task".to_owned(), task_input).await;
+        state.track_background_task(&builder, "agt_2".into(), true).await;
+        state.track_background_task(&builder, "agt_3".into(), true).await;
+        state.close_turn_window(&builder).await.expect("时间窗");
+        let ended = state.0.bg_windows.lock().await.get(&builder).map(|w| w.since_ms).expect("窗");
+        assert_eq!(state.track_background_task(&builder, "agt_2".into(), false).await, None, "还有一个在跑");
+        assert_eq!(
+            state.track_background_task(&builder, "agt_3".into(), false).await,
+            Some((ended, HashSet::new())),
+            "全都结束了、没有轮次在跑：现在存"
+        );
+        // 结束之后收场的那几行动静不再触发。
+        assert_eq!(state.track_background_task(&builder, "agt_3".into(), false).await, None);
+
+        // 普通的一轮（没有后台任务）照旧：时间窗从这一轮开始算。
+        let before = crate::schedule::now_ms();
+        state.open_turn_window(&builder).await;
+        let (since, _) = state.close_turn_window(&builder).await.expect("时间窗");
+        assert!(since >= before);
+        assert!(state.0.bg_windows.lock().await.is_empty());
+    }
+
+    /// 给应用的版本起名的编排：新的先起、这一轮的整句话只给这一轮的版本、
+    /// 起不出来的不反复问、模型用不了就收手。问模型那一步换成假的。
+    #[tokio::test]
+    async fn 应用版本起名的编排() {
+        use std::sync::Mutex as StdMutex;
+        let state = AppState::restore_at(temp_cfg("ver-names"));
+        let root = state.apps_dir();
+        std::fs::create_dir_all(&root).expect("建应用根");
+        let a = crate::apps::create(&root, "看盘", "", "v1", vec![], "new").expect("建");
+        let src = std::path::Path::new(&a.dir).join("index.html");
+        // 三版改动，旧的在前：没写说明的、会话 a 的一轮、会话 b 点「构建」的一轮。
+        std::fs::write(&src, "v2").expect("改");
+        assert!(crate::apps::snapshot(&root, &a.id).expect("存"));
+        std::fs::write(&src, "v3").expect("改");
+        crate::apps::snapshot_touched(&root, 0, "ses_a", Some("加上均线"));
+        std::fs::write(&src, "v4").expect("改");
+        crate::apps::snapshot_touched(&root, 0, "ses_b", Some("开始构建计划"));
+        let name_of = |content: &'static str| {
+            let (root, id) = (root.clone(), a.id.clone());
+            move || {
+                let all = crate::apps::versions(&root, &id).expect("列");
+                all.into_iter()
+                    .find(|v| {
+                        crate::apps::version_changes(&root, &id, &v.id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|c| c.contains(&format!("+{content}")))
+                    })
+                    .and_then(|v| v.name)
+            }
+        };
+
+        // 假模型：记下每次问的 (参考的那句话, 改动)；改到 v3 的那一版起不出来。
+        type Asked = Vec<(Option<String>, String)>;
+        let asked: Arc<StdMutex<Asked>> = Arc::default();
+        let ask = {
+            let asked = Arc::clone(&asked);
+            move |said: Option<String>, changes: String| {
+                let asked = Arc::clone(&asked);
+                async move {
+                    let n = {
+                        let mut g = asked.lock().expect("锁");
+                        g.push((said, changes.clone()));
+                        g.len()
+                    };
+                    (!changes.contains("+v3")).then(|| format!("名字{n}"))
+                }
+            }
+        };
+        let said_of = |i: usize| asked.lock().expect("锁")[i].0.clone();
+
+        // 一轮结束（会话 b）：只起刚存的那一版，参考的是这一轮的整句话。
+        let full = "开始构建计划，把计划里的面板都做出来";
+        let n = state
+            .name_app_versions_with(&a.id, Some("ses_b"), Some(full.to_owned()), 1, &ask)
+            .await;
+        assert_eq!(n, 1);
+        assert_eq!(asked.lock().expect("锁").len(), 1, "只问了一次");
+        assert_eq!(said_of(0).as_deref(), Some(full));
+        assert!(asked.lock().expect("锁")[0].1.contains("+v4"), "看的是这一版的改动");
+        assert_eq!(name_of("v4")().as_deref(), Some("名字1"));
+        assert_eq!(name_of("v3")(), None, "更早的留给版本页补");
+
+        // 版本页打开：给以前的补。会话 a 那一版参考的是提交说明里记的那句
+        // （不是别的会话这一轮的话），它起不出来；没写说明的那一版没有参考。
+        let n = state.name_app_versions_with(&a.id, None, None, 10, &ask).await;
+        assert_eq!(n, 1);
+        assert_eq!(asked.lock().expect("锁").len(), 3);
+        assert_eq!(said_of(1).as_deref(), Some("加上均线"));
+        assert_eq!(said_of(2), None);
+        assert_eq!(name_of("v2")().as_deref(), Some("名字3"));
+        assert_eq!(name_of("v3")(), None);
+
+        // 再开一次版本页：起不出来的那一版不再问。
+        let n = state.name_app_versions_with(&a.id, None, None, 10, &ask).await;
+        assert_eq!(n, 0);
+        assert_eq!(asked.lock().expect("锁").len(), 3, "没有新的请求");
+    }
+
+    /// 模型用不了（连着两个起不出来）就收手：剩下的不去试，也不记成"起不出来"
+    /// —— 等模型好了它们还能补上。
+    #[tokio::test]
+    async fn 应用版本起名_模型用不了就收手() {
+        let state = AppState::restore_at(temp_cfg("ver-names-down"));
+        let root = state.apps_dir();
+        std::fs::create_dir_all(&root).expect("建应用根");
+        let a = crate::apps::create(&root, "看盘", "", "v1", vec![], "new").expect("建");
+        let src = std::path::Path::new(&a.dir).join("index.html");
+        for (i, said) in ["一", "二", "三", "四"].into_iter().enumerate() {
+            std::fs::write(&src, format!("v{}", i + 2)).expect("改");
+            crate::apps::snapshot_touched(&root, 0, "ses_a", Some(said));
+        }
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let down = {
+            let asked = Arc::clone(&asked);
+            move |_: Option<String>, _: String| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                async { None }
+            }
+        };
+        assert_eq!(state.name_app_versions_with(&a.id, None, None, 10, &down).await, 0);
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "连着两个不行就不再试");
+
+        // 模型好了：没试过的那两版补得上；试过没成的这次运行里不再问。
+        let up = |_: Option<String>, _: String| async { Some("起好了".to_owned()) };
+        assert_eq!(state.name_app_versions_with(&a.id, None, None, 10, up).await, 2);
+        let named = crate::apps::versions(&root, &a.id)
+            .expect("列")
+            .iter()
+            .filter(|v| v.name.is_some())
+            .count();
+        assert_eq!(named, 2);
+        // 上限：一次最多起这么多。
+        assert_eq!(state.name_app_versions_with(&a.id, None, None, 0, up).await, 0);
+    }
+
+    /// `riot exec` 不请模型起名：一次性运行，没有侧栏，名字没人看。
+    #[tokio::test]
+    async fn 一次性运行不请模型起名() {
+        let cfg = temp_cfg("title-exec");
+        let dir = cfg.parent().expect("有父目录").join("exec-sessions");
+        assert!(!AppState::restore_exec(cfg.clone(), dir).0.name_sessions);
+        assert!(AppState::restore_at(cfg).0.name_sessions);
+    }
+
+    /// 命令行的 `--mode` 把权限档和规划**都**显式落下去，不沿用新会话带来的值。
+    ///
+    /// 只打开规划的话，`riot exec --mode plan` 的权限档是桌面配置的默认档
+    /// （这里是「自动」）—— 一趟"只看不动"的任务里，构建和脚本不问就跑。
+    #[tokio::test]
+    async fn 命令行的模式两样都显式落() {
+        let cfg = temp_cfg("exec-mode");
+        let ws = temp_ws("exec-mode-ws");
+        let state = AppState::restore_at(cfg);
+        let mut config = state.config().await;
+        config.default_mode = Some(PermissionMode::BypassPermissions);
+        state.set_config(config).await;
+        let s = state.create_session(&ws).await.expect("建会话");
+        assert_eq!(s.mode, PermissionMode::BypassPermissions, "前提：新会话沿用配置的默认档");
+        let now = || async {
+            let l = state.list_sessions().await;
+            let it = l.iter().find(|i| i.id == s.id).expect("在列表里");
+            (it.mode, it.planning)
+        };
+
+        crate::exec::apply_mode(&state, &s.id, PermissionMode::Plan)
+            .await
+            .expect("plan");
+        assert_eq!(now().await, (PermissionMode::Default, true), "plan = 规划 + 最严那一档");
+
+        crate::exec::apply_mode(&state, &s.id, PermissionMode::Unattended)
+            .await
+            .expect("full");
+        assert_eq!(now().await, (PermissionMode::Unattended, false), "别的档：出规划，换到那一档");
     }
 
     #[tokio::test]
@@ -4806,6 +5969,7 @@ mod tests {
                     provider: String::new(),
                     model: String::new(),
                     mode: PermissionMode::Default,
+                    planning: false,
                     sampling: crate::config::Sampling::default(),
                     python_venv: None,
                     system_prompt: None,

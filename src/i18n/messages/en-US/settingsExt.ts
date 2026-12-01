@@ -23,6 +23,7 @@ export default {
   "settings.mcp.empty.hint":
     "Connect external tools (files, databases, APIs…) via MCP. Servers run as separate local processes, and their tools go through the same permission prompts as built-in tools.",
   "settings.mcp.json.title": "JSON config",
+  "settings.mcp.json.short": "Standard format, shared with Claude Desktop / Cursor / Cline.",
   "settings.mcp.json.desc":
     "Standard format, shared with Claude Desktop, Cursor and Cline. You can paste a {code} snippet from a README as-is. Saving replaces the whole current list.",
   "settings.mcp.leave.title": "Discard unsaved JSON config?",
@@ -54,11 +55,13 @@ export default {
   "settings.mcp.args.desc": "One per line.",
   "settings.mcp.args.placeholder": "e.g.\n-y\n@modelcontextprotocol/server-filesystem\n/tmp",
   "settings.mcp.env": "Environment variables",
+  "settings.mcp.env.short": "One KEY=VALUE per line.",
   "settings.mcp.env.desc": "One KEY=VALUE per line. For secrets, save them under Environment Variables and write ${env:NAME} here so the config file holds no plaintext.",
   "settings.mcp.env.placeholder": "e.g.\nGITHUB_TOKEN=${env:GITHUB_TOKEN}",
   "settings.mcp.env.format": "Environment variables must be written as KEY=VALUE: \u201c{line}\u201d",
 
 
+  "settings.skills.howTo.short": "Written as {skillMd}, loaded by the model on demand.",
   "settings.skills.howTo.desc":
     "Write a {skillMd}; the model loads it on demand. The name and description are in context every turn, the body is read only when used, so the description should say when to use it. Priority is {priority}; a matching name overrides the built-in one. If you only want to invoke it yourself with {slash} without taking up context, use the Commands page instead.",
   "settings.skills.howTo.priority": "project > global > built-in",
@@ -71,6 +74,7 @@ export default {
   "settings.skills.example":
     "---\nname: release\ndescription: Use when publishing a new version. Runs tests, tags, updates the changelog.\n---\n1. Run cargo test --workspace\n2. …",
 
+  "settings.commands.howTo.short": "The file name is the command; the body is the prompt sent when you type {slash}.",
   "settings.commands.howTo.desc":
     "The file name is the command name and the body is the prompt sent when you type {slash}. {args} expands to the full argument string, {positional} to the Nth argument; subfolders are namespaces ({example}). Priority is {priority}.",
   "settings.commands.howTo.priority": "built-in commands > command files > skills",
@@ -84,6 +88,7 @@ export default {
   "settings.commands.skill": "Skill",
   "settings.commands.skillTier": "{tier} skill",
 
+  "settings.hooks.howTo.short": "Scripts receive event JSON on stdin and can block tool calls.",
   "settings.hooks.howTo.desc":
     "The script receives one line of event JSON on stdin. {block} the call (stderr is shown to the model); on exit 0, stdout is added as extra context. Events are PreToolUse / PostToolUse / Stop / UserPromptSubmit; matcher accepts a tool name, {alt} or a regex.",
   "settings.hooks.howTo.block": "Exit 2 blocks",
@@ -111,9 +116,11 @@ export default {
     "This machine runs the headless riot-server, so remote access is always on. To change the listen address, restart it with --listen.",
   "settings.remote.service": "Service",
   "settings.remote.enable": "Allow remote access",
+  "settings.remote.enable.short": "Let other devices use it from a browser. Only on networks you trust.",
   "settings.remote.enable.desc":
     "The host serves the same interface over HTTP for browsers. Anyone with the token can do everything you can do at this machine, so only enable it on your own network.",
   "settings.remote.bind": "Listen scope",
+  "settings.remote.bind.short": "“LAN” lets devices on the same Wi-Fi connect directly.",
   "settings.remote.bind.desc":
     "\u201cThis machine only\u201d pairs with an SSH tunnel, Tailscale Serve or a reverse proxy; \u201cLAN\u201d lets a phone on the same Wi-Fi connect directly.",
   "settings.remote.bind.loopback": "This machine only (127.0.0.1)",
@@ -128,6 +135,7 @@ export default {
   "settings.remote.status.noConnections": "no connections",
   "settings.remote.status.off": "Off.",
   "settings.remote.connect": "Connect",
+  "settings.remote.connect.short": "Scan with a phone to log in.",
   "settings.remote.connect.desc":
     "Scan the QR code with your phone to log in, or send the link to another device (the link contains the token, so don't share it publicly).",
   "settings.remote.qrAlt": "Login QR code",
@@ -137,6 +145,7 @@ export default {
     "Currently listening on this machine only. For other devices to connect, forward 127.0.0.1:{port} through a tunnel or proxy, or change the listen scope to \u201cLAN\u201d.",
   "settings.remote.token": "Token",
   "settings.remote.token.title": "Access token",
+  "settings.remote.token.short": "The login password. Rotate it if it leaks.",
   "settings.remote.token.desc":
     "The password used to log in. Stored in auth.json (readable only by you), never in config.json. If it leaks, rotate it.",
   "settings.remote.token.placeholder": "Generated automatically when enabled",
@@ -240,5 +249,6 @@ export default {
   "settings.plugins.howTo.desc": "A directory with a plugin.json and skills/, commands/, hooks/hooks.json, mcp.json in their fixed places. Link a local directory to iterate; push it to a Git repository and anyone can install it. Ask Riot /create-plugin to scaffold one.",
 
   "settings.mcp.fromPlugins": "Servers from plugins",
+  "settings.mcp.fromPlugins.short": "Provided by enabled plugins.",
   "settings.mcp.fromPlugins.desc": "Provided by enabled plugins; not part of the configuration above. To stop one, disable its plugin on the Plugins page.",
 } satisfies Dict<typeof zh>;

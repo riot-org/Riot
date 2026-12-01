@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-frame-token"
+description = "Enables the app_frame_token command without any pre-configured scope."
+commands.allow = ["app_frame_token"]
+
+[[permission]]
+identifier = "deny-app-frame-token"
+description = "Denies the app_frame_token command without any pre-configured scope."
+commands.deny = ["app_frame_token"]

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { envVarSet, envVarsList, type UserEnvEntry } from "../../bridge";
 import { useT } from "../../i18n";
-import { HintTip } from "../HintTip";
 import { EnvGroupList } from "./EnvGroupList";
 import { Card, CardBlock, Group, Row } from "./layout";
 import { type AskConfirm, FormError } from "./shared";
@@ -126,13 +125,9 @@ export function EnvPane({
   return (
     <>
       <Group
+        title={t("settings.env.list")}
         desc={tx("settings.env.list.short", { ref: <code>$NAME</code> })}
-        title={
-          <>
-            {t("settings.env.list")}
-            <HintTip>{t("settings.env.list.desc")}</HintTip>
-          </>
-        }
+        help={t("settings.env.list.desc")}
       >
         {vars === null ? null : vars.length === 0 ? (
           <Card>
@@ -164,12 +159,8 @@ export function EnvPane({
       <Group title={t("settings.env.add")}>
         <Card className="env-add-form">
           <Row
-            title={
-              <>
-                {t("settings.env.name")}
-                <HintTip>{t("settings.env.name.desc")}</HintTip>
-              </>
-            }
+            title={t("settings.env.name")}
+            help={t("settings.env.name.desc")}
             desc={
               nameBad
                 ? t("settings.env.name.bad")
@@ -191,12 +182,8 @@ export function EnvPane({
             />
           </Row>
           <Row
-            title={
-              <>
-                {t("settings.env.value")}
-                <HintTip>{t("settings.env.value.desc")}</HintTip>
-              </>
-            }
+            title={t("settings.env.value")}
+            help={t("settings.env.value.desc")}
             desc={t("settings.env.value.short")}
           >
             <input

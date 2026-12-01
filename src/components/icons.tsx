@@ -272,6 +272,21 @@ export function ArrowUpIcon() {
   );
 }
 
+/** 返回：朝左的折线箭头。 */
+export function BackIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path
+        d="M10 3.5L5.5 8L10 12.5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function StopIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>

@@ -456,12 +456,14 @@ impl BrowserAccess for RemoteBrowser {
         method: &str,
         headers: serde_json::Value,
         body: Option<String>,
+        full: bool,
     ) -> Result<String, InteractError> {
         self.text(BrowserCall::Replay {
             url: url.to_owned(),
             method: method.to_owned(),
             headers,
             body,
+            full,
         })
         .await
     }

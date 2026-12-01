@@ -13,9 +13,11 @@
 //! 同一个 `AppState`、同一个内核、同一份模型配置和密钥 —— 能在界面里跑的
 //! 任务，这里就能跑。区别只在没人可问：
 //!
-//! - **权限**：默认 `auto` 模式（分类器放行明显安全的操作）。剩下要问人的
-//!   一律拒绝，拒绝理由告诉模型"这是无人值守运行"，让它换条路；退出前
-//!   在 stderr 列出被拒的操作。要放开就显式给 `--mode bypass`。
+//! - **权限**：三档和桌面版一样，默认 `auto`（「自动」）：改文件、沙箱里的
+//!   命令直接做；危险操作、没有沙箱时会改东西的命令本该问人 —— 这里没人
+//!   可问，一律拒绝，拒绝理由告诉模型"没有人在场"，让它换条路；退出前在
+//!   stderr 列出被拒的操作。只想让它看不想让它动，给 `--mode ask` 或
+//!   `--mode plan`；一次性环境里什么都不拦，显式给 `--mode full`。
 //! - **提问**：模型的 AskUserQuestion 同样被拒绝并说明"自己拿主意"。
 //!   回合若仍然停下来等人，退出码 3。
 //!
@@ -64,8 +66,14 @@ as context (e.g. `git diff | riot exec \"review this\"`).
 
 OPTIONS:
     -C, --cwd DIR        Project directory [default: current directory]
-    --mode MODE          default | accept-edits | plan | auto | bypass | unattended
-                         [default: auto]. Anything that still needs a human is denied.
+    --mode MODE          ask | auto | full | plan   [default: auto]
+                           ask   every change needs approval, so nothing is changed
+                           auto  edits and sandboxed commands run; risky operations
+                                 (and, without a sandbox, commands that change things)
+                                 need approval
+                           full  nothing needs approval, risky operations included
+                           plan  investigate and write a plan; change nothing
+                         There is nobody to approve: whatever needs approval is denied.
     --model MODEL        Model id to use [default: the app's active model]
     --provider ID        Provider id for --model [default: the active provider]
     --json               Print every event as one JSON object per line on stdout
@@ -142,22 +150,49 @@ impl AdHocProvider {
 /// 临时服务方的 id。和用户配置里的撞不上（用户的 id 由设置页生成）。
 const ADHOC_ID: &str = "riot-exec";
 
+/// `--mode` 的取值。三档的名字和界面一致（ask / auto / full），外加 plan。
+///
+/// 旧名字照收，按**行为**对到现在的档上，不按字面：
+/// - `default` 就是 ask。
+/// - `bypass`（旧「全部放行」：危险操作照问）是现在的 auto。
+/// - `accept-edits`、旧的 `auto`（小模型判危）已经没有了，归到 auto。
+/// - `unattended`（什么都不问）是现在的 full。
+///
+/// `[约束]` `bypass` 不能对到 full。它俩字面上像，行为上 `bypass` 一直守着
+/// 安全检查；脚本里写着 `--mode bypass` 的人升级之后不该悄悄丢掉那层保护。
 fn parse_mode(s: &str) -> Result<PermissionMode, String> {
     Ok(match s {
-        "default" => PermissionMode::Default,
-        "accept-edits" | "acceptEdits" | "accept_edits" => PermissionMode::AcceptEdits,
+        "ask" | "default" => PermissionMode::Default,
+        "auto" | "bypass" | "bypass-permissions" | "accept-edits" | "acceptEdits"
+        | "accept_edits" => PermissionMode::BypassPermissions,
+        "full" | "unattended" => PermissionMode::Unattended,
         "plan" => PermissionMode::Plan,
-        "auto" => PermissionMode::Auto,
-        "bypass" | "bypass-permissions" => PermissionMode::BypassPermissions,
-        "unattended" => PermissionMode::Unattended,
-        other => return Err(format!("unknown mode `{other}`")),
+        other => return Err(format!("unknown mode `{other}` (expected ask, auto, full or plan)")),
     })
+}
+
+/// 把 `--mode` 落到会话上。会话上是两样东西：权限档、在不在规划。
+///
+/// `[约束]` 两样都**显式**落，一样也不沿用新建会话带来的值。新会话的权限档
+/// 取自桌面配置的默认档（「自动」，也可能被用户设成了「全部放行」），在不在
+/// 规划也可能来自一份旧配置。`--mode plan` 若只打开规划，这一趟的权限档就是
+/// 那个默认档 —— 构建、脚本不问就跑，而用户要的是"只看不动"。`plan` 在这里
+/// 是"规划 + 每次询问"（[`PermissionMode::split`]），和它还是一个权限档时的
+/// 行为一致：只读放行，其余要么被规划拒掉、要么因为没人能回答而拒掉。
+pub(crate) async fn apply_mode(
+    state: &AppState,
+    session_id: &str,
+    mode: PermissionMode,
+) -> crate::HostResult<()> {
+    let (tier, planning) = mode.split();
+    state.set_mode(session_id, tier).await?;
+    state.set_planning(session_id, planning).await
 }
 
 fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut prompt_parts: Vec<String> = Vec::new();
     let mut cwd = None;
-    let mut mode = PermissionMode::Auto;
+    let mut mode = PermissionMode::BypassPermissions;
     let mut model = None;
     let mut provider = None;
     let mut json = false;
@@ -381,7 +416,7 @@ async fn run(state: AppState, opts: Options, sessions_dir: PathBuf) -> u8 {
         }
     };
     let sid = info.id.clone();
-    if let Err(e) = state.set_mode(&sid, opts.mode).await {
+    if let Err(e) = apply_mode(&state, &sid, opts.mode).await {
         eprintln!("riot exec: cannot set mode: {e}");
         return 1;
     }
@@ -652,9 +687,29 @@ mod tests {
     #[test]
     fn 默认_auto_未知选项报错() {
         let o = parse(args(&["hello"])).unwrap().unwrap();
-        assert_eq!(o.mode, PermissionMode::Auto);
+        assert_eq!(o.mode, PermissionMode::BypassPermissions, "默认是「自动」");
         assert!(parse(args(&["--frobnicate", "x"])).is_err());
         assert!(parse(args(&["--mode", "yolo", "x"])).is_err());
+    }
+
+    /// 三档的名字，和旧名字按行为对到哪一档。
+    ///
+    /// `bypass` 对到 auto 而不是 full 是这里唯一要守的：字面上它像"全放开"，
+    /// 行为上它一直守着安全检查。对错了，脚本里的 `--mode bypass` 升级之后
+    /// 就悄悄丢了那层保护。
+    #[test]
+    fn 模式取值_旧名字按行为对到三档() {
+        let mode = |m: &str| parse(args(&["--mode", m, "x"])).unwrap().unwrap().mode;
+        for m in ["ask", "default"] {
+            assert_eq!(mode(m), PermissionMode::Default, "{m}");
+        }
+        for m in ["auto", "bypass", "bypass-permissions", "accept-edits", "acceptEdits"] {
+            assert_eq!(mode(m), PermissionMode::BypassPermissions, "{m}");
+        }
+        for m in ["full", "unattended"] {
+            assert_eq!(mode(m), PermissionMode::Unattended, "{m}");
+        }
+        assert_eq!(mode("plan"), PermissionMode::Plan);
     }
 
     #[test]

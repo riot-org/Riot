@@ -76,7 +76,11 @@ export function WebPane({
     <>
       <Group title={t("settings.web.access")}>
         <Card>
-          <Row title={t("settings.web.fetch")} desc={t("settings.web.fetch.desc")}>
+          <Row
+            title={t("settings.web.fetch")}
+            desc={t("settings.web.fetch.short")}
+            help={t("settings.web.fetch.desc")}
+          >
             <Switch
               on={web.fetchEnabled}
               onChange={(v) => void patch({ fetchEnabled: v })}
@@ -92,7 +96,8 @@ export function WebPane({
           </Row>
           <Row
             title={t("settings.web.searxng")}
-            desc={tx("settings.web.searxng.desc", {
+            desc={t("settings.web.searxng.short")}
+            help={tx("settings.web.searxng.desc", {
               limiter: <code>server.limiter: false</code>,
               formats: <code>search.formats</code>,
               json: <code>json</code>,
@@ -146,7 +151,11 @@ export function WebPane({
 
       <Group title={t("settings.web.distill")}>
         <Card>
-          <Row title={t("settings.web.distill.model")} desc={t("settings.web.distill.model.desc")}>
+          <Row
+            title={t("settings.web.distill.model")}
+            desc={t("settings.web.distill.model.short")}
+            help={t("settings.web.distill.model.desc")}
+          >
             <FieldSelect
               value={allModels.some((m) => m.value === web.distillModel) ? web.distillModel : ""}
               onChange={(v) => void patch({ distillModel: v })}

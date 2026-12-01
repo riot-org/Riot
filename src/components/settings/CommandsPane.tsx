@@ -47,7 +47,8 @@ export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; act
     <>
       <Group
         title={t("settings.ext.howTo")}
-        desc={tx("settings.commands.howTo.desc", {
+        desc={tx("settings.commands.howTo.short", { slash: <code>/</code> })}
+        help={tx("settings.commands.howTo.desc", {
           slash: <code>/</code>,
           args: <code>$ARGUMENTS</code>,
           positional: <code>$1 $2</code>,

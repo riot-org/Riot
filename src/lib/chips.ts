@@ -25,7 +25,7 @@ export type ChipSeg = Extract<Seg, { kind: ChipKind }>;
 
 /** 认得的种类，运行时那一份。`Record<ChipKind, true>` 少一个成员编译不过 ——
  *  回读 DOM 要按名字查，而这张表漏一项的表现是那种块被**静默丢掉**。 */
-const CHIP_KINDS: Record<ChipKind, true> = { ref: true, cmd: true, elem: true, paste: true };
+const CHIP_KINDS: Record<ChipKind, true> = { ref: true, cmd: true, elem: true, paste: true, app: true };
 
 function isChipKind(s: string | undefined): s is ChipKind {
   return s != null && s in CHIP_KINDS;
@@ -61,6 +61,8 @@ export function chipLabel(seg: ChipSeg): string {
       return truncate(seg.label.trim() || seg.value);
     case "paste":
       return tn("composer.paste.chip", seg.value.split("\n").length);
+    case "app":
+      return truncate(seg.label.trim() || basename(seg.value));
   }
 }
 
@@ -78,6 +80,8 @@ export function chipTitle(seg: ChipSeg): string | null {
       return `${seg.label}\n${seg.value}`;
     case "paste":
       return null;
+    case "app":
+      return `${seg.label}\n${seg.value}`;
   }
 }
 
@@ -137,6 +141,8 @@ function chipExtra(seg: ChipSeg): string | null {
     case "paste":
       return null;
     case "elem":
+    case "app":
+      // 应用名同元素描述：data-label 是截断过的，回读得用完整那份。
       return seg.label;
   }
 }
@@ -166,6 +172,7 @@ export function chipSegFromEl(el: HTMLElement): ChipSeg | null {
     case "paste":
       return { kind, value };
     case "elem":
+    case "app":
       return { kind, value, label: el.dataset["extra"] ?? value };
   }
 }

@@ -60,20 +60,59 @@ MUTANTS = [
         """        PermissionResult::Ask { reason, .. } if reason.yields_to_bypass() => {
             return coerce_ask(tool_says, ctx);
         }""",
-        "第 3 步吃掉后面四步 —— 开了「全部放行」还是每个域名都弹框（真实发生过）",
+        "第 3 步吃掉后面四步 —— 开了「自动」还是每个域名都弹框（真实发生过）",
     ),
-    # ── 权限闸：Auto 模式的判危 ────────────────────────
+    # ── 三档各自的承诺 ────────────────────────────────
+    # 「自动」直接做的前提是有东西兜着：命令只有 OS 沙箱兜得住。这个变异读起来
+    # 像"这一档本来就是替用户放行"，少的是那半句"没有沙箱时不放行"。
+    (
+        "自动档不看有没有沙箱",
+        "permissions",
+        "chain.rs",
+        "        PermissionMode::BypassPermissions => ctx.sandboxed || !runs_commands(tool),",
+        "        PermissionMode::BypassPermissions => true,",
+        "没有沙箱的机器上（Windows 出厂、用户关了隔离）「自动」任意命令不问就跑，而它是默认档",
+    ),
+    (
+        "每次询问吃沙箱的放宽",
+        "permissions",
+        "bash/decide.rs",
+        "    if ctx.sandboxed && ctx.tier() != PermissionMode::Default {",
+        "    if ctx.sandboxed {",
+        "「每次询问」开着沙箱时 `rm -rf src` 不问就跑 —— 选这一档的人要的是先看一眼",
+    ),
+    # ── 规划模式下的命令 ──────────────────────────────
+    (
+        "规划不拦用命令改项目文件",
+        "permissions",
+        "bash/decide.rs",
+        "    if let Some(target) = super::scratch::planning_write_target(command) {",
+        "    if let Some(target) = super::scratch::planning_write_target(command).filter(|_| false) {",
+        "规划中 `sed -i`、`cat > src/a.rs` 照样改得了代码 —— Write 被拒了，换成命令就过",
+    ),
+    # 规划把"没人表态的命令"改成例行询问，而例行询问能被「自动」压过。这一步
+    # 必须套在"出沙箱要问"之后；套早了那一步就认不出规划中的命令。这个变异
+    # 正是"顺手把规划的规矩提前"会写出来的样子。
+    (
+        "规划的规矩套在出沙箱的询问前面",
+        "tools",
+        "tools/bash.rs",
+        "    let verdict = bash::decide(cmd, &relaxed, &rules);",
+        "    let verdict = bash::decide(cmd, &relaxed, &rules);\n    let verdict = if ctx.is_planning() { bash::in_planning(cmd, verdict) } else { verdict };",
+        "规划中的命令不问一声就在沙箱外跑 —— 规划成了出沙箱的后门",
+    ),
+    # ── 权限闸：小模型判危 ────────────────────────────
     (
         "分类器压过安全检查",
         "gate",
         "gate.rs",
-        """        if !reason.yields_to_bypass() {
+        """        if !reason.is_routine_ask() {
             return RaceOutcome::Pending;
         }""",
         """        if false {
             return RaceOutcome::Pending;
         }""",
-        "Auto 模式下小模型能自动放行写 SSH 密钥 / shell 启动脚本 —— 判危器成了绕过分层免疫的后门",
+        "小模型能替用户批准写 SSH 密钥 / shell 启动脚本 —— 判危器成了绕过分层免疫的后门",
     ),
     (
         "判不准当成安全",
@@ -118,7 +157,7 @@ MUTANTS = [
             reason,
         };
     }""",
-        "无人值守场景成为绕过所有权限的后门",
+        "没人在场的场合成为绕过所有权限的后门",
     ),
     (
         "fd 复制只看操作符",
@@ -238,16 +277,17 @@ MUTANTS = [
         "",
         "bypass 模式下内容级 deny 规则完全失效",
     ),
-    # 锚点只取分支头这一行。拒绝文案跟着 plan 模式的产品措辞改过两回，
-    # 每回都让整段锚点失效；守卫成 false 之后 Plan 落进下面 `_` 的询问
-    # 分支，效果和"把 Deny 改成 Ask"一样，但文案再怎么改都碰不到它。
+    # 规划和权限档是两个维度：规划的限制排在链的开头，"问不问"那几步（整工具
+    # ask、「自动」、「全部放行」）都在它后面。这个变异让限制只在最严那一档生效 ——
+    # 读起来像"别的档用户已经表过态了"，其实是把规划交给了放行。
+    # 锚点只取条件这一行，拒绝文案怎么改都碰不到它。
     (
-        "规划模式改成询问",
+        "规划的限制让位给权限档",
         "permissions",
         "chain.rs",
-        "        PermissionMode::Plan => PermissionResult::Deny {",
-        "        PermissionMode::Plan if false => PermissionResult::Deny {",
-        "规划模式下反复弹窗，用户点一次允许就动手改了代码",
+        "        && planning_forbids(tool, input, &tool_says, rules, content.as_deref())",
+        "        && ctx.tier() == PermissionMode::Default\n        && planning_forbids(tool, input, &tool_says, rules, content.as_deref())",
+        "规划中开着「自动」或「全部放行」，写操作不问就执行 —— 规划形同虚设",
     ),
     # ── Bash 分析 ─────────────────────────────────────
     (

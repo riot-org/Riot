@@ -16,12 +16,18 @@
 //! 配置里指定的插件 —— 这些都是**任意代码执行**。把它标成只读会让它在
 //! 所有权限模式下自动放行，等于开了一条"跑构建脚本不用问"的路。
 //!
-//! 它交出 `classifier_input`，所以 Auto 模式下小模型可以自动放行它 ——
-//! 这正是那一档存在的理由：例行、可重复、失败无痕的操作不该次次打断人。
+//! 所以它和 Bash 是一个待遇（`riot_permissions::chain` 的 `runs_commands`）：
+//! 「自动」档下有沙箱就直接跑，没有沙箱照常问。问的那一次它交出
+//! `classifier_input`，小模型可以替用户放行 —— 例行、可重复、失败无痕的
+//! 操作不该次次打断人。
+//!
+//! 规划模式下照常能用：类型检查不改用户的文件（写的是构建缓存），而规划要
+//! 靠它看现状。见 `check_permissions`。
 
 use std::path::Path;
 
 use async_trait::async_trait;
+use riot_protocol::permission::{DecisionReason, PermissionContext, PermissionResult};
 use riot_protocol::text::UiText;
 use riot_protocol::tool::{
     ProcessSpec, PromptContext, ResultBudget, Tool, ToolContext, ToolOutcome, ValidationError,
@@ -273,13 +279,39 @@ impl Tool for Diagnostics {
         false
     }
 
+    /// 规划模式下也能用：改成一次例行询问，交给权限档定问不问。
+    ///
+    /// 不表态（`Passthrough`）的话，决策链会把它当成"规划中没人替它说话的
+    /// 写操作"直接拒掉（`chain::planning_forbids`）—— 那是给 Write / Edit 的
+    /// 规矩。类型检查不改用户的文件，写的是构建缓存，而规划要靠它看现状；
+    /// 和 Bash 在规划里的待遇一致（`riot_permissions::bash::in_planning`）。
+    ///
+    /// 不在规划时照旧不表态，由决策链按权限档处理。
+    fn check_permissions(
+        &self,
+        _input: &serde_json::Value,
+        ctx: &PermissionContext,
+    ) -> PermissionResult {
+        if !ctx.is_planning() {
+            return PermissionResult::Passthrough;
+        }
+        PermissionResult::Ask {
+            message: ui_text!("tools.ask.useTool", name = super::names::DIAGNOSTICS),
+            suggestions: Vec::new(),
+            // 例行询问：「自动」（有沙箱时）和「全部放行」压得过，「每次询问」照问。
+            reason: DecisionReason::Consent {
+                what: super::names::DIAGNOSTICS.to_owned(),
+            },
+        }
+    }
+
     /// 检查命令之间会抢 target/ 目录的锁，并行跑只会互相等。
     fn is_concurrency_safe(&self, _input: &serde_json::Value) -> bool {
         false
     }
 
-    /// 交给 Auto 模式的分类器判 —— 例行、可重复、失败无痕，正是该被
-    /// 自动放行的那类操作。
+    /// 没有沙箱、不得不问的时候交给小模型判 —— 例行、可重复、失败无痕，
+    /// 正是该被自动放行的那类操作。
     fn classifier_input(&self, _input: &serde_json::Value) -> Option<String> {
         Some("跑项目的编译/类型检查（cargo check / tsc），只读取诊断，不改文件".to_owned())
     }
@@ -533,7 +565,7 @@ mod tests {
         assert!(!d.is_read_only(&serde_json::json!({})));
         assert!(
             d.classifier_input(&serde_json::json!({})).is_some(),
-            "要交判定文本，否则 Auto 模式下永远得手动点"
+            "要交判定文本，否则没有沙箱时永远得手动点"
         );
     }
 }

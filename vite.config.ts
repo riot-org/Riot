@@ -36,7 +36,12 @@ function widgetFrame(): Plugin {
   return {
     name: "riot-widget-frame",
     configureServer(server) {
-      server.middlewares.use("/__riot_widget", (_req, res) => {
+      server.middlewares.use("/__riot_widget", (req, res, next) => {
+        // 应用界面（文件、服务端转发）要宿主答，交给下面 server.proxy 那条。
+        if (req.url?.startsWith("/app/")) {
+          next();
+          return;
+        }
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.setHeader("Content-Security-Policy", WIDGET_CSP);
         res.setHeader("Cache-Control", "no-cache");
@@ -85,6 +90,12 @@ export default defineConfig({
         ws: true,
         // 保留浏览器给的 Host（127.0.0.1:1420 或 *.ts.net），宿主按
         // Origin == Host / RIOT_REMOTE_ALLOWED_ORIGINS 做来源校验。
+        changeOrigin: false,
+      },
+      // 应用界面的文件和服务端转发（宿主 app_host）。沙箱页本身仍由上面的
+      // 插件端出，只有 /app/ 下面的转过去。
+      "/__riot_widget/app/": {
+        target: `http://127.0.0.1:${process.env.RIOT_REMOTE_PORT ?? "7823"}`,
         changeOrigin: false,
       },
     },

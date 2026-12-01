@@ -87,8 +87,13 @@ portable-pty = "0.9.0"
 ignore = "0.4.33"
 # 插件压缩包的下载校验与解包。见 src/plugins/。
 sha2.workspace = true
+encoding_rs.workspace = true
 tar.workspace = true
 zstd.workspace = true
+# 应用的导入（解 zip，见 src/apps.rs）。和 riot-tools 同一版同一组 feature。
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+# 应用界面文件的地址解码（见 src/app_host.rs）。
+percent-encoding = "2.3"
 # 定时任务的本地时间运算（"每天 08:00"的下一次是几点）。只在宿主 ——
 # 时间只有宿主碰（riot-protocol::schedule 模块头），内核不做时区运算。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

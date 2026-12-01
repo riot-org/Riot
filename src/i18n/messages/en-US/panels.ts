@@ -47,6 +47,7 @@ export default {
   "panels.browser.empty.hint": "Enter a URL to browse alongside the agent.",
 
   /* ── File preview ── */
+  "panels.filePreview.refresh": "Refresh",
   "panels.filePreview.openFailed": "Could not open",
   "panels.filePreview.showTree": "Show file tree",
   "panels.filePreview.hideTree": "Hide file tree",

@@ -444,7 +444,7 @@ function firstModel(providers: ProviderConfig[]): ScheduleModel | null {
 }
 
 /** 到点实际会用的模型：选的还在就是它，否则模型列表第一个。 */
-function effectiveModel(providers: ProviderConfig[], want: ScheduleModel | null | undefined): ScheduleModel | null {
+export function effectiveModel(providers: ProviderConfig[], want: ScheduleModel | null | undefined): ScheduleModel | null {
   if (want && providers.some((p) => p.id === want.provider && p.models.some((m) => m.id === want.model))) {
     return want;
   }
@@ -452,7 +452,7 @@ function effectiveModel(providers: ProviderConfig[], want: ScheduleModel | null 
 }
 
 /** "新会话"目标下的模型一行。一个模型都没配时不显示 —— 没得选。 */
-function ModelRow({
+export function ModelRow({
   providers,
   value,
   onChange,
@@ -1100,7 +1100,7 @@ export function ScheduleCreatePanel({
  * 会话选择器（Codex 的「选择一个聊天」同款）：点开出搜索框 +
  * 按项目分组的会话列表，点外面收起。
  */
-function SessionPicker({
+export function SessionPicker({
   sessions,
   value,
   onPick,

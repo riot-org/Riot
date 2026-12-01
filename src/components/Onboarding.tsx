@@ -558,9 +558,12 @@ function FriendlyError({ raw, vision }: { raw: string; vision?: boolean }) {
 // 第 2 步：安全
 // ────────────────────────────────────────────────────────────
 
+// 引导里只摆两档。第三档「全部放行」连危险操作都不问，不是第一次打开应用
+// 的人该在这里顺手点上的；要用，之后在顶栏或设置里切，那里有二次确认。
+//
+// `bypassPermissions` 是「自动」的线上取值（见 pickers.tsx 的 MODE_LABEL_KEY）。
 const MODES: { mode: PermissionMode; key: MessageKey; desc: MessageKey }[] = [
-  { mode: "bypassPermissions", key: "app.onboarding.mode.bypass", desc: "app.onboarding.mode.bypass.desc" },
-  { mode: "auto", key: "app.onboarding.mode.auto", desc: "app.onboarding.mode.auto.desc" },
+  { mode: "bypassPermissions", key: "app.onboarding.mode.auto", desc: "app.onboarding.mode.auto.desc" },
   { mode: "default", key: "app.onboarding.mode.ask", desc: "app.onboarding.mode.ask.desc" },
 ];
 
@@ -583,8 +586,9 @@ function SafetyStep({
       .catch(() => setSbx(null));
   useEffect(refresh, []);
 
-  // 推荐档跟着沙箱走：命令隔离着才敢默认放行。
-  const recommended: PermissionMode = sbx?.ready ? "bypassPermissions" : "auto";
+  // 推荐档不用跟着沙箱走：「自动」自己会看有没有命令隔离，没有的话会改
+  // 东西的命令照常先问（上面那段说明会告诉用户这一点）。
+  const recommended: PermissionMode = "bypassPermissions";
 
   return (
     <>

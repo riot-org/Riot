@@ -456,12 +456,25 @@ export type SandboxMode = "workspaceWrite" | "workspaceWriteNoNet" | "off";
 export interface SessionInfo {
   id: string;
   root: string;
+  /**
+   * 会话的名字。手动改的优先；否则是模型按第一句话起的名字，起名之前（或
+   * 没起出来）是第一句话的开头。还没说过话是 null。模型起的名字晚一两秒
+   * 才到，到了宿主会广播 `sessions_changed`。
+   */
   title: string | null;
   seq: number;
   /** 会话级采样覆盖。空字段 = 继承模型/服务方那两层。 */
   sampling: Sampling;
-  /** 宿主侧的当前权限模式。UI 显示必须以它为准，不能拿全局默认值顶替。 */
+  /**
+   * 宿主侧的当前权限档（动手之前问不问）。UI 显示必须以它为准，不能拿全局
+   * 默认值顶替。从不是 `"plan"` —— 规划是另一个维度，见 `planning`。
+   */
   mode: PermissionMode;
+  /**
+   * 在不在规划模式（工作方式）。和权限档各管各的：进出规划不动权限档，换
+   * 权限档也不动它。显示以宿主为准。
+   */
+  planning: boolean;
   /** 会话级思考策略。 */
   thinking: ThinkingPolicy;
   /** 多任务模式：主 agent 只协调，实质工作交给后台子 agent。显示以宿主为准。 */
@@ -1120,6 +1133,385 @@ export type PatchOutcome =
   | { status: "alreadyApplied"; files: string[] }
   | { status: "failed"; reason: string };
 
+/* ── 应用（宿主 apps.rs）──────────────────────────── */
+
+/** 一个应用（从组件长成的小工具）。 */
+export interface AppInfo {
+  id: string;
+  name: string;
+  description: string;
+  /** riot.fetch 现在能访问的域名：应用已信任、清单声明了、用户没在权限页关掉的。 */
+  domains: string[];
+  /** 清单里声明的域名（小写）。riot.fetch 只能访问这些。 */
+  declaredDomains: string[];
+  /**
+   * 这台电脑确认过这个应用（记在应用目录之外，agent 改不到）。本机创建的创建时
+   * 就是；导入的要在确认页点「信任并打开」。没确认过的不能运行。
+   */
+  trusted: boolean;
+  /** 最近用过的时刻（打开过、被改过，取晚的）。应用库按它排，宿主已经排好。 */
+  usedMs: number;
+  /** 从哪来：`widget` / `new`，早期是一句话。 */
+  origin: string;
+  createdMs: number;
+  /** 源码最后修改的时刻。 */
+  updatedMs: number;
+  /** 应用目录。 */
+  dir: string;
+  /** `index.html` 不在了。应用还在，能从版本里恢复。 */
+  missingSource: boolean;
+  /** 声明的服务端命令（argv）。没有服务端是 null。 */
+  server: string[] | null;
+  /** 有一张能用的封面（图用 appCover 取）。 */
+  hasCover: boolean;
+  /** 封面文件的指纹（路径、修改时刻、大小）。换了图就变 —— 界面按它缓存取到的图。 */
+  coverRev: string;
+}
+
+/** 一项权限（宿主 app_perms::PermissionItem）。见 docs/APPS_PRODUCT.md §10。 */
+export interface AppPermission {
+  /** 开关用的键：`network:<域名>`、`server`、`env:<变量>`、`ai`、`chat.read`…… */
+  key: string;
+  kind:
+    | "network"
+    | "server"
+    | "env"
+    | "ai"
+    | "notifications"
+    | "clipboard"
+    | "files"
+    | "folders"
+    | "chat"
+    | "exec"
+    | "background"
+    | "other";
+  /** 对象：域名、变量名、程序名、服务端命令…… */
+  target: string | null;
+  reason: string;
+  /**
+   * `on` 生效着；`off` 用户在权限页关掉了；`pending` 这台电脑还没确认过这个
+   * 应用；`unsupported` Riot 还没接上这种权限，声明了也没有效果。
+   */
+  state: "on" | "off" | "pending" | "unsupported";
+  highRisk: boolean;
+}
+
+/** 权限声明的一次变化（宿主 app_perms::PermChanges）。 */
+export interface AppPermChanges {
+  added: AppPermission[];
+  /** 已经不在清单里的项：只认得出种类和对象，没有理由。 */
+  removed: AppPermission[];
+}
+
+/** 后台服务在这台电脑上实际能做什么（宿主 app_host::ServerScope）。 */
+export interface AppServerScope {
+  /** 在沙箱里跑，只能改写自己的数据目录。false = 用户关了命令隔离，不受限制。 */
+  sandboxed: boolean;
+  /** 能读这台电脑上的文件。 */
+  readsFiles: boolean;
+  /** 能联网，而且不受清单里域名列表的限制。 */
+  network: boolean;
+}
+
+/** 活动记录的一条（宿主 app_perms::Activity）。 */
+export interface AppActivity {
+  tsMs: number;
+  kind: string;
+  target: string;
+  detail: string;
+}
+
+export interface AppUsage {
+  packageBytes: number;
+  historyBytes: number;
+  dataBytes: number;
+  /** 本机数据目录。 */
+  dataDir: string;
+}
+
+export function appPermissions(id: string): Promise<AppPermission[]> {
+  return invoke<AppPermission[]>("app_permissions", { id });
+}
+
+/** 权限页上开 / 关一项。返回改完的列表。 */
+export function appPermissionSet(id: string, key: string, on: boolean): Promise<AppPermission[]> {
+  return invoke<AppPermission[]>("app_permission_set", { id, key, on });
+}
+
+export function appServerScope(): Promise<AppServerScope> {
+  return invoke<AppServerScope>("app_server_scope");
+}
+
+/** 已信任的应用，权限声明和用户上次知道的不一样了（在对话之外被改的）。 */
+export function appPermNews(id: string): Promise<AppPermChanges> {
+  return invoke<AppPermChanges>("app_perm_news", { id });
+}
+
+/** 用户看到了权限的变化（点了「知道了」）。 */
+export function appPermAck(id: string): Promise<void> {
+  return invoke<void>("app_perm_ack", { id });
+}
+
+/** 确认页的「信任并打开」：这台电脑从此信任这个应用。 */
+export function appTrust(id: string): Promise<AppInfo> {
+  return invoke<AppInfo>("app_trust", { id });
+}
+
+/** 用户打开了这个应用（应用库按最近用过排）。 */
+export function appOpened(id: string): Promise<void> {
+  return invoke<void>("app_opened", { id });
+}
+
+/** 一页活动记录（新的在前）和总条数。 */
+export interface AppActivityPage {
+  items: AppActivity[];
+  total: number;
+}
+
+export function appActivity(id: string, offset = 0, limit = 50): Promise<AppActivityPage> {
+  return invoke<AppActivityPage>("app_activity", { id, offset, limit });
+}
+
+/** 一页服务端输出。`page` 从 1 起，1 是最新的；页内按时间先后。 */
+export interface AppLogPage {
+  text: string;
+  page: number;
+  pages: number;
+  /** 一共多少行。 */
+  lines: number;
+}
+
+export function appServerLog(id: string, page = 1, perPage = 300): Promise<AppLogPage> {
+  return invoke<AppLogPage>("app_server_log", { id, page, perPage });
+}
+
+/** 清除日志：活动记录，或服务端输出（服务端在跑也行，之后的输出接着写）。 */
+export function appLogClear(id: string, which: "activity" | "server"): Promise<void> {
+  return invoke("app_log_clear", { id, which });
+}
+
+/** 清单里声明的封面（data: 网址）。没有是 null。 */
+export function appCover(id: string): Promise<string | null> {
+  return invoke<string | null>("app_cover", { id });
+}
+
+/**
+ * 换封面（`data` 是图片的 data: 网址，PNG / JPEG / WebP / GIF）或移除封面
+ * （null，回到占位图）。图片存进应用包，随应用分享。
+ */
+export function appCoverSet(id: string, data: string | null): Promise<AppInfo> {
+  return invoke<AppInfo>("app_cover_set", { id, data }, T_SLOW);
+}
+
+export function appUsage(id: string): Promise<AppUsage> {
+  return invoke<AppUsage>("app_usage", { id });
+}
+
+/** 清空 riot.storage。 */
+export function appStorageClear(id: string): Promise<void> {
+  return invoke<void>("app_storage_clear", { id });
+}
+
+/** 服务端正在跑的应用 id。 */
+export function appRunning(): Promise<string[]> {
+  return invoke<string[]>("app_running");
+}
+
+/** 一版是怎么来的（宿主 apps::Note）。界面按当前语言翻。 */
+export type AppNote =
+  | { kind: "none" }
+  | { kind: "created"; origin: string }
+  /** `said`：那一轮用户说的话（第一行，截短过）。早先的版本没有。 */
+  | { kind: "session"; sessionId: string; said: string | null }
+  /** `version`：回到的那一版的提交号。早先的回退没有。 */
+  | { kind: "restore"; tsMs: number; version: string | null }
+  /** 早期写进去的人话，原样显示。 */
+  | { kind: "text"; text: string };
+
+/** 一个历史版本（应用目录 git 仓库里的一次提交）。 */
+export interface AppVersion {
+  /** 提交号。回退时传回去。 */
+  id: string;
+  tsMs: number;
+  note: AppNote;
+  /**
+   * 这一版的名字：模型按改动起的一句话（「新增板块排行面板」）。版本页显示它。
+   * 还没起、起不出来的没有，退回按 `note` 说。名字晚于版本才有：存完版本
+   * 宿主再去问模型，起好了广播 `apps_changed`。
+   */
+  name?: string | null;
+}
+
+export function appsList(): Promise<AppInfo[]> {
+  return invoke<AppInfo[]>("apps_list");
+}
+
+export function appCreate(args: {
+  name: string;
+  description: string;
+  source: string;
+  domains: string[];
+  origin: string;
+}): Promise<AppInfo> {
+  return invoke<AppInfo>("app_create", args);
+}
+
+/** 应用的信息和当前源码。 */
+export function appGet(id: string): Promise<[AppInfo, string]> {
+  return invoke<[AppInfo, string]>("app_get", { id });
+}
+
+export function appUpdate(id: string, patch: { name?: string; description?: string }): Promise<AppInfo> {
+  return invoke<AppInfo>("app_update", {
+    id,
+    name: patch.name ?? null,
+    description: patch.description ?? null,
+  });
+}
+
+export function appDelete(id: string): Promise<void> {
+  return invoke<void>("app_delete", { id });
+}
+
+export function appStorageGet(id: string): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>("app_storage_get", { id });
+}
+
+/** 写一个键；`value` 为 null 删掉它。 */
+export function appStorageSet(id: string, key: string, value: unknown): Promise<void> {
+  return invoke<void>("app_storage_set", { id, key, value: value ?? null });
+}
+
+/**
+ * 把没记录的改动收进一版（返回提交了没有）。点「修改」前调；一轮里的
+ * 改动由宿主在轮次结束时存，不用前端管。
+ */
+export function appSnapshot(id: string): Promise<boolean> {
+  return invoke<boolean>("app_snapshot", { id });
+}
+
+export function appVersions(id: string): Promise<AppVersion[]> {
+  return invoke<AppVersion[]>("app_versions", { id });
+}
+
+/**
+ * 给这个应用以前的版本补名字（版本页打开时调）。立刻返回，起名在宿主后台做：
+ * 每个版本问一次模型，起好一个广播一次 `apps_changed`。一次最多补 20 个，
+ * 新的先补；起不出来不报错。
+ */
+export function appNameVersions(id: string): Promise<void> {
+  return invoke<void>("app_versions_name", { id });
+}
+
+/** 回到某个版本（回退本身也记成一版）。权限声明和后台服务命令跟着回去，名称、说明、封面不动。 */
+export function appRestore(id: string, version: string): Promise<AppInfo> {
+  return invoke<AppInfo>("app_restore", { id, version });
+}
+
+/** 应用更新条（宿主 apps::AppUpdate）：某个会话的一轮改了某个应用。 */
+export interface AppUpdate {
+  appId: string;
+  appName: string;
+  /** 应用目录（在对话旁边打开它用）。 */
+  appDir: string;
+  /** 这一轮存下的那一版。「重做」回到它。 */
+  version: string;
+  /** 这一轮之前的那一版。「撤销这次修改」回到它；应用的第一版没有。 */
+  prev: string | null;
+  tsMs: number;
+  /** 是不是这个应用最新的一次修改。只有它能撤销。 */
+  latest: boolean;
+  /** 应用现在停在哪：这一轮改完的样子 / 已撤销回这一轮之前 / 别的版本。 */
+  state: "live" | "undone" | "stale";
+  /** 这一轮对权限声明的改动。 */
+  permissions: AppPermChanges;
+}
+
+/** 某个会话改过哪些应用，旧的在前。 */
+export function appUpdates(sessionId: string): Promise<AppUpdate[]> {
+  return invoke<AppUpdate[]>("app_updates", { sessionId });
+}
+
+/** 宿主在一轮结束、给改过的应用存完版本之后广播（应用列表和更新条要重拉）。 */
+export function onAppsChanged(cb: (e: { sessionId: string; ids: string[] }) => void): () => void {
+  return listenGlobal<{ sessionId: string; ids: string[] }>("apps_changed", cb);
+}
+
+/**
+ * 应用界面地址里的令牌（宿主 app_host）。有了它，界面里的相对路径能取到
+ * 应用目录里的文件、`_server/…` 能到应用的服务端。
+ */
+export function appFrameToken(id: string): Promise<string> {
+  return invoke<string>("app_frame_token", { id });
+}
+
+/** 应用服务端的状态（宿主 app_host::ServerInfo）。`log` 是日志文件。 */
+export type AppServerInfo = { log: string } & (
+  | { state: "none" }
+  /** 这台电脑还没确认过这个应用：不起。 */
+  | { state: "untrusted"; command: string[] }
+  /** 用户在权限页把后台服务关掉了：不起。 */
+  | { state: "off"; command: string[] }
+  | { state: "stopped"; command: string[] }
+  | { state: "running"; command: string[]; port: number; sinceMs: number }
+  | { state: "exited"; command: string[]; code: number | null }
+);
+
+/** 只看状态，不起也不停（详情页）。 */
+export function appServerStatus(id: string): Promise<AppServerInfo> {
+  return invoke<AppServerInfo>("app_server_status", { id });
+}
+
+/** 应用已信任、后台服务没被关掉就起（在跑就不动），否则只回状态。界面打开时调。 */
+export function appServerStart(id: string): Promise<AppServerInfo> {
+  return invoke<AppServerInfo>("app_server_start", { id });
+}
+
+export function appServerStop(id: string): Promise<AppServerInfo> {
+  return invoke<AppServerInfo>("app_server_stop", { id });
+}
+
+/**
+ * 导出应用：先选保存位置，再让宿主打包（只有跟踪的文件，见 apps::export）。
+ * 返回存到了哪里；用户取消返回 null。只有桌面版能用（路径是宿主机上的）。
+ */
+export async function appExport(id: string, name: string): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({
+    defaultPath: `${name.replace(/[\\/:*?"<>|]+/g, " ").trim() || id}.zip`,
+    filters: [{ name: "Zip", extensions: ["zip"] }],
+  });
+  if (!path) return null;
+  await invoke<void>("app_export", { id, path });
+  return path;
+}
+
+/** 导入应用：选一个导出的 zip，建成新应用。用户取消返回 null。只有桌面版。 */
+export async function appImport(): Promise<AppInfo | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const path = await open({ multiple: false, filters: [{ name: "Zip", extensions: ["zip"] }] });
+  if (!path || Array.isArray(path)) return null;
+  return invoke<AppInfo>("app_import", { path });
+}
+
+/** 组件 `riot.fetch` 的结果（宿主 widget_fetch::FetchOutcome）。 */
+export type WidgetFetchOutcome =
+  | { status: "ok"; code: number; contentType: string; body: string; truncated: boolean }
+  | { status: "failed"; reason: string };
+
+/**
+ * 代回答里的组件 GET 一个公网地址（宿主拒绝本机 / 内网地址、不带 cookie、
+ * 限时限大小）。域名同意和频率限制在调用方（components/Widget.tsx）。
+ */
+export function widgetFetch(
+  url: string,
+  headers?: Record<string, string>,
+  /** 发起请求的应用 id（对话里的组件不给）：宿主记进它的活动记录。 */
+  app?: string,
+): Promise<WidgetFetchOutcome> {
+  return invoke<WidgetFetchOutcome>("widget_fetch", { url, headers: headers ?? null, app: app ?? null });
+}
+
 /**
  * 把回答里的一份补丁应用到会话的项目里（`reverse` 时撤销）。路径出了
  * 项目根、有一块对不上，都不动任何文件（见宿主 patch_apply）。
@@ -1221,11 +1613,17 @@ export function turnNudge(sessionId: string, nudge: Nudge): Promise<boolean> {
   return invoke<boolean>("turn_nudge", { sessionId, nudge });
 }
 
+/** 换这个会话的权限档（动手之前问不问）。不动"在不在规划"。 */
 export function setPermissionMode(
   sessionId: string,
   mode: PermissionMode,
 ): Promise<void> {
   return invoke("set_permission_mode", { sessionId, mode });
+}
+
+/** 进 / 出规划模式。不动权限档 —— 两个维度各有各的命令。 */
+export function setSessionPlanning(sessionId: string, planning: boolean): Promise<void> {
+  return invoke("set_session_planning", { sessionId, planning });
 }
 
 /** 当前安装的版本，和 `tauri.conf.json` 同一份。 */
@@ -1921,6 +2319,33 @@ export function encodeRefForComposer(rel: string): string {
 export function decodeRefFromComposer(s: string): string | null {
   if (!s.startsWith(REF_SENTINEL)) return null;
   return s.slice(REF_SENTINEL.length) || null;
+}
+
+/** 一个应用块（`@应用`），后面可以跟一段话。 */
+const APP_SENTINEL = "\u0000riot-app\u0000";
+
+/**
+ * 「修改」「让 Riot 修」带进输入框的东西：一个应用块，加可选的一段话（报错、
+ * 应用里 sendPrompt 的那句）。应用块发给模型时自带目录和「先读 AGENTS.md」
+ * （见 promptText 的 appMark），用户看到的只是 `@名称`。
+ */
+export interface ComposerApp {
+  dir: string;
+  name: string;
+  text?: string;
+}
+
+export function encodeAppForComposer(a: ComposerApp): string {
+  return APP_SENTINEL + JSON.stringify(a);
+}
+
+export function decodeAppFromComposer(s: string): ComposerApp | null {
+  if (!s.startsWith(APP_SENTINEL)) return null;
+  try {
+    return JSON.parse(s.slice(APP_SENTINEL.length)) as ComposerApp;
+  } catch {
+    return null;
+  }
 }
 
 /** 定时任务开场白：原样进输入框，不要包代码围栏（那是终端选区用的）。 */

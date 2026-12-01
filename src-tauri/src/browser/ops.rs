@@ -1333,6 +1333,10 @@ pub async fn document_token(tab: Tab<'_>) -> Option<f64> {
 /// 给个上限截断，比让它吃掉半个上下文强。
 const MAX_EVAL_LEN: usize = 20_000;
 
+/// 重放 `full` 时响应体的硬上限（字）。存文件用，不进上下文；封顶只为
+/// 别让一个几百 MB 的下载把 CDP 那条 WebSocket 和内存一起撑爆。
+const MAX_REPLAY_FULL: usize = 32 * 1024 * 1024;
+
 /// 在页面里跑一段 JS，把结果整形成文本。
 ///
 /// `[取舍]` `returnByValue` + `awaitPromise`:模型写 `await fetch(...)` 这种
@@ -1657,6 +1661,7 @@ pub async fn replay(
     method: &str,
     headers: &Value,
     body: Option<&str>,
+    full: bool,
 ) -> Result<String, BrowserError> {
     // init 对象整个用 JSON 拼，避免手工拼 JS 出引号/转义问题。
     let mut init = serde_json::Map::new();
@@ -1676,12 +1681,12 @@ pub async fn replay(
                 const r = await fetch({}, {}); \
                 const text = await r.text(); \
                 const h = {{}}; r.headers.forEach((v, k) => h[k] = v); \
-                return JSON.stringify({{ status: r.status, headers: h, body: text.slice(0, {}) }}); \
+                return JSON.stringify({{ status: r.status, headers: h, body: text.slice(0, {cap}), truncated: text.length > {cap} }}); \
             }} catch (e) {{ return JSON.stringify({{ error: String(e) }}); }} \
         }})()",
         serde_json::to_string(url).unwrap_or_else(|_| "\"\"".into()),
         init_json,
-        MAX_EVAL_LEN,
+        cap = if full { MAX_REPLAY_FULL } else { MAX_EVAL_LEN },
     );
 
     let r = tab
@@ -1691,6 +1696,10 @@ pub async fn replay(
         )
         .await?;
     let raw = r["result"]["value"].as_str().unwrap_or("{}");
+    if full {
+        // 原样交给调用方（工具层存文件、自己挑给模型看的部分）。
+        return Ok(raw.to_owned());
+    }
     let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
 
     if let Some(err) = parsed.get("error").and_then(Value::as_str) {

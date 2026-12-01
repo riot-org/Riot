@@ -44,6 +44,7 @@ export default {
   "panels.browser.empty.hint": "URL を入力して、エージェントと一緒に閲覧します。",
 
   /* ── ファイルプレビュー ── */
+  "panels.filePreview.refresh": "再読み込み",
   "panels.filePreview.openFailed": "開けません",
   "panels.filePreview.showTree": "ファイルツリーを表示",
   "panels.filePreview.hideTree": "ファイルツリーを隠す",
