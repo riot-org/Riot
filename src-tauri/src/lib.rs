@@ -1848,7 +1848,8 @@ async fn browser_watch_tabs(
 /// `width`/`height` 是页面排版视口（Web 模式是 1280）。`view_width` /
 /// `view_height` 是画面区实际占的 CSS 像素，推流按它封顶。
 /// `scale` 是面板所在屏幕的像素密度。它决定同一块地方用多少物理像素去画，
-/// 不改变页面的排版尺寸。
+/// 不改变页面的排版尺寸。画面被缩小显示时（Web 模式），页面的渲染密度由
+/// 宿主按缩放比往下折，见 `access::render_scale`。
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn browser_resize(
     state: State<'_, AppState>,

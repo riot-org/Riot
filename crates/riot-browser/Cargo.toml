@@ -46,8 +46,17 @@ objc2-app-kit = { version = "0.3", features = [
     "NSWindow",
 ] }
 
+# `[约束]` 本 crate 自己也要开优化。打包脚本在 macOS / Windows 上走的就是
+# dev profile（见 scripts/build-browser.*），发版带出去的也是这一份 ——
+# 而下面那条 `package."*"` 只管依赖，管不到本 crate，更管不到依赖里的
+# 泛型:它们在这里单态化，跟着这里的优化级别走。画面的每一帧都是一条
+# 几百 KB 的 CDP 消息，要在 CEF 的 UI 线程上过一遍 serde_json 再写进
+# stdout;不优化时这一段每帧十几毫秒，而同一条线程还管着输入的派发。
+# 实测（M4，700×900@2×，页面持续滚动）页面到宿主的延迟中位数 30ms → 16ms。
+# 这个 crate 只有几个文件，优化编译多花的时间可以忽略。
 [profile.dev]
 debug = 1
+opt-level = 2
 
 [profile.dev.package."*"]
 opt-level = 2

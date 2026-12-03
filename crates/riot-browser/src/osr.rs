@@ -16,6 +16,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use cef::rc::Rc;
 use cef::*;
@@ -79,10 +80,25 @@ fn view_of(tab: TabId) -> View {
     VIEWS.with_borrow(|m| m.get(&tab).copied().unwrap_or(DEFAULT_VIEW))
 }
 
+/// 帧心跳的间隔。见 [`Event::Frame`]：尺寸没变时至多这么久报一条。
+const FRAME_HEARTBEAT: Duration = Duration::from_secs(1);
+
+/// 此刻。只给帧心跳的节流用。
+///
+/// 仓库的 clippy.toml 禁了 `Instant::now`，那条针对的是内核 —— 那里的时间
+/// 必须能注入，黄金回放才做得成。这个进程不参与回放，节流要的就是真实的
+/// 墙上时间。
+#[allow(clippy::disallowed_methods)]
+fn now() -> Instant {
+    Instant::now()
+}
+
 cef::wrap_render_handler! {
     pub struct OsrRenderHandler {
         tab: TabId,
         seq: Cell<u64>,
+        // 上一条帧心跳是什么时候、按多大报的。
+        reported: Cell<Option<(Instant, (i32, i32))>>,
     }
 
     impl RenderHandler {
@@ -146,9 +162,18 @@ cef::wrap_render_handler! {
             let seq = self.seq.get() + 1;
             self.seq.set(seq);
 
-            // TODO: 把 buffer 搬到共享内存。现在只报元数据 ——
-            // 4MB/帧 走 JSON 是不可行的，见 protocol 模块的说明。
-            crate::wire::emit(&Event::Frame { tab: self.tab, seq, width, height });
+            // 像素不从这里走（画面走 screencast），只报"还在出帧、画的是
+            // 多大"。尺寸变了立刻报 —— 宿主和用例靠它确认 resize 真的落到了
+            // CEF；没变就按心跳的节奏报，不逐帧往 stdout 写。
+            let size = (width, height);
+            let due = self
+                .reported
+                .get()
+                .is_none_or(|(at, was)| was != size || at.elapsed() >= FRAME_HEARTBEAT);
+            if due {
+                self.reported.set(Some((now(), size)));
+                crate::wire::emit(&Event::Frame { tab: self.tab, seq, width, height });
+            }
         }
     }
 }
@@ -290,7 +315,10 @@ cef::wrap_jsdialog_handler! {
 /// 包装宏生成的 `new` 回的是 CEF 的 `Client`，不是那个 struct 本身 ——
 /// 它已经是被引用计数包好的形态了。
 pub fn client_for(tab: TabId) -> Client {
-    OsrClient::new(tab, OsrRenderHandler::new(tab, Cell::new(0)))
+    OsrClient::new(
+        tab,
+        OsrRenderHandler::new(tab, Cell::new(0), Cell::new(None)),
+    )
 }
 
 /// `window.open()` 不带地址时 CEF 给的地址。

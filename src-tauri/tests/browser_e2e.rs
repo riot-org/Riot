@@ -1469,6 +1469,103 @@ async fn 帧按屏幕的像素密度出() {
     host.stop_screencast().await;
 }
 
+/// 画面缩小显示时（Web 模式），页面按够用的密度渲染，帧仍按面板的物理像素出。
+///
+/// `[约束]` 这条盯的是"Web 模式滚动比自适应卡"。视口 1280 宽、面板只有
+/// 500 宽时，按屏幕的 2× 渲染是 2560 宽的表面，推流再缩回 1000 像素 ——
+/// 多渲染的四倍像素全丢在缩小里。密度要真的落到页面上（`devicePixelRatio`），
+/// 光是宿主算对了不算数。
+///
+/// 另一头也要钉住：帧的真实像素得贴着面板的物理宽度（500 × 2），不能跟着
+/// 渲染密度一起掉到一半 —— 那样省是省了，面板上是糊的。
+#[tokio::test]
+async fn 缩小显示时页面按够用的密度渲染() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+
+    use riot_protocol::browser::BrowserAccess as _;
+    let host = host_browser(app, profile("web-density"));
+
+    // 页面要一直在动，否则 Chromium 认为没有新内容，不会再发帧。
+    let page = "data:text/html;charset=utf-8,\
+        <body style='background:%23fff'>\
+        <h1 id=t>0</h1>\
+        <script>let n=0;setInterval(()=>{t.textContent=++n},100)</script>\
+        </body>";
+    host.navigate(page).await.expect("导航");
+
+    // 视口 1280×1500、屏幕 2×、面板画面区 500×900。
+    host.resize_view(1280, 1500, 2.0, 500, 900)
+        .await
+        .expect("改视口");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let got = host
+            .evaluate("`${innerWidth}x${innerHeight}@${devicePixelRatio}`")
+            .await
+            .unwrap_or_default();
+        if got == "1280x1500@1" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "20 秒后页面还是 {got}，该是 1280x1500@1"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    host.start_screencast(tx).await.expect("开 screencast");
+
+    // 帧按比例缩进 1000×1800 的上限：宽先顶到，1280:1500 → 1000:1172 上下。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut seen: Vec<((u32, u32), (u16, u16))> = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !left.is_zero(),
+            "20 秒内没等到 1280x1500 的 CSS 尺寸配约 1000 宽的真实像素，收到过：{seen:?}"
+        );
+        let Ok(Some(f)) = tokio::time::timeout(left, rx.recv()).await else {
+            panic!("等帧失败，收到过：{seen:?}");
+        };
+        let real = jpeg_size(&f.data);
+        if (f.width, f.height) == (1280, 1500) && (990..=1000).contains(&real.0) {
+            break;
+        }
+        let pair = ((f.width, f.height), real);
+        if !seen.contains(&pair) {
+            seen.push(pair);
+        }
+    }
+
+    // 面板拉宽到接近视口：密度要回到屏幕的 2×，否则是糊的。
+    host.resize_view(1280, 800, 2.0, 1100, 688)
+        .await
+        .expect("拉宽面板");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let got = host
+            .evaluate("`${innerWidth}x${innerHeight}@${devicePixelRatio}`")
+            .await
+            .unwrap_or_default();
+        if got == "1280x800@2" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "拉宽后 20 秒页面还是 {got}，该是 1280x800@2"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    host.stop_screencast().await;
+}
+
 /// 从 JPEG 头里读真实像素尺寸。
 ///
 /// screencast 的元数据只报 CSS 尺寸，倍率对不对得把图本身解出来看 ——
@@ -2559,5 +2656,449 @@ async fn wait_url(host: &riot_host_lib::browser::access::HostBrowser, tag: &str)
             "10 秒内页面没有走到 {tag}，还停在：{url}"
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+/// 不是当前页的标签页要降到后台的出帧节奏，切回来再恢复。
+///
+/// `[约束]` 这条盯的是"别的标签页拖累正在看的这一页"。进程是所有会话
+/// 共用的，一张在后台转着动画的页面不降速的话，会一直按满帧率合成、
+/// 回读 —— 实测三张这样的后台页把前台滚动延迟的 95 分位从 36ms 拉到 63ms。
+///
+/// 两头都验：后台时真的慢下来了（光发了命令、子进程没照做的话这里会红），
+/// 切回前台真的恢复了（恢复不了的现象是"切过去的页面动画一卡一卡"）。
+#[tokio::test]
+async fn 后台标签页降速切回前台恢复() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+
+    use riot_protocol::browser::BrowserAccess as _;
+    let host = host_browser(app, profile("pace"));
+
+    // 每个动画帧记一个时间戳。动画帧的节奏就是合成器的出帧节奏。
+    let page = "data:text/html;charset=utf-8,<body><h1 id=t>0</h1><script>\
+        window.__f=[];(function f(){__f.push(Date.now());t.textContent=__f.length;\
+        requestAnimationFrame(f)})()</script></body>";
+    host.navigate(page).await.expect("导航");
+    host.resize(600, 400, 1.0).await.expect("视口");
+    let first = host.state().await.expect("取状态").active;
+
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("时钟")
+            .as_millis()
+    };
+
+    // 再开一页并切过去：第一页退到后台。留一点时间让降速落地再开始数。
+    host.open_tab().await.expect("开第二页");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let bg_from = now_ms();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let bg_to = now_ms();
+
+    // 切回来，同样留一点时间再数一秒。
+    host.select_tab(first).await.expect("切回第一页");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let fg_from = now_ms();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let fg_to = now_ms();
+
+    let counts = host
+        .evaluate(&format!(
+            "[__f.filter(t=>t>={bg_from}&&t<{bg_to}).length,\
+              __f.filter(t=>t>={fg_from}&&t<{fg_to}).length].join(',')"
+        ))
+        .await
+        .expect("数帧");
+    let (bg, fg) = counts.split_once(',').expect("两个数");
+    let (bg, fg): (u32, u32) = (bg.parse().expect("后台帧数"), fg.parse().expect("前台帧数"));
+
+    // 后台是每秒 4 帧，两秒 8 帧上下；给到 20 是留给调度抖动的余量，
+    // 没降速的话这里是 120。
+    assert!(bg <= 20, "退到后台的两秒里还出了 {bg} 帧，没有降速");
+    assert!(bg >= 2, "后台两秒只出了 {bg} 帧 —— 页面该是慢下来，不是停掉");
+    assert!(fg >= 40, "切回前台的一秒里只出了 {fg} 帧，节奏没有恢复");
+}
+
+/// 持续滚动时推流降清晰度，停下之后补一张清晰的。
+///
+/// `[约束]` 两头都要钉住。降不下来，滚动时每帧还是面板的全部物理像素，
+/// 抓帧、编码、解码一样不少 —— 这次改动就没生效。补不回来更糟：页面停下
+/// 之后不再出新帧，画面会一直糊在最后那张低清晰度的帧上，直到用户再碰
+/// 一下页面 —— 所以页面特意用静止的，那张清晰帧只能来自"停下时主动补"。
+#[tokio::test]
+async fn 持续滚动时推流降清晰度停下后补回() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+
+    use riot_protocol::browser::BrowserAccess as _;
+    let host = host_browser(app, profile("motion"));
+
+    let page = "data:text/html;charset=utf-8,\
+        <body style='margin:0;font:14px system-ui'><div id=box></div>\
+        <script>box.innerHTML=[...Array(400)].map((_,i)=>\
+          '<p style=\"margin:6px;padding:8px;background:hsl('+(i*7)+',60%25,85%25)\">\
+           row '+i+' some english text</p>').join('');</script></body>";
+    host.navigate(page).await.expect("导航");
+
+    // Retina 上 700×900 的面板：静止时一帧 1400 像素宽。
+    host.resize(700, 900, 2.0).await.expect("视口");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    host.start_screencast(tx).await.expect("开 screencast");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!left.is_zero(), "20 秒内没等到 1400 宽的帧");
+        let Ok(Some(f)) = tokio::time::timeout(left, rx.recv()).await else {
+            panic!("等初始帧失败");
+        };
+        if jpeg_size(&f.data).0 == 1400 {
+            break;
+        }
+    }
+
+    // 像面板那样每帧发一次滚轮，连发半秒。
+    for _ in 0..30 {
+        let input = serde_json::from_value(serde_json::json!({
+            "kind": "scroll", "x": 300.0, "y": 400.0, "deltaX": 0.0, "deltaY": 20.0,
+        }))
+        .expect("滚轮输入");
+        host.send_input(input).await.expect("滚");
+        tokio::time::sleep(Duration::from_millis(16)).await;
+    }
+
+    // 滚动期间要出现过低清晰度的帧；停下之后要有一张回到 1400 宽的。
+    // CSS 尺寸全程不变 —— 面板的点击换算靠它，清晰度怎么切都不该动它。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut low = None;
+    let mut widths: Vec<u16> = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !left.is_zero(),
+            "停下 10 秒后还没补回清晰的帧（滚动中降到过 {low:?}），收到的帧宽：{widths:?}"
+        );
+        let Ok(Some(f)) = tokio::time::timeout(left, rx.recv()).await else {
+            panic!("等帧失败，收到的帧宽：{widths:?}");
+        };
+        assert_eq!((f.width, f.height), (700, 900), "CSS 尺寸不该跟着清晰度变");
+        let w = jpeg_size(&f.data).0;
+        if widths.last() != Some(&w) {
+            widths.push(w);
+        }
+        if w < 1000 {
+            low = Some(w);
+        } else if w == 1400 && low.is_some() {
+            break;
+        }
+    }
+    assert!(
+        low.is_some_and(|w| (700..=800).contains(&w)),
+        "滚动中的帧宽该在 738 上下，实际 {low:?}"
+    );
+
+    host.stop_screencast().await;
+}
+
+/// 基准：页面持续滚动时，画面以多快、多新的状态到达宿主。
+///
+/// 不是断言用例 —— 它打印数字，给"改动到底有没有让滚动更顺"一个能对比的
+/// 依据。挂 `#[ignore]`：数字随机器负载浮动，放进常规测试只会制造噪音。
+/// 单独跑：`cargo test -p riot-host --test browser_e2e -- --ignored 基准 --nocapture`。
+///
+/// 量的是 **页面脚本 → 宿主收到帧** 这一段（渲染、抓帧、编码、跨进程
+/// 传输）。宿主到面板那一跳（IPC、解码、绘制）在 webview 里，这里量不到。
+///
+/// 做法：页面每个动画帧滚一步，同时在左上角画一条 16 位的黑白条码（帧号），
+/// 并记下那一刻的时间。宿主把收到的每一帧解出条码，就知道这一帧画的是
+/// 页面的第几步 —— 和页面记下的时间一减，就是这一帧的延迟。
+#[tokio::test]
+#[ignore = "基准，打印数字不做断言；单独跑"]
+async fn 基准_滚动时的出帧率和延迟() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+
+    use riot_protocol::browser::BrowserAccess as _;
+    let host = host_browser(app, profile("bench-scroll"));
+
+    // 文字 + 色块的长页面，接近真实站点的编码负担（纯色页 JPEG 压得太狠）。
+    let html = r#"<body style="margin:0;font:14px system-ui">
+<div id=m style="position:fixed;left:0;top:0;width:320px;height:20px;display:flex;z-index:9"></div>
+<canvas id=ruler width=320 height=14000 style="position:absolute;left:340px;top:0;z-index:8"></canvas>
+<div id=box></div>
+<script>
+{const g=ruler.getContext('2d');for(let r=0;r<1000;r++)for(let i=0;i<16;i++){g.fillStyle=(r>>i&1)?'#fff':'#000';g.fillRect(i*20,r*14,20,14)}}
+box.innerHTML=[...Array(800)].map((_,i)=>'<p style="margin:6px;padding:8px;background:hsl('+(i*7%360)+',60%,85%)">第 '+i+' 行 some english text 混排 lorem ipsum dolor sit amet '+i+'</p>').join('');
+for(let i=0;i<16;i++){const d=document.createElement('div');d.style.cssText='width:20px;height:20px;background:#000';m.appendChild(d)}
+window.__t=[];let dir=1;
+window.tick=()=>{const n=__t.length;__t.push(Date.now());
+for(let i=0;i<16;i++)m.children[i].style.background=(n>>i&1)?'#fff':'#000';
+if(window.__auto!==false)scrollBy(0,dir*14);
+if(scrollY<=0)dir=1;
+if(scrollY+innerHeight>=document.documentElement.scrollHeight-2)dir=-1;
+requestAnimationFrame(tick)};
+</script></body>"#;
+    let page = format!(
+        "data:text/html;charset=utf-8;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(html)
+    );
+    host.navigate(&page).await.expect("导航");
+
+    // 后台标签页的数量从环境变量取（`RIOT_BENCH_BG=3`）：每个都是一张全屏
+    // 一直在动的页面，量的是"别的页在后台空转"对前台这一页的拖累。
+    let first = host.state().await.expect("取状态").active;
+    let bg: usize = std::env::var("RIOT_BENCH_BG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let busy = format!(
+        "data:text/html;charset=utf-8;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(
+            r#"<body style="margin:0"><canvas id=c style="width:100vw;height:100vh"></canvas><script>
+const x=c.getContext('2d');let n=0;
+(function f(){c.width=innerWidth;c.height=innerHeight;
+for(let i=0;i<40;i++){x.fillStyle='hsl('+((n*3+i*9)%360)+',70%,60%)';x.fillRect(0,i*innerHeight/40,innerWidth,innerHeight/40+1)}
+n++;requestAnimationFrame(f)})();</script></body>"#
+        )
+    );
+    for _ in 0..bg {
+        host.open_tab().await.expect("开后台页");
+        host.navigate(&busy).await.expect("后台页导航");
+    }
+    if bg > 0 {
+        host.select_tab(first).await.expect("切回前台页");
+    }
+
+    // 视口从环境变量取，方便对比不同面板形状。默认是 Retina 上一块
+    // 700×900 的自适应面板。格式：`宽x高@密度`，画面区同视口；Web 模式
+    // 再跟一段画面区：`1280x800@2/618x916`。
+    let spec = std::env::var("RIOT_BENCH_VIEW").unwrap_or_else(|_| "700x900@2".into());
+    let (spec_view, spec_panel) = match spec.split_once('/') {
+        Some((v, p)) => (v, Some(p)),
+        None => (spec.as_str(), None),
+    };
+    let (dims, scale) = spec_view.split_once('@').expect("宽x高@密度");
+    let (w, h) = dims.split_once('x').expect("宽x高");
+    let (w, h, scale): (i32, i32, f32) = (
+        w.parse().expect("宽"),
+        h.parse().expect("高"),
+        scale.parse().expect("密度"),
+    );
+    let (vw, vh): (i32, i32) = match spec_panel {
+        Some(p) => {
+            let (a, b) = p.split_once('x').expect("画面区 宽x高");
+            (a.parse().expect("画面区宽"), b.parse().expect("画面区高"))
+        }
+        None => (w, h),
+    };
+    host.resize_view(w, h, scale, vw, vh).await.expect("改视口");
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    host.start_screencast(tx).await.expect("开 screencast");
+    // 等画面稳定在目标尺寸上再开始滚。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!left.is_zero(), "20 秒内没等到 {w}x{h} 的帧");
+        let Ok(Some(f)) = tokio::time::timeout(left, rx.recv()).await else {
+            panic!("等初始帧失败");
+        };
+        if (f.width, f.height) == (w as u32, h as u32) {
+            break;
+        }
+    }
+
+    // `RIOT_BENCH_WHEEL=1`：不让页面自己滚，改成像面板那样每帧发一次滚轮
+    // 输入。走的是用户滚动的真实路径，"持续滚动时降清晰度"也只在这条路上
+    // 生效 —— 页面自己滚的那种量的是静止清晰度下的管线。
+    let wheel = std::env::var_os("RIOT_BENCH_WHEEL").is_some();
+    // 每次滚轮输入发出去的时刻。下标 = 这是第几次（从 0 起）。
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<f64>::new()));
+    let driver = if wheel {
+        host.evaluate("__auto=false,requestAnimationFrame(tick),1")
+            .await
+            .expect("开始计帧");
+        let host = std::sync::Arc::clone(&host);
+        let sent = std::sync::Arc::clone(&sent);
+        Some(tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_micros(16_667));
+            loop {
+                every.tick().await;
+                sent.lock().expect("锁").push(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("时钟")
+                        .as_secs_f64()
+                        * 1000.0,
+                );
+                let input = serde_json::from_value(serde_json::json!({
+                    "kind": "scroll", "x": 300.0, "y": 400.0, "deltaX": 0.0, "deltaY": 14.0,
+                }))
+                .expect("滚轮输入");
+                let _ = host.send_input(input).await;
+            }
+        }))
+    } else {
+        host.evaluate("requestAnimationFrame(tick),1")
+            .await
+            .expect("开始滚");
+        None
+    };
+
+    // 收帧。到达时刻当场记，解码留到收完之后 —— 解 JPEG 要几毫秒，
+    // 夹在收帧循环里会把后面的到达时刻一起拖晚。
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("时钟")
+            .as_secs_f64()
+            * 1000.0
+    };
+    const RUN: Duration = Duration::from_secs(6);
+    let start = tokio::time::Instant::now();
+    let mut frames: Vec<(f64, Vec<u8>)> = Vec::new();
+    while let Ok(Some(f)) = tokio::time::timeout(
+        RUN.saturating_sub(start.elapsed()),
+        rx.recv(),
+    )
+    .await
+    {
+        frames.push((now_ms(), f.data));
+    }
+    let secs = start.elapsed().as_secs_f64();
+    if let Some(d) = driver {
+        d.abort();
+    }
+
+    // 页面那头每一步的时刻：第一个是绝对时间，后面是逐步的间隔。
+    let raw = host
+        .evaluate("__t[0]+';'+__t.map((t,i)=>i?t-__t[i-1]:0).join(',')")
+        .await
+        .expect("取页面时间线");
+    host.stop_screencast().await;
+    let (t0, deltas) = raw.split_once(';').expect("时间线格式");
+    let mut ticks: Vec<f64> = Vec::new();
+    let mut t: f64 = t0.parse().expect("起点");
+    for d in deltas.split(',') {
+        t += d.parse::<f64>().unwrap_or(0.0);
+        ticks.push(t);
+    }
+
+    // 解条码：每格 20 CSS 像素宽，取格子中心那一点的亮度。
+    //
+    // 两条条码。左上角固定的那条是页面动画帧的序号（上面说的）；它右边
+    // 跟着内容一起滚的那条"标尺"每 14 像素一行、编着行号 —— 滚轮每次
+    // 滚 14 像素，所以帧顶上露出第几行，就是第几次滚轮输入已经上了屏。
+    // 后者量的是 **输入 → 画面** 的全程，前者只量画面这一半。
+    let sent = sent.lock().expect("锁").clone();
+    let mut reach: Vec<f64> = Vec::new();
+    let mut next_input = 0usize;
+    let mut lat: Vec<f64> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut bytes = 0usize;
+    let mut widths: Vec<f64> = Vec::new();
+    for (at, data) in &frames {
+        bytes += data.len();
+        let Ok(img) = image::load_from_memory(data) else {
+            continue;
+        };
+        let img = img.to_luma8();
+        widths.push(f64::from(img.width()));
+        let k = f64::from(img.width()) / f64::from(w);
+        let mut n = 0usize;
+        for i in 0..16 {
+            let x = ((10.0 + 20.0 * i as f64) * k) as u32;
+            let y = (10.0 * k) as u32;
+            if img.get_pixel(x.min(img.width() - 1), y.min(img.height() - 1)).0[0] > 127 {
+                n |= 1 << i;
+            }
+        }
+        if let Some(t) = ticks.get(n) {
+            lat.push(at - t);
+            seen.insert(n);
+        }
+        if wheel {
+            let mut row = 0usize;
+            for i in 0..16 {
+                let x = ((350.0 + 20.0 * i as f64) * k) as u32;
+                let y = (7.0 * k) as u32;
+                if img.get_pixel(x.min(img.width() - 1), y.min(img.height() - 1)).0[0] > 127 {
+                    row |= 1 << i;
+                }
+            }
+            // 这一帧露出第 row 行 = 前 row 次输入都已经上屏。还没记过延迟的
+            // 那几次，第一次看见它们生效就是这一帧。
+            while next_input < row.min(sent.len()) {
+                reach.push(at - sent[next_input]);
+                next_input += 1;
+            }
+        }
+    }
+
+    let pct = |v: &mut Vec<f64>, p: f64| -> f64 {
+        if v.is_empty() {
+            return f64::NAN;
+        }
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[((v.len() - 1) as f64 * p).round() as usize]
+    };
+    let mut gaps: Vec<f64> = frames.windows(2).map(|p| p[1].0 - p[0].0).collect();
+    // 最长的几次停顿出现在什么时候（相对第一帧）。卡在开头还是散在中间，
+    // 指向的原因完全不同。
+    let mut stalls: Vec<(f64, f64)> = frames
+        .windows(2)
+        .map(|p| (p[1].0 - p[0].0, p[0].0 - frames[0].0))
+        .collect();
+    stalls.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let stalls: Vec<String> = stalls
+        .iter()
+        .take(3)
+        .map(|(gap, at)| format!("{gap:.0}ms@{at:.0}"))
+        .collect();
+    let n = frames.len().max(1);
+    println!(
+        "── 滚动基准 {spec}，后台页 {bg}，{} ──",
+        if wheel { "滚轮输入" } else { "页面自己滚" }
+    );
+    println!("页面动画帧      {:6.1} /s", ticks.len() as f64 / secs);
+    println!("宿主收到的帧    {:6.1} /s", frames.len() as f64 / secs);
+    println!("其中不重复的帧  {:6.1} /s", seen.len() as f64 / secs);
+    println!(
+        "平均每帧        {:6.0} KB，帧宽中位 {:.0} 像素",
+        bytes as f64 / n as f64 / 1024.0,
+        pct(&mut widths, 0.5)
+    );
+    println!(
+        "帧间隔 ms       中位 {:.1}  95% {:.1}  最大 {:.1}",
+        pct(&mut gaps, 0.5),
+        pct(&mut gaps, 0.95),
+        pct(&mut gaps, 1.0)
+    );
+    println!("最长的停顿      {}", stalls.join("  "));
+    println!(
+        "延迟 ms         中位 {:.1}  95% {:.1}  最大 {:.1}",
+        pct(&mut lat, 0.5),
+        pct(&mut lat, 0.95),
+        pct(&mut lat, 1.0)
+    );
+    if wheel {
+        println!(
+            "输入→画面 ms    中位 {:.1}  95% {:.1}  最大 {:.1}（{} 次输入里 {} 次上了屏）",
+            pct(&mut reach, 0.5),
+            pct(&mut reach, 0.95),
+            pct(&mut reach, 1.0),
+            sent.len(),
+            reach.len()
+        );
     }
 }

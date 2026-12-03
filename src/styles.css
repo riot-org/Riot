@@ -2781,6 +2781,10 @@ html[data-host='web'] body {
      而这个面板存在的前提就是"两边看的是同一个东西"。
      canvas 是替换元素，object-fit 对它和对 img 一样有效。 */
   object-fit: contain;
+  /* 比例对不上时居中（object-position 的默认值，写出来是为了钉住它）。
+     Web 模式下画面是桌面屏的比例，竖条面板里它比画面区矮，上下各空一条。
+     `[约束]` 点击换算（BrowserPanel 的 toPage）按同一个位置算，要一起改。 */
+  object-position: center;
   display: block;
   user-select: none;
 }

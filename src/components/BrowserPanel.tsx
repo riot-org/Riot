@@ -215,9 +215,9 @@ export function BrowserPanel({
    * 尤其难归因：内容、比例、点击位置全对，看起来只像是画质差。
    *
    * Web 模式下宽度不跟面板，钉在 WEB_WIDTH 上；高度按面板比例折算，
-   * 帧和画面区同比例，contain 缩放后正好铺满、不留边。高度有上下限
-   * （见 WEB_MAX_HEIGHT 的说明），顶到限之后比例对不上的部分由
-   * contain 留边，坐标换算在 toPage 里按内容矩形做，不受影响。
+   * 但不超过桌面屏的比例（见 WEB_MAX_HEIGHT 的说明）。面板比那更高时
+   * 画面铺满宽度、上下居中留空；坐标换算在 toPage 里按内容矩形做，
+   * 不受影响。
    */
   useEffect(() => {
     const view = viewRef.current;
@@ -240,7 +240,11 @@ export function BrowserPanel({
             Math.max(WEB_MIN_HEIGHT, Math.round((vh / vw) * WEB_WIDTH)),
           )
         : vh;
-      const key = `${width}x${height}@${scale}`;
+      // `[约束]` 画面区尺寸也要进去重的 key。Web 模式下视口宽钉死、高度常常
+      // 顶在上限，面板拖宽拖窄时前三个数一个都不变 —— 不带 vw/vh 就不会
+      // 再上报，而宿主的推流上限和渲染密度都是按画面区算的，会一直停在
+      // 旧面板的值上（拖宽了糊，拖窄了白渲染）。自适应模式下两组数相等。
+      const key = `${width}x${height}@${scale}/${vw}x${vh}`;
       if (key === last) return;
       last = key;
       void browserResize(sessionId, width, height, scale, vw, vh).catch(() => {});
@@ -295,6 +299,10 @@ export function BrowserPanel({
    * 两者在帧和面板同比例时重合（自适应模式的常态），但 Web 模式下帧是
    * 桌面比例、面板是竖条，contain 会居中留边 —— 按元素框算的话，留边
    * 越宽点击偏得越多。
+   *
+   * `[约束]` 内容矩形的位置要和样式里的 `object-position: center` 对齐：
+   * 两个方向都居中。两边各算各的话，画面在一处、点击按另一处算，整页的
+   * 点击都偏出半条留边。
    */
   const toPage = useCallback((e: { clientX: number; clientY: number }): {
     x: number;
@@ -961,14 +969,20 @@ const WEB_WIDTH = 1280;
 /**
  * Web 模式视口高度的上下限（CSS 像素）。
  *
- * 高度跟着面板比例折算，好让帧与画面区同比例、缩放后正好铺满。但渲染
- * 表面是 宽×高×密度 的位图:竖条面板能折算出几千像素的高度，内存和
- * 每一帧的 JPEG 编码都跟着翻倍，还会顶穿 screencast 的物理像素上限
- * （见宿主 start_screencast，Retina 下 1500×2 正好贴着 3000）。顶到
- * 限之后比例对不上的部分由 contain 留边，点击换算见 toPage。
+ * 上限 800 = 1280×800，常见的 16:10 桌面屏。面板比它更扁时高度跟着面板
+ * 比例折算（像一个没最大化的浏览器窗口），帧与画面区同比例、正好铺满。
+ *
+ * `[取舍]` 面板比 16:10 更高时**不再**跟着面板拉高，停在 800：画面铺满
+ * 宽度、上下居中，两头留空。跟着拉的话，竖条面板折算出的是 1280×1900
+ * 这种竖屏视口 —— 没有哪块桌面屏长这样，`100vh` 的首屏被拉成一大片
+ * 留白，用户和模型看到的都不是"桌面版长什么样"，而那正是这个模式存在
+ * 的理由。（之前的上限是 1500，同样会顶到，表现是画面上下各一条空边。）
+ *
+ * 下限挡的是又宽又扁的面板：折算出两三百像素高的视口，页面没法看。
+ * 顶到下限后左右留边，点击换算见 toPage。
  */
 const WEB_MIN_HEIGHT = 600;
-const WEB_MAX_HEIGHT = 1500;
+const WEB_MAX_HEIGHT = 800;
 
 /** DOM 的 MouseEvent.button（0/1/2）→ CDP 认的名字。 */
 function mouseButton(b: number): string {

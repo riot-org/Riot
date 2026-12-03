@@ -120,7 +120,8 @@ pub fn open_tab(tab: TabId) {
     );
 }
 
-/// 合成器出帧的上限（fps）:跟显示器里最快的那块走，探测不到按 60。
+/// 合成器出帧的上限（fps）:跟显示器的刷新率走，但不超过 [`MAX_FPS`]，
+/// 探测不到按 60。
 ///
 /// `[约束]` 不能留 `BrowserSettings` 的默认值 0（= CEF 默认的 30）。
 /// 离屏渲染的合成器按这个节奏出帧，30 意味着滚动和动画天生一秒 30 格 ——
@@ -129,18 +130,39 @@ pub fn open_tab(tab: TabId) {
 ///
 /// 每次开页现查，不缓存:外接屏插拔之后新开的页自动拿到新值。
 ///
-/// 钳到 30..=240:240 是 CEF 认的上限;下限挡的是 24Hz 投影仪这类
-/// 特殊显示器 —— 面板滚动不该被它拖回一格一格的年代。
+/// 下限 30 挡的是 24Hz 投影仪这类特殊显示器 —— 面板滚动不该被它拖回
+/// 一格一格的年代。
 fn frame_rate() -> i32 {
-    display_refresh_rate().unwrap_or(60).clamp(30, 240)
+    display_refresh_rate().unwrap_or(60).clamp(30, MAX_FPS)
 }
+
+/// 出帧上限的封顶。
+///
+/// `[取舍]` 不跟着 120Hz 的屏上到 120。画面要过"抓帧 → 编 JPEG → 跨进程"
+/// 这条链才到面板，它在 Retina 尺寸下接不住 120:实测（M4，700×900@2×，
+/// 页面持续滚动）合成器出 120 帧，到宿主只剩 97，被丢的那两成让帧间隔在
+/// 8ms 和 17ms 之间跳，延迟中位数 16ms；封到 60 之后一帧不丢、间隔稳在
+/// 16.7ms，延迟反而降到 12.6ms —— 管线不再被自己消化不了的帧堵着。
+/// 人眼对忽快忽慢比对帧数敏感，稳的 60 比抖的 97 顺。
+///
+/// 画面改走视频流或共享纹理之后这个数可以放开；基准在宿主的
+/// `browser_e2e` 里（`基准_滚动时的出帧率和延迟`），改之前先量。
+const MAX_FPS: i32 = 60;
+
+/// 后台页（见 [`Command::Pace`]）的合成器帧率。
+///
+/// `[取舍]` 降速而不是 `was_hidden`。隐藏会让页面的 `visibilityState` 变成
+/// hidden、rAF 完全停掉 —— 模型读后台页的结构、等它加载完都还要它是一张
+/// 正常活着的页面。每秒几帧足够页面把自己的状态推进下去，而一张全屏动画
+/// 的后台页从每秒几十次合成降到这个数，前台几乎感觉不到它。
+const BACKGROUND_FPS: i32 = 4;
 
 /// 在线显示器里最高的当前刷新率（Hz）。探测不到回 `None`。
 ///
 /// `[取舍]` 取所有显示器的最大值，而不是"面板此刻在哪块屏"。窗口在哪
-/// 只有主应用知道，而且随时会被拖走;上限宁高勿低 —— 合成器只在内容
-/// 变化时才真的出帧，上限高于所在屏的代价是滚动时多编几帧 JPEG，
-/// 低了则是 120Hz 屏上永远只有一半的格数。
+/// 只有主应用知道，而且随时会被拖走;在 [`MAX_FPS`] 以内宁高勿低 ——
+/// 合成器只在内容变化时才真的出帧，上限高于所在屏的代价是滚动时多编
+/// 几帧 JPEG，低了则是画面永远比屏幕能给的少几格。
 #[cfg(target_os = "macos")]
 fn display_refresh_rate() -> Option<i32> {
     // maximumFramesPerSecond 对可变刷新率的屏（ProMotion）报的是上限
@@ -316,6 +338,7 @@ fn run_on_ui(cmd: Command) {
         Command::CloseTab { tab }
         | Command::Navigate { tab, .. }
         | Command::Resize { tab, .. }
+        | Command::Pace { tab, .. }
         | Command::Cdp { tab, .. } => tab,
         Command::OpenTab { .. } | Command::Shutdown => unreachable!("上面处理过了"),
     };
@@ -366,6 +389,17 @@ fn run_on_ui(cmd: Command) {
                 // resize 后若抓拍器错过了那一帧（cef#3826），没有新的合成
                 // 提交它就再也不出帧。
                 host.invalidate(PaintElementType::VIEW);
+            }
+        }
+
+        Command::Pace { background, .. } => {
+            if let Some(host) = browser.host() {
+                // 回前台时现查一次刷新率，理由同 open_tab：外接屏可能刚插拔过。
+                host.set_windowless_frame_rate(if background {
+                    BACKGROUND_FPS
+                } else {
+                    frame_rate()
+                });
             }
         }
 

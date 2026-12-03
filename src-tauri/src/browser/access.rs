@@ -31,7 +31,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -41,6 +41,7 @@ use riot_protocol::browser::{
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::time::Instant;
 
 use super::{Browser, Tab, ops};
 
@@ -50,6 +51,32 @@ use super::{Browser, Tab, ops};
 /// browser —— 那是毫秒级的事。等太久的话，一次偶发失败会让"新建标签页"
 /// 这个按钮僵住半分钟。
 const TAB_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 滚动手势里相邻两次输入最多隔多久还算"同一段"。见 [`Scrolling`]。
+///
+/// 面板按帧合并滚轮事件，连续滚动时每 16ms 左右来一次；鼠标滚轮一格一格
+/// 慢慢拨则隔得远得多。100ms 把这两种分开。
+const SCROLL_GAP: Duration = Duration::from_millis(100);
+
+/// 连着来几次滚动输入才算"在持续滚"。见 [`Scrolling`]。
+const SCROLL_STREAK: u32 = 3;
+
+/// 滚动停下多久之后把清晰度补回来。
+///
+/// 短了的话触控板惯性滚动的尾巴上会来回切（事件越来越稀），长了则是停下
+/// 之后画面糊着的时间。200ms 压在"刚好察觉不到在等"的边上。
+const SCROLL_QUIET: Duration = Duration::from_millis(200);
+
+/// 持续滚动时一帧的像素预算。见 [`motion_cast`]。
+///
+/// 实测（M4，60fps，Retina 上 700×900 的面板）一帧从 250 万像素降到这个数：
+/// JPEG 从 237KB 到 95KB，抓帧 + 编码 + 传到宿主每帧少 5~6ms。面板那头
+/// 解码、上屏的耗时同样跟着像素数走，但那一段在 webview 里，基准量不到。
+const MOTION_PIXELS: f64 = 700_000.0;
+
+/// 降清晰度至少要把边长缩到原来的 1/1.4（像素数减半）才值得切。
+/// 省不到这么多的话，换来的只是停下时糊→清的那一下跳变。
+const MOTION_MIN_SHRINK: f64 = 1.4;
 
 /// 页面自己要求开页时，标签页总数的上限。见 [`HostBrowser::open_popup`]。
 ///
@@ -226,6 +253,58 @@ struct Tabs {
     scratch: HashSet<TabId>,
 }
 
+/// 用户是不是正在面板里**持续**滚动。推流据此临时降清晰度。
+///
+/// `[取舍]` 滚动中按低分辨率出帧，停下再补一张清晰的。一帧从页面到面板
+/// 要过抓帧、JPEG 编码、跨进程、解码，每一步的耗时都跟像素数走；滚动时
+/// 整屏都在变，这条链的延迟就是"手动了、画面过一会儿才动"的那一截。
+/// 而运动中的文字本来就看不清 —— 拿看不出来的清晰度换看得出来的跟手。
+///
+/// `[约束]` 只认用户的滚动输入，不看"页面是不是在出帧"。一个转圈的
+/// 加载图标、一段自动播放的视频都会让页面一直出帧，按出帧判的话那种页面
+/// 永远糊着。
+///
+/// `[约束]` 要连着来几次才算（[`SCROLL_STREAK`]）。鼠标滚轮慢慢拨是一格
+/// 一停，每格都切一次的话画面是"糊一下、清一下"地闪 —— 那种滚法每一步
+/// 都是停下来看的，要的恰恰是清晰。触控板和快速拨轮的事件是连着来的，
+/// 第三次输入（三十几毫秒后）就进来了。
+#[derive(Default)]
+struct Scrolling {
+    /// 最近一次滚动输入。
+    last: Option<Instant>,
+    /// 这一段里连着来了几次。
+    streak: u32,
+    /// 推流此刻是不是按低清晰度在出。
+    low: bool,
+}
+
+impl Scrolling {
+    /// 记一次滚动输入。回"该切到低清晰度了"—— 只在跨过门槛的那一次为真。
+    fn note(&mut self, now: Instant) -> bool {
+        let same = self
+            .last
+            .is_some_and(|l| now.saturating_duration_since(l) <= SCROLL_GAP);
+        self.streak = if same { self.streak.saturating_add(1) } else { 1 };
+        self.last = Some(now);
+        if self.low || self.streak < SCROLL_STREAK {
+            return false;
+        }
+        self.low = true;
+        true
+    }
+
+    /// 什么时候算停下。没在低清晰度上就是 `None`。
+    fn settles_at(&self) -> Option<Instant> {
+        (self.low).then(|| self.last.map(|l| l + SCROLL_QUIET)).flatten()
+    }
+
+    /// 回到正常清晰度。
+    fn settle(&mut self) {
+        self.low = false;
+        self.streak = 0;
+    }
+}
+
 /// 最近一次快照的编号表连同它的元数据:是在哪个标签页拍的、当时的文档
 /// 令牌（判断页面之后有没有重载）、以及编号 → 元素的映射。
 type SnapRefs = (TabId, Option<f64>, HashMap<u32, ops::SnapRef>);
@@ -272,6 +351,13 @@ pub struct HostBrowser {
     /// 滚动就有肉眼可见的延迟。模型截图走另一条（整页 PNG/JPEG），
     /// 不受这个上限影响。`None` = 还没收到面板尺寸，用兜底值。
     cast: Mutex<Option<(u32, u32)>>,
+    /// 持续滚动时的推流上限（见 [`Scrolling`]、[`motion_cast`]）。`None` =
+    /// 这块面板降了也省不了多少，滚动时不切。
+    cast_low: Mutex<Option<(u32, u32)>>,
+    /// 用户是不是正在持续滚动。
+    ///
+    /// 用 std 的锁：每次滚轮输入都要碰它，临界区只有几条赋值，不跨 await。
+    scrolling: std::sync::Mutex<Scrolling>,
     /// 「没有页就开一页」这件事的互斥锁。
     ///
     /// `[约束]` 检查和创建之间不能有别人插进来。两个并发调用都看到"一页都
@@ -353,6 +439,8 @@ impl HostBrowser {
             streaming: Arc::default(),
             view: Mutex::default(),
             cast: Mutex::default(),
+            cast_low: Mutex::default(),
+            scrolling: std::sync::Mutex::default(),
             ensuring: Mutex::default(),
             snap_refs: Mutex::default(),
             taps: Arc::default(),
@@ -822,13 +910,49 @@ impl HostBrowser {
         // 而"在后台开"这个动作的全部意义就是不打断当前这一页。
         if show {
             self.stream(b, id).await;
+        } else {
+            // 开在后台的页一出生就按后台的节奏走，不等它先满帧率跑一阵。
+            let _ = b.send(&Command::Pace {
+                tab: id,
+                background: true,
+            });
         }
         self.ping_tabs().await;
         Ok(id)
     }
 
+    /// 当前页换成了 `tab`：它回到满帧率，原来那一页降到后台节奏。
+    ///
+    /// 见 [`Command::Pace`]。"当前页"按 `streaming` 认 —— 面板关着时它记的
+    /// 也是"该推哪一页"，正好是会话的活动页。面板关着也照样调：模型的工具
+    /// 作用在活动页上，它得是一张正常出帧的页面。
+    ///
+    /// `[约束]` 要在 [`Self::stream`] 改写 `streaming` **之前**调，否则
+    /// 看不到原来是哪一页。
+    async fn pace(&self, b: &Arc<Browser>, tab: TabId) {
+        let prev = *self.streaming.lock().await;
+        if prev == Some(tab) {
+            return;
+        }
+        // 原来那一页可能正是刚关掉的（关页之后顺位接替走的也是这条路）。
+        // 对一个已经不在的号发命令，子进程会报一条"标签页不存在"的噪音。
+        if let Some(old) = prev
+            && self.tabs.lock().await.order.contains(&old)
+        {
+            let _ = b.send(&Command::Pace {
+                tab: old,
+                background: true,
+            });
+        }
+        let _ = b.send(&Command::Pace {
+            tab,
+            background: false,
+        });
+    }
+
     /// 把画面切到某一页。面板没开着就什么都不做。
     async fn stream(&self, b: &Arc<Browser>, tab: TabId) {
+        self.pace(b, tab).await;
         if self.frames.lock().await.is_none() {
             // 没人看。记下该推哪页，等面板打开时再真的开 —— 那时候
             // start_screencast 会照这个值开。
@@ -848,7 +972,7 @@ impl HostBrowser {
                 .await;
         }
         *cur = Some(tab);
-        let params = screencast_params(self.cast_max().await);
+        let params = screencast_params(self.cast_now().await);
         if let Err(e) = b.cdp(tab, "Page.startScreencast", params).await {
             tracing::warn!(error = %e, tab, "开 screencast 失败");
         }
@@ -873,7 +997,7 @@ impl HostBrowser {
         b.cdp(
             tab,
             "Page.startScreencast",
-            screencast_params(self.cast_max().await),
+            screencast_params(self.cast_now().await),
         )
         .await
         .map_err(|e| BrowserUnavailable(e.to_string()))?;
@@ -897,7 +1021,7 @@ impl HostBrowser {
         let Some(tab) = *self.streaming.lock().await else {
             return;
         };
-        let params = screencast_params(self.cast_max().await);
+        let params = screencast_params(self.cast_now().await);
         if let Err(e) = b.cdp(tab, "Page.startScreencast", params).await {
             tracing::warn!(error = %e, tab, "补发一帧失败");
         }
@@ -943,6 +1067,9 @@ impl HostBrowser {
 
     /// `view_w` / `view_h` 是面板画面区的 CSS 像素。screencast 按它 × 密度
     /// 封顶，页面视口仍是 `width` × `height`（Web 模式的 1280）。
+    ///
+    /// `scale` 是屏幕密度；页面实际按多大密度渲染由 [`render_scale`] 折算
+    /// （画面被缩小显示时用不着满密度），推流上限仍按屏幕密度算。
     pub async fn resize_view(
         &self,
         width: i32,
@@ -953,6 +1080,9 @@ impl HostBrowser {
     ) -> Result<(), BrowserUnavailable> {
         let b = self.get().await?;
         let cast = cast_size(view_w, view_h, scale);
+        let screen = scale;
+        let scale = render_scale(width, height, scale, view_w, view_h);
+        let low = motion_cast(width, height, scale, cast, screen);
         let changed = {
             // 锁的顺序必须是 tabs → view，和 spawn_tab 一致 —— 反过来会死锁。
             // 两者都持着 tabs 做完"记下尺寸"和"发给已有的页"，正在创建的那一页
@@ -961,6 +1091,7 @@ impl HostBrowser {
             *self.view.lock().await = Some((width, height, scale));
             let old = *self.cast.lock().await;
             *self.cast.lock().await = Some(cast);
+            *self.cast_low.lock().await = low;
             for &tab in &tabs.order {
                 b.send(&Command::Resize {
                     tab,
@@ -976,15 +1107,107 @@ impl HostBrowser {
         // 推流上限变了要重开 screencast，否则 Web 模式一直按 2560 宽出
         // JPEG。CDP 没有"改参数"，再发一次 start 会换掉当前会话。
         if recast && let Some(tab) = *self.streaming.lock().await {
-            let _ = b
-                .cdp(tab, "Page.startScreencast", screencast_params(cast))
-                .await;
+            let params = screencast_params(self.cast_now().await);
+            let _ = b.cdp(tab, "Page.startScreencast", params).await;
         }
         Ok(())
     }
 
+    /// 静止时的推流上限：面板的物理像素。
     async fn cast_max(&self) -> (u32, u32) {
         self.cast.lock().await.unwrap_or(CAST_FALLBACK)
+    }
+
+    /// 此刻该按多大推流：持续滚动中用低清晰度的上限，否则是 [`Self::cast_max`]。
+    ///
+    /// 开推流、切页、补帧、改尺寸都走这一个，滚动中途发生这些事才不会把
+    /// 清晰度悄悄切回去（或者停下之后忘了切回来）。
+    async fn cast_now(&self) -> (u32, u32) {
+        let low = self
+            .scrolling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .low;
+        if low && let Some(low) = *self.cast_low.lock().await {
+            return low;
+        }
+        self.cast_max().await
+    }
+
+    /// 面板上来了一次滚动输入。持续滚起来之后把推流降到低清晰度，并安排
+    /// 停下之后补回来。见 [`Scrolling`]。
+    async fn note_scroll(&self, b: &Arc<Browser>) {
+        let enter = self
+            .scrolling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .note(Instant::now());
+        if !enter {
+            return;
+        }
+        // 没人看、或者这块面板降了也省不了多少：标记撤回，什么都不切。
+        let low = *self.cast_low.lock().await;
+        let watching = self.frames.lock().await.is_some();
+        let tab = *self.streaming.lock().await;
+        let (Some(low), true, Some(tab)) = (low, watching, tab) else {
+            self.scrolling
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .settle();
+            return;
+        };
+        // 对正在推的页重发 start 只换参数，抓拍器不重启（和改面板尺寸时
+        // 是同一招）。不等响应：这条排在滚轮事件前面，等它就是让滚动晚一拍。
+        let _ = b.cdp_no_wait(tab, "Page.startScreencast", screencast_params(low));
+
+        // 停下之后补清晰度。每次醒来看一眼最近一次输入：手势还在继续就
+        // 接着睡到新的期限，不为每次输入各起一个任务。
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            loop {
+                let Some(host) = me.upgrade() else { return };
+                let due = host
+                    .scrolling
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .settles_at();
+                match due {
+                    Some(due) if Instant::now() < due => {
+                        drop(host);
+                        tokio::time::sleep_until(due).await;
+                    }
+                    _ => {
+                        host.settle_scroll().await;
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// 滚动停下了：推流回到面板的物理像素，页面立刻补一张清晰的帧。
+    ///
+    /// `[约束]` 标记无论如何都要清。面板在滚动中途关掉、浏览器恰好崩了，
+    /// 这里都发不出命令 —— 标记留着的话，下一次开推流会一直按低清晰度出，
+    /// 而没有任何东西再来把它切回去。
+    async fn settle_scroll(&self) {
+        self.scrolling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle();
+        if self.frames.lock().await.is_none() {
+            return;
+        }
+        let Some(b) = self.live().await else {
+            return;
+        };
+        let Some(tab) = *self.streaming.lock().await else {
+            return;
+        };
+        // 重发 start 会马上吐出一帧（见 refresh_screencast），页面这时已经
+        // 不动了也能拿到那张清晰的。
+        let params = screencast_params(self.cast_max().await);
+        let _ = b.cdp_no_wait(tab, "Page.startScreencast", params);
     }
 
     /// 面板"取件"：把面板里的一个坐标命中测试成元素的选择器 + 描述。
@@ -1041,6 +1264,9 @@ impl HostBrowser {
     /// 分辨不出和真人操作的区别。
     pub async fn send_input(&self, input: Input) -> Result<(), BrowserUnavailable> {
         let (b, tab) = self.active().await?;
+        if matches!(input, Input::Scroll { .. }) {
+            self.note_scroll(&b).await;
+        }
         let calls: Vec<(&str, serde_json::Value)> = match input {
             Input::Click { x, y, button } => vec![
                 (
@@ -2250,6 +2476,72 @@ fn cast_size(view_w: i32, view_h: i32, scale: f32) -> (u32, u32) {
     (w.clamp(80, CAST_FALLBACK.0), h.clamp(80, CAST_FALLBACK.1))
 }
 
+/// 页面的渲染密度：屏幕密度封顶，画面缩小显示时按"显示得下"的量给。
+///
+/// `[约束]` 不能无条件用屏幕密度。Web 模式视口钉在 1280 宽，面板常常只有
+/// 四五百宽：按 2× 渲染是 2560 宽的表面，推流时再缩回面板的一千来个物理
+/// 像素 —— 多出来的像素全在缩小时丢掉，而光栅化、合成、抓帧都按那块大
+/// 表面付费。现象是 Web 模式滚动明显比自适应模式卡，同一个页面、同一块
+/// 面板。按 1× 渲染的 1280 像素已经铺得满，渲染量是四分之一。
+///
+/// `shrink` 是 contain 缩放比（画面区 ÷ 视口，取短边）。不缩小（自适应模式
+/// 两者相等，或面板比视口还大）就原样用屏幕密度 —— 那时每个物理像素都
+/// 用得上。
+///
+/// `[取舍]` 向上取到 0.5 一档，而不是用算出来的精确值。面板拖一下比例就
+/// 变一点，精确值意味着每次拖动都换一个 1.37 之类的密度：整页重新光栅化，
+/// 而且非常规密度下页面的 1px 边线容易忽粗忽细。向上取保证不比显示需要
+/// 的少（不糊），代价是最多多渲染半档。下限 1 和子进程的密度下限一致。
+fn render_scale(width: i32, height: i32, scale: f32, view_w: i32, view_h: i32) -> f32 {
+    let shrink = (view_w.max(1) as f32 / width.max(1) as f32)
+        .min(view_h.max(1) as f32 / height.max(1) as f32);
+    if shrink >= 1.0 || !scale.is_finite() {
+        return scale;
+    }
+    let screen = scale.clamp(1.0, 3.0);
+    ((screen * shrink * 2.0).ceil() / 2.0).clamp(1.0, screen)
+}
+
+/// 持续滚动时的推流上限。`None` = 不值得切。
+///
+/// 把一帧的像素数压到 [`MOTION_PIXELS`] 上下。先算出静止时一帧实际多大
+/// （渲染表面按比例缩进 `cast`，不放大），再按预算折一个缩小倍数。
+///
+/// `[约束]` 缩小倍数不超过屏幕密度 —— 也就是最低降到"面板的每个 CSS 像素
+/// 一个帧像素"。再往下，文字在运动里也认不出来了；而普通屏（密度 1）上
+/// 这条让它整个不生效：那里一帧本来就不大，降了只剩模糊。
+///
+/// `[取舍]` 倍数不到 [`MOTION_MIN_SHRINK`] 就不切。Web 模式的窄面板是典型：
+/// 页面按 1× 渲染后一帧才一百万像素，再降省不了几毫秒，却要付停下时
+/// "糊 → 清"的那一下跳变。
+fn motion_cast(
+    width: i32,
+    height: i32,
+    render: f32,
+    cast: (u32, u32),
+    screen: f32,
+) -> Option<(u32, u32)> {
+    if !render.is_finite() || !screen.is_finite() {
+        return None;
+    }
+    let (sw, sh) = (
+        f64::from(width.max(1)) * f64::from(render),
+        f64::from(height.max(1)) * f64::from(render),
+    );
+    let fit = (f64::from(cast.0) / sw).min(f64::from(cast.1) / sh).min(1.0);
+    let (fw, fh) = (sw * fit, sh * fit);
+    let shrink = (fw * fh / MOTION_PIXELS)
+        .sqrt()
+        .min(f64::from(screen.clamp(1.0, 3.0)));
+    if shrink < MOTION_MIN_SHRINK {
+        return None;
+    }
+    Some((
+        ((fw / shrink).round() as u32).max(80),
+        ((fh / shrink).round() as u32).max(80),
+    ))
+}
+
 /// screencast 的参数。开页、切页、改推流上限都用这一套。
 fn screencast_params((max_width, max_height): (u32, u32)) -> serde_json::Value {
     serde_json::json!({
@@ -2477,6 +2769,87 @@ mod tests {
             serde_json::from_value::<Input>(case.clone())
                 .unwrap_or_else(|e| panic!("{case} 解析失败：{e}"));
         }
+    }
+
+    /// Web 模式下面板比视口窄，渲染密度要跟着降，推流上限不能跟着降。
+    ///
+    /// 两头都是真实出过的问题：密度不降，Web 模式按 2560 宽渲染再缩回
+    /// 一千像素，滚动比自适应模式卡一截；推流上限跟着密度一起降，面板上
+    /// 的画面就只有一半的物理像素，糊。
+    #[test]
+    fn 缩小显示时渲染密度按显示得下的量给() {
+        // Retina 上 1280 宽的页面缩进 500 宽的面板：屏幕上只有 1000 个物理
+        // 像素，1× 渲染出的 1280 已经够。
+        assert_eq!(render_scale(1280, 1500, 2.0, 500, 900), 1.0);
+        // 面板宽一些：需要 1.25×，向上取到 1.5 这一档。
+        assert_eq!(render_scale(1280, 1440, 2.0, 800, 900), 1.5);
+        // 接近原尺寸就回到屏幕密度，不能糊。
+        assert_eq!(render_scale(1280, 800, 2.0, 1100, 688), 2.0);
+        // 高度顶到下限的宽扁面板：短边是高，按它算。
+        assert_eq!(render_scale(1280, 600, 2.0, 1200, 300), 1.0);
+        // 推流上限始终是面板的物理像素，和渲染密度无关。
+        assert_eq!(cast_size(500, 900, 2.0), (1000, 1800));
+    }
+
+    /// 持续滚动时推流降到多大，以及哪些面板不降。
+    #[test]
+    fn 滚动时的推流上限按像素预算折() {
+        // Retina 上 700×900 的自适应面板：静止 1400×1800（250 万像素），
+        // 滚动时压到 70 万上下，比例不变。
+        let (w, h) = motion_cast(700, 900, 2.0, (1400, 1800), 2.0).expect("该降");
+        assert!((690_000..=710_000).contains(&(w * h)), "{w}x{h}");
+        assert!((w as f64 / h as f64 - 700.0 / 900.0).abs() < 0.01);
+        // 大面板：按预算要缩 2.6 倍，但最多缩到屏幕密度（每个 CSS 像素
+        // 一个帧像素），再低文字就认不出了。
+        assert_eq!(
+            motion_cast(1200, 1000, 2.0, (2400, 2000), 2.0),
+            Some((1200, 1000))
+        );
+        // 普通屏：一帧本来就是 1×，不降。
+        assert_eq!(motion_cast(1200, 900, 1.0, (1200, 900), 1.0), None);
+        // Web 模式的窄面板：页面按 1× 渲染，一帧 1236×773 不到一百万像素，
+        // 省不了多少，不降。
+        assert_eq!(motion_cast(1280, 800, 1.0, (1236, 1832), 2.0), None);
+    }
+
+    /// 连着滚才降清晰度；一格一格慢慢拨不降。
+    #[test]
+    fn 持续滚动才切到低清晰度() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+
+        // 触控板：每帧一次。第三次跨过门槛，之后不重复报。
+        let mut s = Scrolling::default();
+        assert!(!s.note(ms(0)));
+        assert!(!s.note(ms(16)));
+        assert!(s.note(ms(33)), "连着三次该切了");
+        assert!(!s.note(ms(50)), "已经切过，不该再报一次");
+        assert_eq!(s.settles_at(), Some(ms(50) + SCROLL_QUIET));
+
+        // 停下之后回到正常，下一段手势重新数。
+        s.settle();
+        assert_eq!(s.settles_at(), None);
+        assert!(!s.note(ms(1000)));
+
+        // 鼠标滚轮慢慢拨：每格隔得比 SCROLL_GAP 远，永远数不到三。
+        let mut s = Scrolling::default();
+        for i in 0..10 {
+            assert!(!s.note(ms(i * 250)), "第 {i} 格不该切");
+        }
+        assert_eq!(s.settles_at(), None);
+    }
+
+    /// 不缩小显示的时候，密度原样用屏幕的。
+    ///
+    /// 自适应模式视口和画面区相等，走的就是这条 —— 这次改动不该碰到它。
+    #[test]
+    fn 不缩小显示时渲染密度就是屏幕密度() {
+        assert_eq!(render_scale(700, 900, 2.0, 700, 900), 2.0);
+        assert_eq!(render_scale(700, 900, 1.25, 700, 900), 1.25);
+        // 面板比视口还大（Web 模式开在宽屏上）：放大显示，更不能降。
+        assert_eq!(render_scale(1280, 800, 2.0, 1600, 1000), 2.0);
+        // 普通屏已经是下限，缩多少都还是 1。
+        assert_eq!(render_scale(1280, 1500, 1.0, 500, 900), 1.0);
     }
 
     #[test]
