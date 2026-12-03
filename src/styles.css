@@ -2014,11 +2014,47 @@ html[data-host='web'] body {
   }
 }
 
+/* 会话改名：就地编辑。行还是那一行 —— 选中态的底、同样的圆角，外加一圈
+   细描边说明"这一行正在改"；输入框自己透明、没有边，盒子和 .thread-label
+   一模一样，所以标题的字进出改名都不挪位置。
+   这两条要排在 .thread 的 hover / 焦点规则后面：同样的优先级，靠后者胜出
+   （输入框一直握着焦点，不压的话底色会掉回 hover 那一档）。 */
+.thread.renaming {
+  /* 两个孩子叠在同一格里：看不见的原标题定行高，输入框铺满它。 */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  background: var(--bg-nav-active);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.thread.renaming > * {
+  grid-area: 1 / 1;
+}
+
+/* 定高用的原标题（见 Sidebar 的 renderRow）。真标题是 button，行高被浏览器
+   重置成 normal；这里是 span，得自己写上，不然继承正文的 1.65 就不一样高了。 */
+.rename-sizer {
+  visibility: hidden;
+  line-height: normal;
+  overflow: hidden;
+}
+
 .rename-input {
-  margin: 0 6px 0 44px;
-  padding: 5px 8px;
-  font-size: 13px;
+  width: 100%;
+  min-width: 0;
+  /* 左边和 .thread-label 同一个缩进；右边没有 … 键了，留 10px 就够。
+     上下不留：高度由那一格撑，字在里面自己居中。 */
+  padding: 0 10px 0 28px;
+  border: none;
   border-radius: 8px;
+  background: transparent;
+  font-size: 13px;
+}
+
+/* 定时任务组里的一次运行：那一行多缩进一级（见上面的 .thread-group-runs）。 */
+.thread-group-runs .rename-input {
+  padding-left: 42px;
 }
 
 .sidebar-foot {
@@ -2965,6 +3001,13 @@ html[data-host='web'] body {
   /* 对话流、输入框、招呼页共用：列宽 ≥768 时被 720 上限吃掉，
      再窄才真正变成两侧留白。三块必须同一条，否则输入框和正文错轴。 */
   --chat-gutter: 24px;
+  /* 对话流往输入框底下多伸的一截：dock 的 8px 上内边距 + 输入框 20px 的
+     圆角。内容滚过去时是从输入框**背后**穿过去的 —— 裁切线藏在输入框
+     身后，上沿那 8px 和两个圆角里看到的都是内容。早先对话流在 dock 顶上
+     就被裁掉，内容和输入框之间横着一条页面底色，白底的组件滚到那里尤其
+     扎眼。用到它的三处（dock 的负边距、.thread-col 的底边距、回到底部的
+     位置）必须一起动：贴底时最后一条消息离输入框仍是 16px。 */
+  --dock-tuck: 28px;
 }
 
 /* 空会话：招呼语和输入框作为一组，在整列里略高于正中（Claude 同款）。
@@ -3142,7 +3185,8 @@ html[data-host='web'] body {
 .jump-bottom {
   position: absolute;
   left: 50%;
-  bottom: 14px;
+  /* 外壳的下缘伸进了输入框底下（见 .chat 的 --dock-tuck），把那一截让出来。 */
+  bottom: calc(14px + var(--dock-tuck, 0px));
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -3346,8 +3390,10 @@ html[data-host='web'] body {
   /* 对话流的垂直间距（原因见 .transcript）。border-box 下含在
      min-height 里，短会话不会因此多出 32px 滚动。
      devtools 里看到的内联 margin-bottom（0~1px）是 Transcript 的
-     snapColTop 在把列高凑成整数，不是这里的样式。 */
-  padding: 24px 0 8px;
+     snapColTop 在把列高凑成整数，不是这里的样式。
+     底边多出的 --dock-tuck 是压在输入框底下的那一截（见 .chat），
+     不补上的话贴底时最后一条消息会钻到输入框后面。 */
+  padding: 24px 0 calc(8px + var(--dock-tuck, 0px));
   /* 滚动容器的 flex 子项。shrink-0 防压缩（flex 子项默认会被压到容器高）。 */
   min-height: 100%;
   flex-shrink: 0;
@@ -4351,6 +4397,25 @@ html[data-host='web'] body {
 .composer-dock {
   flex-shrink: 0;
   padding: 8px var(--chat-gutter) 18px;
+  /* 压在对话流上面（见下一条）。flex 子项不用 position 也吃 z-index ——
+     特意不写 position: relative：那会把里面一众绝对定位浮层的包含块换成
+     dock。数值要高过对话流里带 z-index 的东西（表格钉住的首列、回到底部、
+     查找条），不然它们会从输入框上面透出来；dock 自己的上拉菜单在这层
+     里面，照旧盖过它们。 */
+  z-index: calc(var(--z-panel) + 1);
+  /* dock 四周的留白不接鼠标：叠在对话流上的那 8px 里，底下的内容照常能
+     点、能滚。 */
+  pointer-events: none;
+}
+
+.composer-dock > * {
+  pointer-events: auto;
+}
+
+/* 有对话时 dock 往上叠 --dock-tuck，对话流从输入框背后穿过去（见 .chat）。
+   空会话里 dock 上面是招呼语，不叠。 */
+.transcript-shell + .composer-dock {
+  margin-top: calc(-1 * var(--dock-tuck));
 }
 
 .composer-dock .composer-wrap {
@@ -4370,13 +4435,21 @@ html[data-host='web'] body {
 /* ── 状态托盘（输入框正上方，见 composer/StatusTray）────────────
    像一张贴在输入框顶上的标签页：左右各缩进 18px（避开输入框 20px 的
    圆角，底边落在输入框平直的上沿上），只有上面两个角是圆的，底边不画
-   线，和输入框连成一体。margin-bottom 抵掉 .composer-wrap 的 4px 间距。 */
+   线，和输入框连成一体。margin-bottom 抵掉 .composer-wrap 的 4px 间距。
+
+   两侧各投一块页面底色（不占布局），把缩进出来的那两条 18px 垫实：对话流
+   是从输入框背后穿过去的（见 .chat 的 --dock-tuck），不垫的话内容会从
+   托盘两边露出一小截，又在托盘半腰被裁掉。垫上之后内容齐着托盘上沿
+   没进去。 */
 .status-tray {
   margin: 0 18px -4px;
   border: 1px solid var(--border);
   border-bottom: none;
   border-radius: 12px 12px 0 0;
   background: var(--bg-card);
+  box-shadow:
+    -18px 0 0 var(--bg),
+    18px 0 0 var(--bg);
   font-size: 12px;
   min-width: 0;
   animation: tray-in var(--dur-3) var(--ease-out);
@@ -4391,9 +4464,10 @@ html[data-host='web'] body {
 
 /* 一行标签，永远只占一行、不撑出托盘（撑出去会把输入框一带横向撑开）。
    宽度分三档（聊天区的 data-narrow / data-tight，见 lib/chatColWidth）：
-   宽 —— 完整文案 + 摘要；≤768 —— 去掉摘要（+x −y 保留）；≤560 —— 只剩
-   图标和数字，完整文案在悬停提示里。再兜底：所有标签都能缩，摘要先缩，
-   放不下的地方显示省略号。 */
+   宽 —— 完整文案 + 摘要；≤768 —— 去掉摘要（+x −y 保留）；≤560 —— 摘要
+   全去掉，只留图标和主文案（"任务 3/7"、"28 个文件"）。主文案不再缩成
+   一个数字：图标认不出是哪一类，光秃秃一个 "28" 没人知道是什么。再兜底：
+   所有标签都能缩，摘要先缩，放不下的地方显示省略号。 */
 .tray-chips {
   display: flex;
   align-items: center;
@@ -4467,22 +4541,9 @@ html[data-host='web'] body {
   color: var(--text-faint);
 }
 
-.tray-chip-short {
-  display: none;
-  font-variant-numeric: tabular-nums;
-}
-
-.chat-col[data-narrow] .tray-chip:not([data-tray='changes']) .tray-chip-extra {
-  display: none;
-}
-
-.chat-col[data-tight] .tray-chip-label,
+.chat-col[data-narrow] .tray-chip:not([data-tray='changes']) .tray-chip-extra,
 .chat-col[data-tight] .tray-chip-extra {
   display: none;
-}
-
-.chat-col[data-tight] .tray-chip-short {
-  display: inline;
 }
 
 /* 正在进行（任务清单在跑、有后台任务在跑）：图标右上角一个呼吸的点。 */
@@ -4545,6 +4606,13 @@ html[data-host='web'] body {
 .tray-tab.closable:hover .tray-chip-close,
 .tray-chip-close:focus-visible {
   opacity: 1;
+}
+
+/* 能点的只有 × 这个图形本身。按钮左边那段渐变只是把文字淡出去的遮罩，
+   它接点击的话，点在标签文字尾巴上的那一下就成了关闭 —— 标签一短
+   （窄屏只剩一个数字），大半个标签都是"关闭"。 */
+.tray-tab.closable:hover .tray-chip-close svg,
+.tray-chip-close:focus-visible svg {
   pointer-events: auto;
 }
 
@@ -4552,6 +4620,18 @@ html[data-host='web'] body {
   box-sizing: content-box;
   padding: 3px;
   border-radius: 5px;
+}
+
+/* 窄屏标签没有摘要垫在后面，× 盖上去遮的就是主文案（"28 个文件"只剩
+   "28 个"）。右边常留出 × 的位置（不是悬停才撑开，宽度不跳），× 落在
+   文案旁边；底下没有文字要淡出，渐变遮罩也不用了。 */
+.chat-col[data-tight] .tray-tab.closable .tray-chip {
+  padding-right: 22px;
+}
+
+.chat-col[data-tight] .tray-chip-close {
+  padding-left: 0;
+  background: none;
 }
 
 .tray-chip-close:hover svg {
@@ -4694,6 +4774,13 @@ html[data-host='web'] body {
   text-overflow: ellipsis;
 }
 
+/* 被选区盖住的块（见 chipEditor 的 trackChipSelection）。块不可选，原生
+   选区的高亮画不到它，用系统的选区色自己补一层，和旁边被选中的文字连成
+   一片。 */
+.chip[data-selected] {
+  background: Highlight;
+}
+
 /* 气泡里的块和输入框里的是同一个东西，用同一套样式 —— 用户看到自己发
    出去的和刚才打的长得一样。只是不再需要"整块选中"那层交互。 */
 .chip.static {
@@ -4781,12 +4868,35 @@ html[data-host='web'] body {
   padding: 0 5px;
 }
 
-/* 斜杠命令补全菜单。贴在输入框上方，和排队面板同一套视觉。 */
+/* 补全菜单的定位点：输入框正上方一条零高度的线，菜单从这里往上浮（见
+   ComposerDock）。零高度的孩子照样吃 .composer-wrap 一格 4px 的 gap，
+   用 margin-bottom 抵掉（状态托盘同一招）—— 不抵的话菜单一开，托盘和
+   上面的提示条就被往上顶 4px。 */
+.slash-anchor {
+  position: relative;
+  height: 0;
+  margin-bottom: -4px;
+}
+
+/* 斜杠命令 / @ 补全菜单。浮在输入框上方、离它 4px，盖住状态托盘、提示条
+   和对话流，不占位置：早先排在文档流里，一敲 `/` 就把托盘和整个对话区
+   往上顶一截。
+
+   投影是垫在那 4px 缝里的页面底色，不是浮层的阴影：菜单盖住了托盘，但
+   托盘贴着输入框的最后 4px 会从缝里露出一条，垫上才是一条干净的缝。
+   真的阴影不加 —— 它紧贴着输入框，往下的那一半会落在正在打字的那一行
+   上；裁掉下半又在两侧留一道硬边。靠实底和描边就分得开。 */
 .slash-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 4px;
+  z-index: var(--z-menu);
   border: 1px solid var(--border);
   background: var(--bg-card);
   border-radius: 12px;
   padding: 4px;
+  box-shadow: 0 4px 0 var(--bg);
   /* 命令候选两行一条约 43px，七条出头；再多滚。 */
   max-height: 320px;
   overflow-y: auto;
@@ -7511,9 +7621,10 @@ button.chip.clickable {
 }
 
 /* 可点的（气泡里、输入框里点开预览）：hover 只把灰底再抬一档，不换色。
-   输入框里的目录块不可点（没有单文件可预览），保持文本光标。 */
+   输入框里的目录块不可点（没有单文件可预览），保持文本光标。被选中的块
+   不换底 —— 拖选时指针常常正停在块上，换了就盖掉选中色。 */
 button.chip-ref.clickable:hover,
-.composer-input .chip-ref:not([data-extra='dir']):hover {
+.composer-input .chip-ref:not([data-extra='dir'], [data-selected]):hover {
   background: var(--lift-3);
   color: var(--text);
 }

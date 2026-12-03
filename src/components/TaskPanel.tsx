@@ -12,6 +12,10 @@ import { SmoothFold } from "./SmoothFold";
 
 type NoticeItem = Extract<Item, { kind: "task_notice" }>;
 
+/** 后台任务全部结束后，托盘里的标签再留多久。够看清"跑完了 / 失败了"，
+ *  和输入框上方一次性提示停留的时间一档（ComposerDock 的 NOTE_MS）。 */
+const DONE_LINGER_MS = 6000;
+
 /** 状态词。渲染时才查词，调用方所在的组件负责订阅语言。 */
 export function statusLabel(s: BackgroundTaskStatus): string {
   switch (s) {
@@ -119,8 +123,12 @@ export const TaskNoticeCard = memo(function TaskNoticeCard({ item }: { item: Not
  *
  * 和排队一样放在输入框上方 —— 它们回答同一类问题："除了眼前这条回答，
  * 还有什么在进行"。运行中的一行直播它在做什么（最近调的工具、刚说的第
- * 一句），带停止键；结束的留一行状态，用户看过之后自己收掉（不逐条关：
- * 结束的任务下一条通知消息里就有汇报，这里只是状态灯）。
+ * 一句），带停止键；结束的留一行状态。
+ *
+ * 全部结束后这一类只再留 [`DONE_LINGER_MS`]，然后自己走（正在看它时不走，
+ * 见 TraySection.dismiss）：结束的任务在对话里有通知卡片，汇报、子 agent
+ * 的会话都从那里看，这里只是状态灯 —— 灯亮过就够了，不该等人来关。想
+ * 早点关可以点 ×。还有任务在跑时，结束的陪着一起列，不单独清。
  *
  * 有任务在跑时不给收起键 —— 这里是用户唯一能停掉它们的地方；在跑时也
  * 默认展开（排在任务清单之后，见 TraySection.autoOpen）。
@@ -163,7 +171,6 @@ export function useTasksSection(
       running.length > 0
         ? tn("transcript.taskPanel.running", running.length)
         : tn("transcript.taskPanel.finished", shown.length),
-    short: String(running.length > 0 ? running.length : shown.length),
     live: running.length > 0,
     autoOpen: running.length > 0,
     body: (
@@ -178,6 +185,7 @@ export function useTasksSection(
           dismiss: {
             title: t("transcript.taskPanel.dismissTitle"),
             onClick: () => setDismissedAt(Date.now()),
+            autoAfterMs: DONE_LINGER_MS,
           },
         }
       : {}),

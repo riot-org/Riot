@@ -24,7 +24,6 @@ export function queueSection(
     icon: <span className="queue-ring" />,
     label: t("transcript.tray.queue", { count: queued.length }),
     hint: tn("composer.queue.count", queued.length),
-    short: String(queued.length),
     autoOpen: true,
     body: (
       <div className="queue-panel">

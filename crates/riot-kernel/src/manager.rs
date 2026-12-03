@@ -792,6 +792,19 @@ impl SessionManager {
         crate::naming::version_name(provider, &model.model, said, changes).await
     }
 
+    /// 应用的一次模型调用（见 [`crate::complete`]）。和起名不同，失败带着原因
+    /// 回去：应用的界面在等这个回答。
+    pub async fn complete(
+        &self,
+        model: &riot_protocol::ModelEndpoint,
+        system: &str,
+        messages: &[riot_protocol::rpc::PlainMessage],
+        max_output_tokens: Option<u32>,
+    ) -> Result<crate::complete::Completion, riot_protocol::UiError> {
+        let provider = crate::models::provider_from_endpoint(model)?;
+        crate::complete::complete(provider, &model.model, system, messages, max_output_tokens).await
+    }
+
     fn naming_provider(
         model: &riot_protocol::ModelEndpoint,
     ) -> Option<Arc<dyn riot_protocol::provider::Provider>> {

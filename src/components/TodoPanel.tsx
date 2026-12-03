@@ -94,7 +94,6 @@ export function useTodoSection(items: Item[], active: boolean): TraySection | nu
       id: "todo",
       icon: <PlanModeIcon />,
       label: t("transcript.todo.title", { done, total: todos.length }),
-      short: `${done}/${todos.length}`,
       ...(doing ? { extra: doing.activeForm ?? doing.content } : {}),
       live: true,
       autoOpen: done < todos.length,

@@ -12,7 +12,7 @@
 //! 需要用户处理的警告（没配 key、目录丢了、信任提示）不进托盘，仍在上方单独
 //! 显示 —— 它们不是状态，是待办。
 
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 export interface TraySection {
   /** 稳定的 id：展开状态按它记。 */
@@ -22,9 +22,8 @@ export interface TraySection {
   label: string;
   /** 悬停提示里的完整说法（"本次改动 3 个文件"）。不给就用 label。 */
   hint?: string;
-  /** 聊天区很窄时替代 label 的短写，只有数字（"3/7"、"5"），靠图标区分是哪类。 */
-  short: string;
-  /** 跟在主文案后面的淡色摘要（正在做的那步、+x −y）。 */
+  /** 跟在主文案后面的淡色摘要（正在做的那步、+x −y）。聊天区窄了先藏它，
+   *  主文案一直在 —— 只剩一个数字的话，图标认不出是哪一类。 */
   extra?: ReactNode;
   /** 正在进行：标签前挂一个呼吸的点。 */
   live?: boolean;
@@ -42,8 +41,36 @@ export interface TraySection {
    *
    * 放在标签自己身上，而不是标签行右端：那个角上的键看着像关掉整个面板
    * （甚至窗口），也说不清关的是哪一类。
+   *
+   * `autoAfterMs`：这一类只是"刚才那件事的结果"（后台任务跑完了），不值得
+   * 等人来关 —— 露面这么久之后托盘替用户点一次 ×。正在看它的时候不走：
+   * 展开着、指针停在标签上、键盘焦点在标签上都先停表，离开后重新计时。
    */
-  dismiss?: { title: string; onClick: () => void };
+  dismiss?: { title: string; onClick: () => void; autoAfterMs?: number };
+}
+
+/**
+ * 到点替用户关掉一类。不画东西，只管那一只表：挂上就开始走，`paused`
+ * 时停，放开后从头走 —— 人刚看完就消失比多留几秒更讨厌。
+ */
+function AutoDismiss({
+  afterMs,
+  paused,
+  onFire,
+}: {
+  afterMs: number;
+  paused: boolean;
+  onFire: () => void;
+}) {
+  // 各类给的 onClick 每次渲染都是新函数，进依赖数组的话表会被不停重置。
+  const fire = useRef(onFire);
+  fire.current = onFire;
+  useEffect(() => {
+    if (paused) return;
+    const id = window.setTimeout(() => fire.current(), afterMs);
+    return () => window.clearTimeout(id);
+  }, [afterMs, paused]);
+  return null;
 }
 
 /** 上次的顺序 + 这次在场的 id → 新顺序：留下的保持原位，新来的接在后面。
@@ -69,6 +96,13 @@ export function StatusTray({ sections }: { sections: TraySection[] }) {
   const [order, setOrder] = useState<readonly TraySection["id"][]>(ids);
   const nextOrder = arrivalOrder(order, ids);
   if (nextOrder !== order) setOrder(nextOrder);
+  /**
+   * 指针 / 键盘焦点停在哪个标签上（自动关闭要让开它，见 dismiss.autoAfterMs）。
+   * 那一类不在了就清掉：标签是被卸掉的，收不到 mouseleave，留着的话它
+   * 下次出现会被当成一直有人看着，永远不走。
+   */
+  const [held, setHeld] = useState<TraySection["id"] | null>(null);
+  if (held && !ids.includes(held)) setHeld(null);
   if (sections.length === 0) return null;
   const shown = nextOrder.map((id) => sections.find((s) => s.id === id)).filter((s): s is TraySection => !!s);
 
@@ -82,8 +116,27 @@ export function StatusTray({ sections }: { sections: TraySection[] }) {
       <div className="tray-chips">
         {shown.map((s) => {
           const on = s.id === openId;
+          const release = () => setHeld((cur) => (cur === s.id ? null : cur));
           return (
-            <span key={s.id} className={s.dismiss ? "tray-tab closable" : "tray-tab"}>
+            <span
+              key={s.id}
+              className={s.dismiss ? "tray-tab closable" : "tray-tab"}
+              onMouseEnter={() => setHeld(s.id)}
+              onMouseLeave={release}
+              // 只认键盘走过来的焦点：鼠标点过的按钮在有些浏览器里一直留着
+              // 焦点，照单全收的话点一下标签它就再也不会自己走了。
+              onFocus={(e) => {
+                if (e.target.matches(":focus-visible")) setHeld(s.id);
+              }}
+              onBlur={release}
+            >
+              {s.dismiss?.autoAfterMs ? (
+                <AutoDismiss
+                  afterMs={s.dismiss.autoAfterMs}
+                  paused={on || held === s.id}
+                  onFire={s.dismiss.onClick}
+                />
+              ) : null}
               <button
                 type="button"
                 className={on ? "tray-chip on" : "tray-chip"}
@@ -97,8 +150,6 @@ export function StatusTray({ sections }: { sections: TraySection[] }) {
                   {s.live ? <span className="tray-live-dot" /> : null}
                 </span>
                 <span className="tray-chip-label">{s.label}</span>
-                {/* 窄屏只显示这一份（见 styles.css 的 .chat-col[data-tight]）。 */}
-                <span className="tray-chip-short">{s.short}</span>
                 {s.extra ? <span className="tray-chip-extra">{s.extra}</span> : null}
               </button>
               {s.dismiss ? (

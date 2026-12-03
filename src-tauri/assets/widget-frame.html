@@ -20,6 +20,14 @@
                               访问要用户同意，见 Widget.tsx 和宿主 widget_fetch.rs）
     riot.storage.get(key) / .set(key, value) / .remove(key) / .all()
                            —— 应用自己的持久存储（只在「应用」里能用，见 apps.rs）
+    riot.ai.complete(input)   —— 请 Riot 调一次模型，回答是一段文字（密钥不出 Riot）
+    riot.notify(title, body)  —— 发一条系统通知
+    riot.files.open(opts) / .save(opts)
+                           —— 系统的文件对话框：用户选哪个给哪个，拿不到路径
+    riot.menubar.set(item) / .clear()
+                           —— 在系统菜单栏（Windows 是托盘）放一小段文字
+                           这四样只在「应用」里能用，而且清单里要声明对应的权限
+                           （ai / notifications / files / menubar，见宿主 app_perms.rs）
   并负责：高度回报（父页面据此撑开 iframe）、主题变量、点链接外开。
 -->
 <style id="riot-base">
@@ -142,9 +150,106 @@
     all: () => storeCall("all"),
   });
 
+  // ── riot.ai / riot.notify / riot.files：请父页面代办，按 id 对上回包 ──
+  // 能不能用（清单声明了没有、用户关没关）由父页面和宿主判，这里只管转发。
+  const calls = new Map();
+  let callSeq = 0;
+  const call = (op, args) =>
+    new Promise((resolve, reject) => {
+      const id = ++callSeq;
+      calls.set(id, { resolve, reject });
+      try {
+        post({ type: "call", id, op, args });
+      } catch (e) {
+        calls.delete(id);
+        reject(e);
+      }
+    });
+  const callResult = (m) => {
+    const p = calls.get(m.id);
+    if (!p) return;
+    calls.delete(m.id);
+    if (m.error) p.reject(new Error(String(m.error)));
+    else p.resolve(m.value === undefined ? null : m.value);
+  };
+  // 文件对话框只认用户刚刚的操作（父页面同样会拦，见 Widget.tsx 的 handleCall）。
+  const needsClick = (name) => {
+    const act = navigator.userActivation;
+    return act && !act.isActive ? Promise.reject(new Error(name + " 只能在用户点击之后调用")) : null;
+  };
+  const ai = Object.freeze({
+    // 字符串 = 用户的一句话；对象 = { prompt | messages, system, maxTokens }。
+    complete(input) {
+      let req;
+      if (typeof input === "string") {
+        req = { messages: [{ role: "user", content: input }] };
+      } else if (input && typeof input === "object") {
+        const messages = Array.isArray(input.messages)
+          ? input.messages.map((m) => ({
+              role: String((m && m.role) || "user"),
+              content: String(m && m.content != null ? m.content : ""),
+            }))
+          : [{ role: "user", content: String(input.prompt != null ? input.prompt : "") }];
+        req = { messages };
+        if (typeof input.system === "string") req.system = input.system;
+        if (Number.isFinite(input.maxTokens)) req.maxTokens = Math.floor(input.maxTokens);
+      } else {
+        return Promise.reject(new TypeError("riot.ai.complete: 参数要是字符串或对象"));
+      }
+      return call("ai.complete", req).then(String);
+    },
+  });
+  const files = Object.freeze({
+    // opts: { accept: [".csv", ".json"], multiple: false, as: "text" | "base64" }
+    // 回 { name, size, text } 或 { name, size, base64 }（multiple 时是数组）；用户取消回 null。
+    open(opts) {
+      const blocked = needsClick("riot.files.open");
+      if (blocked) return blocked;
+      const o = opts && typeof opts === "object" ? opts : {};
+      const accept = Array.isArray(o.accept) ? o.accept.filter((x) => typeof x === "string").slice(0, 30) : [];
+      return call("files.open", { accept, multiple: o.multiple === true, as: o.as === "base64" ? "base64" : "text" });
+    },
+    // opts: { name: "report.csv", text: "…" } 或 { name, base64: "…" }。回 true；用户取消回 false。
+    save(opts) {
+      const blocked = needsClick("riot.files.save");
+      if (blocked) return blocked;
+      const o = opts && typeof opts === "object" ? opts : {};
+      const body = typeof o.base64 === "string" ? { base64: o.base64 } : { text: String(o.text != null ? o.text : "") };
+      return call("files.save", Object.assign({ name: String(o.name || "") }, body)).then((v) => v === true);
+    },
+  });
+
+  const menubar = Object.freeze({
+    // 一段文字，或 { title, tooltip }。空的 title 等于 clear()。
+    set(item) {
+      const o = item && typeof item === "object" ? item : { title: item };
+      const title = o.title == null ? "" : String(o.title);
+      const tooltip = o.tooltip == null ? "" : String(o.tooltip);
+      return call("menubar.set", { title: title.slice(0, 80), tooltip: tooltip.slice(0, 200) }).then(() => undefined);
+    },
+    clear() {
+      return call("menubar.clear", {}).then(() => undefined);
+    },
+  });
+
   // ── 组件可调用的接口 ─────────────────────────────────────────────
   const api = {
     storage,
+    ai,
+    files,
+    menubar,
+    notify(title, body) {
+      if (title && typeof title === "object") {
+        body = title.body;
+        title = title.title;
+      }
+      if (typeof title !== "string" || !title.trim()) {
+        return Promise.reject(new TypeError("riot.notify: title 要是非空字符串"));
+      }
+      return call("notify", { title: title.slice(0, 120), body: String(body != null ? body : "").slice(0, 500) }).then(
+        () => undefined,
+      );
+    },
     fetch(url, opts) {
       return new Promise((resolve, reject) => {
         if (typeof url !== "string" || !url) {
@@ -264,6 +369,7 @@
     if (m.type === "theme") applyTheme(m.vars, m.scheme);
     else if (m.type === "fetch-result") fetchResult(m);
     else if (m.type === "storage-result") storeResult(m);
+    else if (m.type === "call-result") callResult(m);
     else if (m.type === "render") {
       applyTheme(m.vars, m.scheme);
       void mount(m.kind === "svg" ? "svg" : "html", String(m.source || ""));

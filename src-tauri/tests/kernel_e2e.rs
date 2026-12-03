@@ -336,3 +336,136 @@ async fn 分叉进_worktree_失败不留痕迹_删会话按选择收尾() {
 
     state.shutdown().await;
 }
+
+/// 一个会按 OpenAI 的流式格式回一句话的假模型端点。顺带记下收到的请求原文。
+async fn fake_chat_endpoint(reply: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("绑本地端口");
+    let addr = listener.local_addr().expect("有地址");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                // 读到请求体收齐为止（头里的 content-length 说了多长）。
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let Ok(n) = sock.read(&mut buf).await else { return };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let want = head
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_owned()))
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if body.len() >= want {
+                            break;
+                        }
+                    }
+                }
+                log.lock().expect("锁").push(String::from_utf8_lossy(&raw).into_owned());
+                let chunk = serde_json::json!({
+                    "id": "c1", "object": "chat.completion.chunk", "model": "fake-model",
+                    "choices": [{ "index": 0, "delta": { "role": "assistant", "content": reply }, "finish_reason": null }]
+                });
+                let stop = serde_json::json!({
+                    "id": "c1", "object": "chat.completion.chunk", "model": "fake-model",
+                    "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+                    "usage": { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 }
+                });
+                let body = format!("data: {chunk}\n\ndata: {stop}\n\ndata: [DONE]\n\n");
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+/// 应用界面里的 `riot.ai.complete` 的整条链路：宿主判权限和额度 → `app.complete`
+/// → 真内核 → provider → HTTP → 回答交回、用量和活动记录落盘。
+///
+/// 守的是「给能力，不给秘密」那几条：没声明的调不了（请求根本不发）；发出去的
+/// 请求不带任何工具；失败带着原因回来，也照样记一笔。
+#[tokio::test]
+async fn 应用调模型_声明了才发_回答和用量落到应用头上() {
+    use riot_host_lib::app_ai::{self, Request, RequestMessage};
+    ensure_kernel_built();
+    // 豁免理由:测试进程自己的环境,值是假的。
+    unsafe { std::env::set_var("RIOT_E2E_FAKE_KEY", "fake-key-for-e2e") };
+
+    let (base, seen) = fake_chat_endpoint("震荡收涨。").await;
+    let cfg_dir = temp_dir("app-ai");
+    let state = AppState::restore_at(cfg_dir.join("config.json"));
+    state.spawn_host_bridge();
+    state.set_config(test_config(&base)).await;
+
+    let root = state.apps_dir();
+    std::fs::create_dir_all(&root).expect("建应用根");
+    let app = riot_host_lib::apps::create(&root, "看盘", "", "<p/>", vec![], "new").expect("建应用");
+    let ask = || Request {
+        system: "你是点评员".into(),
+        messages: vec![RequestMessage { role: "user".into(), content: "点评一下今天的行情".into() }],
+        max_tokens: Some(200),
+    };
+
+    // 清单里没声明 ai：拒，而且一个请求都没发出去。
+    let err = state.app_complete(&app.id, ask()).await.expect_err("没声明不能调");
+    assert!(err.to_string().contains("host.apps.undeclaredPermission"), "{err}");
+    assert!(seen.lock().expect("锁").is_empty(), "没声明的应用不该发出任何请求");
+
+    // 声明了：回答原样回来。
+    std::fs::write(
+        std::path::Path::new(&app.dir).join("app.json"),
+        r#"{"name":"看盘","permissions":{"ai":{"reason":"生成点评"}}}"#,
+    )
+    .expect("写清单");
+    let text = state.app_complete(&app.id, ask()).await.expect("该成功");
+    assert_eq!(text, "震荡收涨。");
+
+    // 发给服务方的请求：带着应用的话和系统提示，不带任何工具。
+    let sent = seen.lock().expect("锁").join("\n");
+    assert!(sent.contains("点评一下今天的行情") && sent.contains("你是点评员"), "{sent}");
+    assert!(!sent.contains("\"tools\""), "应用的模型调用不能带工具：{sent}");
+    assert!(sent.contains("fake-key-for-e2e"), "密钥由宿主带上");
+
+    // 用量和活动记录记在这个应用头上。
+    let used = app_ai::usage(&root, &app.id, &app_ai::today());
+    assert_eq!((used.calls, used.input_tokens, used.output_tokens), (1, 12, 3));
+    let acts = riot_host_lib::app_perms::activity(&root, &app.id, 0, 10).expect("记录").items;
+    assert_eq!(
+        acts.iter().map(|a| (a.kind.as_str(), a.target.as_str(), a.detail.as_str())).collect::<Vec<_>>(),
+        vec![("ai", "fake-model", "ok")]
+    );
+
+    // 用户在权限页关掉：拒，不再发请求。
+    riot_host_lib::app_perms::set(&root, &app.id, "ai", false).expect("关掉");
+    let before = seen.lock().expect("锁").len();
+    let err = state.app_complete(&app.id, ask()).await.expect_err("关了不能调");
+    assert!(err.to_string().contains("host.apps.permissionOffKey"), "{err}");
+    assert_eq!(seen.lock().expect("锁").len(), before);
+    riot_host_lib::app_perms::set(&root, &app.id, "ai", true).expect("打开");
+
+    // 服务方拒绝（密钥不对）：失败带着原因回来，这一次照样算进次数、记一笔。
+    let bad = fake_401_endpoint().await;
+    state.set_config(test_config(&bad)).await;
+    let err = state.app_complete(&app.id, ask()).await.expect_err("401 该失败");
+    assert!(err.to_string().contains("kernel.provider"), "失败要带着原因：{err}");
+    assert_eq!(app_ai::usage(&root, &app.id, &app_ai::today()).calls, 2);
+
+    state.shutdown().await;
+}

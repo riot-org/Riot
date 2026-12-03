@@ -41,6 +41,10 @@ pub mod headless;
 pub mod ipc;
 pub mod kernel;
 #[cfg(feature = "desktop")]
+mod app_menu;
+#[cfg(feature = "desktop")]
+mod main_tray;
+#[cfg(feature = "desktop")]
 mod nav_guard;
 #[cfg(feature = "desktop")]
 pub mod notification;
@@ -59,6 +63,9 @@ pub mod term;
 pub mod term_access;
 pub mod tree;
 pub mod update;
+pub mod app_ai;
+pub mod app_api;
+pub mod app_files;
 pub mod app_host;
 pub mod app_perms;
 pub mod apps;
@@ -834,6 +841,7 @@ async fn app_updates(state: State<'_, AppState>, session_id: String) -> HostResu
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn app_delete(state: State<'_, AppState>, id: String) -> HostResult<()> {
     state.app_host().stop(&id).await;
+    state.app_host().menubar_clear(&id, None);
     apps_blocking(&state, move |r| apps::delete(r, &id)).await
 }
 
@@ -923,7 +931,8 @@ async fn app_server_scope(state: State<'_, AppState>) -> HostResult<app_host::Se
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn app_server_stop(state: State<'_, AppState>, id: String) -> HostResult<app_host::ServerInfo> {
-    state.app_host().stop(&id).await;
+    // 用户亲手停的：常驻的也不再自动拉起，直到他自己再启动。
+    state.app_host().stop_by_user(&id).await;
     let (root, app) = (state.apps_dir(), id.clone());
     let _ = tokio::task::spawn_blocking(move || app_perms::record(&root, &app, "server", "", "stop")).await;
     Ok(state.app_host().status(&state.apps_dir(), &id).await?)
@@ -945,6 +954,9 @@ async fn app_permission_set(
 ) -> HostResult<Vec<app_perms::PermissionItem>> {
     if key == "server" && !on {
         state.app_host().stop(&id).await;
+    }
+    if key == "menubar" && !on {
+        state.app_host().menubar_clear(&id, None);
     }
     apps_blocking(&state, move |r| {
         app_perms::set(r, &id, &key, on)?;
@@ -1045,6 +1057,90 @@ async fn app_storage_clear(state: State<'_, AppState>, id: String) -> HostResult
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn app_running(state: State<'_, AppState>) -> HostResult<Vec<String>> {
     Ok(state.app_host().running().await)
+}
+
+/// 应用界面里的 `riot.ai.complete`：Riot 替应用调模型，把回答给它（见 app_ai）。
+/// 声明、信任、开关在宿主这里判；次数和大小不设上限。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_ai_complete(state: State<'_, AppState>, id: String, request: app_ai::Request) -> HostResult<String> {
+    state.app_complete(&id, request).await
+}
+
+/// 应用界面要用一项"整项开关"的能力，真正动手的是界面自己：发系统通知
+/// （`riot.notify`）、网页版的文件选择（`riot.files`）。界面动手之前先来这里问
+/// 一声 —— 清单声明了没有、这台电脑信不信这个应用、用户关没关这一项由宿主
+/// 说了算，用了也由宿主记进活动记录。`target` 是给活动记录看的对象（通知的
+/// 标题、文件名）。
+///
+/// 模型调用不走这里（`app_ai_complete`，宿主自己发请求）；桌面版读写文件也
+/// 不走（`app_file_read` / `app_file_write`，宿主自己落盘）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_use(
+    state: State<'_, AppState>,
+    id: String,
+    key: String,
+    target: Option<String>,
+    detail: Option<String>,
+) -> HostResult<()> {
+    let detail = match (key.as_str(), detail.as_deref()) {
+        ("notifications", _) => "sent",
+        ("files", Some("save")) => "save",
+        ("files", _) => "open",
+        _ => return Err(ui_error!("host.apps.badPermission", key = key).into()),
+    };
+    let target: String = target.unwrap_or_default().chars().take(120).collect();
+    let app = id.clone();
+    apps_blocking(&state, move |r| {
+        app_perms::check_use(r, &id, &key)?;
+        if key == "notifications" {
+            app_perms::notify_slot(&id)?;
+        }
+        app_perms::record(r, &id, &key, &target, detail);
+        Ok(())
+    })
+    .await
+    .inspect_err(|e| tracing::debug!(app = %app, error = %e, "应用用不了这项能力"))
+}
+
+/// 应用界面里的 `riot.menubar.set` / `.clear`：在系统菜单栏（Windows 是托盘）
+/// 放一项、换一项，`title` 是 null 或空就收走（见 app_host 的「菜单栏」）。
+/// 界面卸载时前端也调一次收走。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_menubar_set(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    tooltip: Option<String>,
+) -> HostResult<()> {
+    apps::check_id(&id)?;
+    state.app_menubar_set(&id, title, tooltip, app_host::MenuSource::Ui).await
+}
+
+/// `riot.files.open`：读用户在系统对话框里选中的文件（见 app_files）。
+///
+/// 只有桌面版有：路径是对话框给的、宿主机上的；远程分发表里明着拒（理由见
+/// app_files 的 `[约束]`）。网页版的文件选择在浏览器里完成，不经宿主。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn app_file_read(state: State<'_, AppState>, id: String, path: String) -> HostResult<ipc::Response> {
+    let bytes = apps_blocking(&state, move |r| app_files::read(r, &id, std::path::Path::new(&path))).await?;
+    Ok(ipc::Response::new(bytes))
+}
+
+/// `riot.files.save`：把应用给的内容（base64）写到用户在保存对话框里选的位置。
+/// 只有桌面版有，理由同 [`app_file_read`]。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn app_file_write(state: State<'_, AppState>, id: String, path: String, data: String) -> HostResult<()> {
+    use base64::Engine as _;
+    // 先按长度挡：别把一个几百兆的字符串解出来再说太大。
+    if data.len() as u64 > app_files::MAX_BYTES / 3 * 4 + 8 {
+        return Err(ui_error!("host.apps.fileTooBig", mb = app_files::MAX_BYTES / (1024 * 1024)).into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|e| ui_error!("host.apps.fileBadTarget"; e))?;
+    apps_blocking(&state, move |r| app_files::write(r, &id, std::path::Path::new(&path), &bytes)).await
 }
 
 /// 导出成 zip（只有跟踪的文件，见 apps::export）。`path` 是保存对话框选的位置。
@@ -1304,6 +1400,17 @@ async fn set_appearance(
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> HostResult<update::UpdateInfo> {
     crate::update::check(&app.package_info().version.to_string()).await
+}
+
+/// 原生菜单的文案：托盘菜单（Windows / Linux）和应用菜单（macOS）。前端
+/// 启动时和切语言时各调一次。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn native_labels(app: tauri::AppHandle, labels: std::collections::HashMap<String, String>) {
+    main_tray::set_labels(&app, &labels);
+    if cfg!(target_os = "macos") {
+        app_menu::apply(&app, &labels);
+    }
 }
 
 /// 发一条系统通知（后台跑完的任务、结束的定时任务）。文案由前端按界面语言给。
@@ -2386,6 +2493,16 @@ pub fn start_background(state: &AppState) {
     ipc::spawn(async move {
         riot_kernel::trust::migrate_existing(&s.config().await.projects);
     });
+    // 应用的后台服务：先起它们回头调 Riot 的本机接口，再把该常驻的拉起来 ——
+    // 服务起来时要拿得到 `RIOT_API_URL`。只有常开的宿主（桌面版、riot-server）
+    // 做这件事；`riot exec` 是一次性的，不替用户起常驻服务。
+    let s = state.clone();
+    ipc::spawn(async move {
+        if let Err(e) = app_api::start(s.clone()).await {
+            tracing::warn!(error = %e, "应用后台服务的本机接口没起来，后台服务调不了 Riot");
+        }
+        app_host::spawn_keeper(s);
+    });
     let s = state.clone();
     ipc::spawn(async move {
         // 先把旧的能力包目录迁成插件，再连 MCP：插件带的服务器由
@@ -2402,6 +2519,99 @@ pub fn start_background(state: &AppState) {
         s.gc_artifacts().await;
         s.gc_subagent_transcripts().await;
     });
+}
+
+/// 应用在菜单栏 / 托盘上的项的 id：前缀加应用 id。
+#[cfg(feature = "desktop")]
+fn tray_id(app_id: &str) -> String {
+    format!("riot-app-{app_id}")
+}
+
+/// 把应用的菜单栏项（`AppHost` 里记着的）同步到系统上：macOS 的菜单栏、
+/// Windows 的托盘。项变了就对一次账 —— 多的建、变的改、少的拆。
+///
+/// - macOS：只显示那段文字（不带图标）。
+/// - Windows：托盘没有文字，显示 Riot 的图标，文字和说明进提示。
+/// - 点一下：把 Riot 的窗口带到前面，打开这个应用（前端收 `app_open`）。
+///
+/// `[约束]` 托盘只能在主线程上动（macOS 的 NSStatusItem），所以对账整个丢到
+/// 主线程跑。
+#[cfg(feature = "desktop")]
+fn spawn_tray_sync(app: tauri::AppHandle, state: AppState) {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    state.app_host().attach_tray();
+    let mut changed = state.app_host().menubar_watch();
+    // 现在系统上有哪些项（应用 id）。只在主线程的对账里读写。
+    let shown: Arc<Mutex<HashSet<String>>> = Arc::default();
+    ipc::spawn(async move {
+        while changed.changed().await.is_ok() {
+            let items = state.app_host().menubar_items();
+            let (handle, shown) = (app.clone(), Arc::clone(&shown));
+            let synced = app.run_on_main_thread(move || {
+                let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+                let want: HashSet<String> = items.iter().map(|(id, _)| id.clone()).collect();
+                for gone in shown.difference(&want).cloned().collect::<Vec<_>>() {
+                    handle.remove_tray_by_id(&tray_id(&gone));
+                    shown.remove(&gone);
+                }
+                for (id, item) in &items {
+                    let tooltip = if item.tooltip.is_empty() {
+                        format!("{} · {}", item.name, item.title)
+                    } else {
+                        format!("{} · {} — {}", item.name, item.title, item.tooltip)
+                    };
+                    if let Some(tray) = handle.tray_by_id(&tray_id(id)) {
+                        let _ = tray.set_title(Some(&item.title));
+                        let _ = tray.set_tooltip(Some(&tooltip));
+                        continue;
+                    }
+                    match build_tray(&handle, id, &item.title, &tooltip) {
+                        Ok(()) => {
+                            shown.insert(id.clone());
+                        }
+                        Err(e) => tracing::warn!(app = %id, error = %e, "应用的菜单栏项没建出来"),
+                    }
+                }
+            });
+            if let Err(e) = synced {
+                tracing::warn!(error = %e, "应用的菜单栏项没同步到系统上");
+            }
+        }
+    });
+}
+
+#[cfg(feature = "desktop")]
+fn build_tray(app: &tauri::AppHandle, app_id: &str, title: &str, tooltip: &str) -> tauri::Result<()> {
+    use tauri::Emitter;
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let id = app_id.to_owned();
+    let mut builder = TrayIconBuilder::with_id(tray_id(app_id))
+        .title(title)
+        .tooltip(tooltip)
+        .on_tray_icon_event(move |tray, event| {
+            let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event else {
+                return;
+            };
+            let app = tray.app_handle();
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+            if let Err(e) = app.emit("app_open", serde_json::json!({ "id": id })) {
+                tracing::debug!(error = %e, "点了菜单栏项，但没通知到窗口");
+            }
+        });
+    // macOS 的菜单栏上文字自己就够了；别的平台托盘必须有图标。
+    if !cfg!(target_os = "macos")
+        && let Some(icon) = app.default_window_icon()
+    {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app).map(drop)
 }
 
 /// 网页版的静态资源从 Tauri 的 asset resolver 取：正式包里嵌在可执行文件
@@ -2597,6 +2807,11 @@ pub fn run() {
             app_log_clear,
             app_storage_clear,
             app_running,
+            app_ai_complete,
+            app_use,
+            app_file_read,
+            app_file_write,
+            app_menubar_set,
             session_git_changes,
             session_context_breakdown,
             respond_permission,
@@ -2644,6 +2859,7 @@ pub fn run() {
             app_version,
             set_appearance,
             check_update,
+            native_labels,
             notify,
             set_config,
             set_api_key,
@@ -2685,8 +2901,11 @@ pub fn run() {
         ])
         // 启动时把 MCP 连接对齐配置。放 setup 里而不是 restore：
         // spawn 连接任务要求 runtime 已经起来，restore 跑在那之前。
+        .on_window_event(main_tray::on_window_event)
+        .on_menu_event(app_menu::on_menu_event)
         .setup(|app| {
             create_main_window(app)?;
+            main_tray::install(app);
 
             // 窗口外观钉成上次应用的那一档（界面有深浅两套配色，见 vibrancy
             // 模块）。配置里 theme: Dark 在建窗时先钉成深色；这里按记住的值
@@ -2725,6 +2944,11 @@ pub fn run() {
                     }
                 }
             });
+            // 应用的菜单栏项、后台服务发的系统通知：这两样要桌面壳动手。要在
+            // start_background 之前接上 —— 常驻的服务一起来就可能调。
+            let notify_handle = app.handle().clone();
+            state.app_host().set_notifier(move |title, body| notification::send(&notify_handle, title, body));
+            spawn_tray_sync(app.handle().clone(), state.clone());
             start_background(&state);
 
             // 远程访问：配置里开着就监听。放 setup 而不是 restore：起服务要
@@ -2745,6 +2969,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("tauri init failed")
         .run(|app, event| {
+            // 关窗口只是藏起来（见 main_tray），点 Dock 图标要把它叫回来。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                main_tray::show_main(app);
+            }
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 // [约束] 这里必须开新的 tokio runtime，不能复用 tauri::async_runtime。
                 // 复用它在 Windows 上经常失败或被整个跳过（clash-verge-rev 的实践结论）。

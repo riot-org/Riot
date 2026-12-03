@@ -15,6 +15,7 @@ import {
   appSnapshot,
   appsList,
   encodeAppForComposer,
+  onAppOpenRequest,
   onAppsChanged,
   browserCloseTab,
   browserNavigate,
@@ -54,6 +55,8 @@ import {
   setWindowTitle,
   subscribeConfigChanges,
   subscribeSessionsChanges,
+  nativeLabels,
+  onMenuCommand,
   worktreeStatus,
 } from "./bridge";
 import { BrowserPanel } from "./components/BrowserPanel";
@@ -76,7 +79,7 @@ import type { TreeTarget } from "./components/FileTree";
 import { MissingProjectDialog } from "./components/MissingProjectDialog";
 import { ProjectRootContext, SessionIdContext } from "./components/Markdown";
 import { PlanPanel } from "./components/PlanPanel";
-import { Settings } from "./components/Settings";
+import { Settings, type SettingsTab } from "./components/Settings";
 import { Onboarding, onboardingSkipped } from "./components/Onboarding";
 import { SubagentPanel } from "./components/SubagentPanel";
 import { closeSessionTerminals, TerminalPanel } from "./components/TerminalPanel";
@@ -92,6 +95,7 @@ import { isModKey, terminalOwnsKey } from "./lib/keys";
 import { planPanelOpen, subscribePanelBrowser } from "./lib/linkIntent";
 import { type PlanState, samePlan, sameTodos, subscribePlanOpen } from "./lib/plan";
 import { titleExcerpt } from "./lib/promptText";
+import { type MenuCommand, nativeMenuLabels } from "./lib/nativeMenu";
 import { newPresetId } from "./lib/prompts";
 import { inheritedSampling } from "./lib/sampling";
 import { subscribeSessionOpen } from "./lib/sessionLink";
@@ -114,6 +118,7 @@ import {
 import { type AppEditTarget, AppPickDialog, AppRunner, AppsPage } from "./components/AppsPage";
 import { bindApp, boundApp } from "./lib/appBindings";
 import {
+  emitOpenApp,
   type OpenAppView,
   appDirOfIndex,
   notifyAppsChanged,
@@ -249,7 +254,12 @@ function sameForks(a: readonly ForkChild[], b: readonly ForkChild[]): boolean {
 }
 
 export function App() {
-  const { t, tn } = useT();
+  const { t, tn, locale } = useT();
+  useEffect(() => {
+    nativeLabels(nativeMenuLabels()).catch((e: unknown) => {
+      console.warn("Failed to update native menu labels", e);
+    });
+  }, [locale]);
   const [config, setConfig] = useState<ConfigStatus | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -280,6 +290,8 @@ export function App() {
   const [booting, setBooting] = useState(true);
   const { recency, touchSession } = useSessionRecency(sessions, booting);
   const [showSettings, setShowSettings] = useState(false);
+  /** 设置页打开时停在哪个分区（菜单的「检查更新」直达关于页）。 */
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
   /** 引导页。没配任何服务方时自动打开一次（用户点过「先跳过」就不再自动开）。 */
   const [showOnboarding, setShowOnboarding] = useState(false);
   // 只在配置第一次读到时判断一次：按「有没有服务方」而不是「看过没有」，
@@ -1308,6 +1320,9 @@ export function App() {
     [reloadApps],
   );
 
+  // 用户点了某个应用在菜单栏上的那一项：打开它（和别处「去应用页」同一条路）。
+  useEffect(() => onAppOpenRequest(({ id }) => emitOpenApp(id)), []);
+
   /** 分叉先过确认框（共用工作区还是开 worktree），框里点了才真的分。 */
   const forkFrom = useCallback((sessionId: string, messageId: string) => {
     setForkReq({ sessionId, messageId });
@@ -1508,86 +1523,84 @@ export function App() {
    * 窗口 —— 用户想关的多半是一个面板，不是整个应用。这里把它接住当"收起
    * 当前抽屉/终端"，没有可收的就静默吃掉，绝不放它去关窗。
    */
+  const openSchedules = useCallback(() => {
+    // 任务详情要占用右侧栏 —— 工作台开着就先收起来。
+    // 进菜单不记住上次打开的详情，每次都从列表开始。
+    collapseDrawer();
+    setSelectedSchedule(null);
+    setSchedCreating(false);
+    setPage("schedules");
+    closeSidebarIfMobile();
+  }, [collapseDrawer, closeSidebarIfMobile]);
+  const openApps = useCallback(() => {
+    reloadApps();
+    setSelectedApp(null);
+    setPage("apps");
+    closeSidebarIfMobile();
+  }, [reloadApps, closeSidebarIfMobile]);
+  const checkForUpdate = update.check;
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!isModKey(e) || e.altKey || terminalOwnsKey(e.target)) return;
-      const k = e.key.toLowerCase();
-      // 应用页上不画工作台抽屉，但 `wb` 原样留着（回到对话时还是原来那几个
-      // 标签）。开关抽屉、关标签的键在那里都不该生效 —— 画面上什么都没变，
-      // 被关掉的却是当前会话看不见的浏览器页和预览。该拦的键照样拦下
-      // （⌘W 不能去关窗口、⌘P 不能去打印）。
-      const drawerHidden = appsPage;
-      const drawerOpen = wb.open && !drawerHidden;
-      switch (k) {
-        case "n": {
-          if (e.shiftKey) return;
+    // 应用页上不画工作台抽屉，但 `wb` 原样留着（回到对话时还是原来那几个
+    // 标签）。开关抽屉、关标签的命令在那里都不该生效 —— 画面上什么都没变，
+    // 被关掉的却是当前会话看不见的浏览器页和预览。
+    const drawerHidden = appsPage;
+    const drawerOpen = wb.open && !drawerHidden;
+    const run = (cmd: MenuCommand) => {
+      switch (cmd) {
+        case "newSession": {
           const root = activeSession?.root ?? projects[0];
-          if (root) {
-            e.preventDefault();
-            void newSession(root);
-          }
+          if (root) void newSession(root);
           return;
         }
-        case ",":
-          e.preventDefault();
+        case "openDir":
+          void openProject();
+          return;
+        case "settings":
+          setSettingsTab(undefined);
           setShowSettings(true);
           return;
-        case "b":
-          e.preventDefault();
+        case "checkUpdate":
+          setSettingsTab("about");
+          setShowSettings(true);
+          void checkForUpdate();
+          return;
+        case "toggleSidebar":
           toggleSidebar();
           return;
-        case "j":
-          e.preventDefault();
+        case "toggleTerminal":
           // 终端组跟着会话走，欢迎页上没有归属可言 —— 不开。
           if (activeSession) setShowTerm((v) => !v);
           return;
-        case "t":
-          // ⌘T 浏览器（空状态菜单里标着同一个键）。已在前台就收起。
-          if (e.shiftKey) return;
-          e.preventDefault();
+        case "toggleBrowser":
           if (!activeSession || drawerHidden) return;
           if (activeKind === "browser") collapseDrawer();
           else openTab({ kind: "browser" });
           return;
-        case "g":
-          // ⌘⇧G Git 改动。不带 shift 的 ⌘G 留给"查找下一个"这类惯例。
-          if (!e.shiftKey) return;
-          e.preventDefault();
+        case "toggleChanges":
           if (!activeSession || drawerHidden) return;
           if (activeKind === "changes") collapseDrawer();
           else openTab({ kind: "changes" });
           return;
-        case "e":
-          // ⌘⇧E 文件树（VS Code 的资源管理器同键）。不带 shift 的 ⌘E 留给
-          // "用选区查找"这类惯例。
-          if (!e.shiftKey) return;
-          e.preventDefault();
+        case "toggleFiles":
           if (!activeSession || drawerHidden) return;
           if (activeKind === "files") collapseDrawer();
           else openTab({ kind: "files" });
           return;
-        case "p":
-          // ⌘P 快速打开（VS Code 同键）：开出文件树、光标落进筛选框，
-          // 直接敲文件名。必须拦下 —— webview 的默认行为是打印。
-          if (e.shiftKey) return;
-          e.preventDefault();
+        case "quickOpen":
+          // 快速打开（VS Code 同键）：开出文件树、光标落进筛选框，直接敲文件名。
           if (!activeSession || drawerHidden) return;
           openTab({ kind: "files" });
           setTreeFilterFocus((n) => n + 1);
           return;
-        case "o":
-          // ⌘O 系统文件选择框（各类应用"打开…"的通用键）。项目里的文件
-          // 走 ⌘P 更快，这条留给项目外的文件。
-          if (e.shiftKey) return;
-          e.preventDefault();
+        case "openFile":
+          // 系统文件选择框。项目里的文件走快速打开更快，这条留给项目外的文件。
           if (activeSession && !drawerHidden) pickAndPreview();
           return;
-        case "w":
-          // 永远拦下，绝不让它冒泡去关窗口。浏览器在前台时关的是当前
-          // 页面（Chrome 肌肉记忆），最后一页连带收掉浏览器标签；其余
-          // 情况关激活的工作台标签；空状态收抽屉；没抽屉就收终端；
-          // 都没有就静默吃掉（绝不关窗）。
-          e.preventDefault();
+        case "closeTab":
+          // 浏览器在前台时关的是当前页面（Chrome 肌肉记忆），最后一页连带
+          // 收掉浏览器标签；其余情况关激活的工作台标签；空状态收抽屉；没
+          // 抽屉就收终端；都没有就什么都不做（绝不关窗）。
           if (drawerOpen && wb.active === "browser" && browserPages.tabs.length > 0) {
             closeBrowserPage(browserPages.active);
           } else if (drawerOpen && wb.active) {
@@ -1598,16 +1611,56 @@ export function App() {
             setShowTerm((v) => (v ? false : v));
           }
           return;
-        default:
+        case "schedules":
+          openSchedules();
+          return;
+        case "apps":
+          openApps();
           return;
       }
     };
+    /**
+     * 按键 → 命令。带不带 shift 是两条命令：⌘⇧G / ⌘⇧E 让开了不带 shift 的
+     * "查找下一个""用选区查找"这类惯例。
+     *
+     * 拦下的键一律 preventDefault：⌘W 不能去关窗口、⌘P 不能去打印；macOS 上
+     * 页面拦下的键也不会再派给应用菜单，同一条命令不会跑两次。
+     */
+    const onKey = (e: KeyboardEvent) => {
+      if (!isModKey(e) || e.altKey || terminalOwnsKey(e.target)) return;
+      const k = e.key.toLowerCase();
+      const cmd: MenuCommand | null = e.shiftKey
+        ? ({ o: "openDir", g: "toggleChanges", e: "toggleFiles" } as const)[k] ?? null
+        : (
+            {
+              n: "newSession",
+              ",": "settings",
+              b: "toggleSidebar",
+              j: "toggleTerminal",
+              t: "toggleBrowser",
+              p: "quickOpen",
+              o: "openFile",
+              w: "closeTab",
+            } as const
+          )[k] ?? null;
+      if (!cmd) return;
+      e.preventDefault();
+      run(cmd);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const offMenu = onMenuCommand((cmd) => run(cmd as MenuCommand));
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      offMenu();
+    };
   }, [
     activeSession,
     projects,
     newSession,
+    openProject,
+    checkForUpdate,
+    openSchedules,
+    openApps,
     toggleSidebar,
     wb,
     activeKind,
@@ -2138,22 +2191,9 @@ export function App() {
               closeSidebarIfMobile();
               setShowSettings(true);
             }}
-            onSchedules={() => {
-              // 任务详情要占用右侧栏 —— 工作台开着就先收起来。
-              // 进菜单不记住上次打开的详情，每次都从列表开始。
-              collapseDrawer();
-              setSelectedSchedule(null);
-              setSchedCreating(false);
-              setPage("schedules");
-              closeSidebarIfMobile();
-            }}
+            onSchedules={openSchedules}
             schedulesActive={schedulePage}
-            onApps={() => {
-              reloadApps();
-              setSelectedApp(null);
-              setPage("apps");
-              closeSidebarIfMobile();
-            }}
+            onApps={openApps}
             appsActive={appsPage}
             missedSchedules={missedSchedules.length}
             onSessionMenu={sessionMenu}
@@ -2778,6 +2818,7 @@ export function App() {
 
       {showSettings ? (
         <Settings
+          initialTab={settingsTab}
           status={config}
           onStatus={setConfig}
           onOpenOnboarding={() => {

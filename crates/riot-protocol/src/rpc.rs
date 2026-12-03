@@ -15,6 +15,20 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// 一条只有文字的消息（`app.complete` 用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlainMessage {
+    pub role: PlainRole,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlainRole {
+    User,
+    Assistant,
+}
+
 /// 宿主 → 内核。有返回值。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
@@ -229,6 +243,24 @@ pub enum RpcRequest {
         /// 这一版的改动摘要：文件清单和补丁的开头。
         changes: String,
     },
+    /// 应用的一次模型调用（应用界面里的 `riot.ai.complete`）。
+    ///
+    /// 给能力，不给秘密：应用要用模型，由 Riot 替它调、把结果给它，密钥不出
+    /// Riot。和起名是同一类请求 —— 独立的一次小调用，不读也不写任何会话状态，
+    /// **不带任何工具**：材料是应用（模型写的代码）给的，拿到工具就是一条
+    /// "一段文字能触发本地执行"的路。
+    ///
+    /// 能不能调（声明、信任、开关、额度）由宿主在发这条之前判，内核不管。
+    #[serde(rename = "app.complete")]
+    AppComplete {
+        model: Box<ModelEndpoint>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        system: String,
+        messages: Vec<PlainMessage>,
+        /// 输出上限。`None` = 不设，用服务方的默认值（和主对话一样）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_output_tokens: Option<u32>,
+    },
     /// 宿主换上了新的自动标题（模型起的那个）。同步给内核：会话摘录的头部和
     /// INDEX 里有会话的名字，要跟上。不影响手动标题 —— 手动的照旧优先。
     #[serde(rename = "session.set_auto_title")]
@@ -402,6 +434,15 @@ pub enum RpcResponse {
     /// 原来的截断。
     NameSuggested {
         name: Option<String>,
+    },
+    /// `app.complete` 的结果：模型说的话，和这一次用了多少 token（服务方没报
+    /// 就是 0）。失败走 [`RpcResponse::Error`]。
+    Completion {
+        text: String,
+        #[serde(default)]
+        input_tokens: u32,
+        #[serde(default)]
+        output_tokens: u32,
     },
     ScopeHosts {
         hosts: Vec<String>,

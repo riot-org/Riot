@@ -829,6 +829,8 @@ pub fn opened(root: &Path, id: &str) -> Result<(), UiError> {
 /// 清单里 agent 写的那几项（权限声明、服务端、封面）。
 pub(crate) struct ManifestView {
     pub(crate) dir: PathBuf,
+    /// 给人看的名称（没起名的是应用 id）。
+    pub(crate) name: String,
     pub(crate) permissions: crate::app_perms::Declared,
     pub(crate) server: Option<Vec<String>>,
     pub(crate) cover: Option<String>,
@@ -839,6 +841,7 @@ pub(crate) fn manifest(root: &Path, id: &str) -> Result<ManifestView, UiError> {
     let m = read_meta(&dir);
     Ok(ManifestView {
         server: m.server_command(),
+        name: if m.name.trim().is_empty() { id.to_owned() } else { m.name.clone() },
         permissions: m.permissions,
         cover: m.cover.filter(|c| !c.trim().is_empty()),
         dir,
@@ -855,6 +858,35 @@ pub fn server_command(root: &Path, id: &str) -> Result<Option<Vec<String>>, UiEr
 /// 它关掉。
 pub fn server_gate(root: &Path, id: &str) -> crate::app_perms::Gate {
     crate::app_perms::gate(&consent_of(root, id), "server")
+}
+
+/// 这个应用的后台服务现在该不该常驻（见 [`crate::app_perms::resident`]）。
+pub fn is_resident(root: &Path, id: &str) -> bool {
+    manifest(root, id).is_ok_and(|m| crate::app_perms::resident(&m.permissions, m.server.as_deref(), &consent_of(root, id)))
+}
+
+/// 后台服务该常驻的应用（id）。宿主启动后、之后每隔一阵对一次账，把没在跑的
+/// 拉起来（[`crate::app_host::AppHost::keep`]）。
+pub fn resident_ids(root: &Path) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let consent = locked(&consent_path(root), || load_consent(root));
+    let mut out: Vec<String> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let id = e.file_name().to_string_lossy().into_owned();
+            let dir = e.path();
+            if check_id(&id).is_err() || !is_app(&dir) {
+                return None;
+            }
+            let meta = read_meta(&dir);
+            let mine = consent.get(&id).cloned().unwrap_or_default();
+            crate::app_perms::resident(&meta.permissions, meta.server_command().as_deref(), &mine).then_some(id)
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 fn normalize_domains(domains: Vec<String>) -> Vec<String> {
@@ -1156,12 +1188,26 @@ The user can switch any item off; the app then gets an error for it, so fail gra
 \n\
 ```json\n\
 \"permissions\": {{\n\
-  \"network\": {{ \"domains\": [\"api.example.com\"], \"reason\": \"fetch quotes\" }}\n\
+  \"network\": {{ \"domains\": [\"api.example.com\"], \"reason\": \"fetch quotes\" }},\n\
+  \"ai\": {{ \"reason\": \"write the daily summary\" }},\n\
+  \"notifications\": {{ \"reason\": \"price alerts\" }},\n\
+  \"files\": {{ \"reason\": \"import holdings from a CSV\" }},\n\
+  \"menubar\": {{ \"reason\": \"show the latest price\" }},\n\
+  \"background\": {{ \"resident\": true, \"reason\": \"watch prices while the app is closed\" }}\n\
 }}\n\
 ```\n\
 \n\
 - `network`: every domain the interface fetches with `riot.fetch`. A domain that isn't listed \
 here is refused outright, so add it before you use it.\n\
+- `ai`: the interface calls a model through `riot.ai.complete`.\n\
+- `notifications`: the interface shows system notifications with `riot.notify`.\n\
+- `files`: the interface opens the system file dialog with `riot.files.open` / `riot.files.save`.\n\
+- `menubar`: the app shows a short text in the system menu bar (the tray on Windows).\n\
+- `background` with `resident: true`: the server (below) starts when Riot starts and is \
+restarted if it exits, without the user opening the app. Only for apps that must keep working \
+while closed (alerts, tickers); it needs a `server`. The interface never runs in the background.\n\
+- An API that needs a permission you didn't declare rejects with an error saying so. Nothing \
+else is wired up yet: other permission kinds can be declared but have no effect.\n\
 - The server needs no permission entry: declaring `server` is the request.\n\
 \n\
 ## A server (optional)\n\
@@ -1177,6 +1223,16 @@ the data directory.\n\
 reaches `/api/items` on the server. Any method, JSON bodies welcome.\n\
 - Its output goes to `{data_dir}/logs/server.log` — read it when something fails.\n\
 - Install dependencies yourself (`npm install` here); `node_modules/` is not versioned.\n\
+- The server can call Riot: the `RIOT_API_URL` environment variable is a private local URL. POST \
+JSON below it (the same permissions as the interface apply; errors come back as \
+`{{ \"error\", \"message\" }}` with a 4xx/5xx status):\n\
+  - `/notify` `{{ \"title\", \"body\" }}` — a system notification (`notifications`).\n\
+  - `/menubar` `{{ \"title\", \"tooltip\" }}` — set the menu bar item; `\"title\": null` removes it (`menubar`).\n\
+  - `/ai/complete` `{{ \"system\", \"messages\": [{{ \"role\", \"content\" }}], \"maxTokens\" }}` → \
+`{{ \"text\" }}` (`ai`).\n\
+  Example: `fetch(process.env.RIOT_API_URL + \"/menubar\", {{ method: \"POST\", headers: \
+{{ \"content-type\": \"application/json\" }}, body: JSON.stringify({{ title: \"1800.5\" }}) }})`. The URL \
+changes every time the server starts; read it from the environment, never store it.\n\
 \n\
 ## The interface (`index.html`)\n\
 \n\
@@ -1197,7 +1253,27 @@ cookies; only domains declared under `permissions.network`) → `{{ ok, status, 
 few seconds at most and keep showing the last good value when a call fails.\n\
 - Remember things across opens with `await riot.storage.get(key)`, `riot.storage.set(key, \
 value)`, `riot.storage.remove(key)`, `riot.storage.all()` — JSON values, about 1 MB in total.\n\
-- `riot.sendPrompt(text)` (on a button click) sends text to Riot as the user's next message.\n"
+- `riot.sendPrompt(text)` (on a button click) sends text to Riot as the user's next message.\n\
+- `await riot.ai.complete(prompt)` asks a model and resolves to its answer as a string (needs the \
+`ai` permission). Also takes `{{ system, messages: [{{ role: \"user\" | \"assistant\", content }}], \
+maxTokens }}`. Riot makes the call with the user's own provider — the app never sees a key, so \
+NEVER ask the user for an API key or call a model API yourself. The model gets no tools. Riot \
+puts no cap on how often or how much the app calls it, and every call costs the user money: call \
+it when the user asks for something, not in a loop or on a short timer, and cache answers in \
+`riot.storage`.\n\
+- `await riot.notify(title, body)` shows a system notification (needs `notifications`). At most \
+one every few seconds; the title is prefixed with the app's name.\n\
+- `await riot.files.open({{ accept: [\".csv\"], multiple: false, as: \"text\" }})` opens the system \
+file dialog and resolves to `{{ name, size, text }}` (or `base64` with `as: \"base64\"`; an array \
+with `multiple: true`; `null` if the user cancels). `await riot.files.save({{ name: \"report.csv\", \
+text }})` (or `base64`) opens the save dialog and resolves to `true`, `false` if cancelled. Both \
+need the `files` permission and only work from a click handler. The app never learns a path: it \
+gets the content of what the user picked, nothing else. Up to 20 MB per file.\n\
+- `await riot.menubar.set({{ title, tooltip }})` puts a short text (about 24 characters) in the \
+system menu bar; `riot.menubar.clear()` removes it (needs `menubar`; macOS and Windows desktop \
+only — on Windows the text shows in the tray icon's tooltip). Clicking it brings the user back to \
+this app. An item set by the interface disappears when the interface closes; to keep one while \
+the app is closed, set it from a resident server through `RIOT_API_URL`.\n"
     )
 }
 

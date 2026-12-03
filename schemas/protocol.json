@@ -2413,6 +2413,29 @@
         }
       ]
     },
+    "PlainMessage": {
+      "description": "一条只有文字的消息（`app.complete` 用）。",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/PlainRole"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "type": "object"
+    },
+    "PlainRole": {
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "type": "string"
+    },
     "PluginRef": {
       "description": "一个生效中的插件：id 加它的根目录。\n\n`root` 是**解析后的绝对路径**。安装的插件在配置目录下，开发者「链接\n本地目录」的插件在任何地方 —— 内核不关心区别，两者都只是一个目录。",
       "properties": {
@@ -3972,6 +3995,50 @@
           "type": "object"
         },
         {
+          "description": "应用的一次模型调用（应用界面里的 `riot.ai.complete`）。\n\n给能力，不给秘密：应用要用模型，由 Riot 替它调、把结果给它，密钥不出\nRiot。和起名是同一类请求 —— 独立的一次小调用，不读也不写任何会话状态，\n**不带任何工具**：材料是应用（模型写的代码）给的，拿到工具就是一条\n\"一段文字能触发本地执行\"的路。\n\n能不能调（声明、信任、开关、额度）由宿主在发这条之前判，内核不管。",
+          "properties": {
+            "method": {
+              "const": "app.complete",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "max_output_tokens": {
+                  "description": "输出上限。`None` = 不设，用服务方的默认值（和主对话一样）。",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "messages": {
+                  "items": {
+                    "$ref": "#/$defs/PlainMessage"
+                  },
+                  "type": "array"
+                },
+                "model": {
+                  "$ref": "#/$defs/ModelEndpoint"
+                },
+                "system": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "model",
+                "messages"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "宿主换上了新的自动标题（模型起的那个）。同步给内核：会话摘录的头部和\nINDEX 里有会话的名字，要跟上。不影响手动标题 —— 手动的照旧优先。",
           "properties": {
             "method": {
@@ -4870,6 +4937,43 @@
             },
             "result": {
               "const": "name_suggested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`app.complete` 的结果：模型说的话，和这一次用了多少 token（服务方没报\n就是 0）。失败走 [`RpcResponse::Error`]。",
+          "properties": {
+            "data": {
+              "properties": {
+                "input_tokens": {
+                  "default": 0,
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "output_tokens": {
+                  "default": 0,
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object"
+            },
+            "result": {
+              "const": "completion",
               "type": "string"
             }
           },

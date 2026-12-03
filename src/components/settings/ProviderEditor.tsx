@@ -432,15 +432,23 @@ export function ProviderEditor({
             <button className="btn-compact" onClick={() => setAdding(true)}>
               {t("settings.provider.editor.addModel")}
             </button>
-            {/* disabled 按钮吞掉 title，先决条件挂在外层 span 上才看得见 */}
+            {/* disabled 按钮吞掉 title，先决条件挂在外层 span 上才看得见。
+                主机没填（看的是已保存的值，拉列表用的就是它）也不让点：
+                宿主拿空地址拼不出请求，报回来的是一句「builder error」。 */}
             <span
               className="tip-wrap"
-              title={!keySource ? t("settings.provider.editor.fetchNeedsKey") : undefined}
+              title={
+                !p.baseUrl.trim()
+                  ? t("settings.provider.editor.fetchNeedsHost")
+                  : !keySource
+                    ? t("settings.provider.editor.fetchNeedsKey")
+                    : undefined
+              }
             >
               <button
                 className="btn-compact"
                 onClick={() => void doFetch()}
-                disabled={fetching || !keySource}
+                disabled={fetching || !keySource || !p.baseUrl.trim()}
               >
                 {fetching ? t("settings.provider.editor.fetching") : t("settings.provider.editor.fetch")}
               </button>

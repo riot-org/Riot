@@ -63,7 +63,7 @@ import { AppNotice, hasChanges, useChangesText, usePermLabel } from "./AppPermBi
 import { ContextMenu, type MenuState, SidebarReveal } from "./chrome";
 import { BackIcon, PlusIcon } from "./icons";
 import { Modal } from "./Modal";
-import { WidgetFrame, WidgetPending, appFrameUrl } from "./Widget";
+import { type AppUseKey, WidgetFrame, WidgetPending, appFrameUrl } from "./Widget";
 
 export type { AppEditTarget } from "./AppDetail";
 
@@ -160,8 +160,10 @@ function AppRunning({ app, surface, refreshKey, force = 0, onPrompt, onChanged, 
   const [uiError, setUiError] = useState<{ gen: number; message: string } | null>(null);
   /** 应用想访问、但被用户在权限页关掉的域名。 */
   const [blocked, setBlocked] = useState<string[]>([]);
+  /** 应用用了、但被用户在权限页关掉的能力（模型、通知、文件）。 */
+  const [blockedKeys, setBlockedKeys] = useState<AppUseKey[]>([]);
   /** 「不再提示」点过的那几条（只管这一次打开）。 */
-  const [muted, setMuted] = useState<ReadonlySet<"network" | "server">>(new Set());
+  const [muted, setMuted] = useState<ReadonlySet<"network" | "server" | "use">>(new Set());
   /** 权限在对话之外变了（用户还没看到过）。 */
   const [news, setNews] = useState<AppPermChanges | null>(null);
   const genRef = useRef(gen);
@@ -171,6 +173,7 @@ function AppRunning({ app, surface, refreshKey, force = 0, onPrompt, onChanged, 
 
   useEffect(() => {
     setBlocked([]);
+    setBlockedKeys([]);
     setMuted(new Set());
     // 记一下打开过（应用库按最近用过排）。失败无所谓。
     void appOpened(app.id).catch(() => {});
@@ -318,7 +321,7 @@ function AppRunning({ app, surface, refreshKey, force = 0, onPrompt, onChanged, 
       },
       () => {},
     );
-  const mute = (what: "network" | "server") => setMuted((prev) => new Set(prev).add(what));
+  const mute = (what: "network" | "server" | "use") => setMuted((prev) => new Set(prev).add(what));
 
   const exited = server?.state === "exited" ? t("apps.serverExited", { code: server.code ?? "?" }) : null;
   const ui = uiError && uiError.gen === gen ? uiError.message : null;
@@ -418,6 +421,25 @@ function AppRunning({ app, surface, refreshKey, force = 0, onPrompt, onChanged, 
           })}
         </AppNotice>
       ) : null}
+      {blockedKeys.length && !muted.has("use") ? (
+        <AppNotice
+          tone="warn"
+          actions={
+            <>
+              <button type="button" className="app-btn" onClick={() => mute("use")}>
+                {t("apps.notice.dismiss")}
+              </button>
+              <button type="button" className="app-btn primary" onClick={() => turnOn(blockedKeys, () => setBlockedKeys([]))}>
+                {t("apps.notice.turnOn")}
+              </button>
+            </>
+          }
+        >
+          {t("apps.notice.off", {
+            what: blockedKeys.map((k) => label({ kind: k, target: null, key: k })).join(sep),
+          })}
+        </AppNotice>
+      ) : null}
       {news ? (
         <AppNotice
           tone="info"
@@ -458,10 +480,12 @@ function AppRunning({ app, surface, refreshKey, force = 0, onPrompt, onChanged, 
         fill={!inline}
         app={{
           id: app.id,
+          name: app.name,
           domains: app.domains,
           declared: app.declaredDomains,
           onPrompt,
           onBlocked: (h) => setBlocked((prev) => (prev.includes(h) ? prev : [...prev, h])),
+          onBlockedKey: (k) => setBlockedKeys((prev) => (prev.includes(k) ? prev : [...prev, k])),
           onError: (message) => setUiError({ gen: genRef.current, message }),
         }}
       />

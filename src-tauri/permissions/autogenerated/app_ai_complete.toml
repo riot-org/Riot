@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-app-ai-complete"
+description = "Enables the app_ai_complete command without any pre-configured scope."
+commands.allow = ["app_ai_complete"]
+
+[[permission]]
+identifier = "deny-app-ai-complete"
+description = "Denies the app_ai_complete command without any pre-configured scope."
+commands.deny = ["app_ai_complete"]

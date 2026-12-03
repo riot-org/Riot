@@ -2482,6 +2482,129 @@ impl AppState {
             .or_else(|| model.to_endpoint(tag).ok())
     }
 
+    /// 应用界面里的 `riot.ai.complete`：替应用调一次模型，把回答给它。
+    ///
+    /// 用哪个模型和起名是同一条规矩（[`Self::naming_endpoint`]）：配了便宜档用
+    /// 便宜档，没配用默认模型。密钥只在宿主和内核之间，应用拿到的只有回答。
+    /// 能不能调只看权限；次数、大小、并发都不设上限（[`crate::app_ai`] 的
+    /// `[取舍]`）。每一次（成了没成）都记用量、进应用的活动记录。
+    pub async fn app_complete(&self, id: &str, request: crate::app_ai::Request) -> HostResult<String> {
+        use crate::app_ai;
+        let root = self.apps_dir();
+        let blocking = |e: tokio::task::JoinError| HostError::from(ui_error!("host.apps.failed"; e));
+        let prepared = {
+            let (root, id) = (root.clone(), id.to_owned());
+            tokio::task::spawn_blocking(move || {
+                crate::app_perms::check_use(&root, &id, "ai")?;
+                app_ai::prepare(request)
+            })
+            .await
+            .map_err(blocking)??
+        };
+        let model = self.naming_endpoint(None).await.ok_or_else(|| ui_error!("host.apps.aiNoModel"))?;
+        let model_name = model.model.clone();
+        let day = app_ai::today();
+        {
+            // 次数在模型解析出来之后记：没配服务方的那一次根本没发。
+            let (root, id, day) = (root.clone(), id.to_owned(), day.clone());
+            tokio::task::spawn_blocking(move || app_ai::note_call(&root, &id, &day)).await.map_err(blocking)?;
+        }
+        let resp = self
+            .kernel_call(RpcRequest::AppComplete {
+                model: Box::new(model),
+                system: prepared.system,
+                messages: prepared.messages,
+                max_output_tokens: prepared.max_output_tokens,
+            })
+            .await;
+        let (out, detail, tokens) = match resp {
+            Ok(RpcResponse::Completion { text, input_tokens, output_tokens }) => {
+                (Ok(text), "ok", Some((input_tokens, output_tokens)))
+            }
+            Ok(_) => (Err(HostError::from(ui_error!("host.apps.failed"; "unexpected reply"))), "failed", None),
+            Err(e) => (Err(e), "failed", None),
+        };
+        let id = id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some((input, output)) = tokens {
+                app_ai::note_tokens(&root, &id, &day, input, output);
+            }
+            crate::app_perms::record(&root, &id, "ai", &model_name, detail);
+        })
+        .await;
+        out
+    }
+
+    /// 常驻的后台服务对一次账：该常驻的（清单声明了、用户没关）没在跑就拉起来
+    /// （见 [`crate::app_host::AppHost::keep`]）。宿主启动后调一次，之后定时调。
+    pub async fn keep_resident_apps(&self) {
+        let root = self.apps_dir();
+        let ids = {
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || crate::apps::resident_ids(&root)).await.unwrap_or_default()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let mode = self.config().await.sandbox;
+        for id in ids {
+            self.app_host().keep(&root, &id, mode).await;
+        }
+    }
+
+    /// 应用在菜单栏上放一项、换一项（`title` 有字）或收走（`None` / 空）。
+    /// `source` 是谁在设：界面还是后台服务 —— 谁设的谁收（见 app_host）。
+    ///
+    /// 放之前判权限（清单声明了 `menubar`、应用已信任、用户没关）；收走不用判。
+    pub async fn app_menubar_set(
+        &self,
+        id: &str,
+        title: Option<String>,
+        tooltip: Option<String>,
+        source: crate::app_host::MenuSource,
+    ) -> HostResult<()> {
+        let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
+            self.app_host().menubar_clear(id, Some(source));
+            return Ok(());
+        };
+        let (root, app) = (self.apps_dir(), id.to_owned());
+        let name = tokio::task::spawn_blocking(move || {
+            crate::app_perms::check_use(&root, &app, "menubar")?;
+            let name = crate::apps::manifest(&root, &app)?.name;
+            crate::app_perms::record(&root, &app, "menubar", "", "set");
+            Ok::<_, UiError>(name)
+        })
+        .await
+        .map_err(|e| HostError::from(ui_error!("host.apps.failed"; e)))??;
+        Ok(self.app_host().menubar_set(id, &name, &title, tooltip.as_deref().unwrap_or_default(), source)?)
+    }
+
+    /// 应用的后台服务要发一条系统通知（经 `RIOT_API_URL`）。权限、频率和界面
+    /// 发的是同一套；标题前面带应用名。这台宿主发不了通知（没有桌面）时报错。
+    pub async fn app_server_notify(&self, id: &str, title: &str, body: &str) -> HostResult<()> {
+        let title: String = title.trim().chars().take(120).collect();
+        let body: String = body.chars().take(500).collect();
+        if title.is_empty() {
+            return Err(ui_error!("host.apps.badRequest"; "title is empty").into());
+        }
+        let send = self.app_host().notifier();
+        let (root, app) = (self.apps_dir(), id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            // 先看有没有这项权限，再看这台宿主发不发得了，最后才占频率的名额、
+            // 记一笔：发不出去的不该算数。
+            crate::app_perms::check_use(&root, &app, "notifications")?;
+            let send = send.ok_or_else(|| ui_error!("host.apps.notifyUnsupported"))?;
+            crate::app_perms::notify_slot(&app)?;
+            let name = crate::apps::manifest(&root, &app)?.name;
+            crate::app_perms::record(&root, &app, "notifications", &title, "sent");
+            send(&format!("{name} · {title}"), &body);
+            Ok::<_, UiError>(())
+        })
+        .await
+        .map_err(|e| HostError::from(ui_error!("host.apps.failed"; e)))??;
+        Ok(())
+    }
+
     /// 给应用还没名字的版本起名：请模型按每一版的改动说一句"改了什么"，存到
     /// 版本上（`apps::set_version_name`）。最多起 `limit` 个，新的先起；返回
     /// 起了几个。每起好一个就广播一次 `apps_changed`，版本页跟着刷新。

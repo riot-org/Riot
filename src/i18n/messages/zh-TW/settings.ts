@@ -233,6 +233,7 @@ export default {
   "settings.provider.editor.models": "模型",
   "settings.provider.editor.addModel": "新增模型…",
   "settings.provider.editor.fetchNeedsKey": "先在上面儲存 API key，才能從介面取得模型列表",
+  "settings.provider.editor.fetchNeedsHost": "先填 API 主機，才能從介面取得模型列表",
   "settings.provider.editor.fetching": "取得中…",
   "settings.provider.editor.fetch": "從 API 取得",
   "settings.provider.editor.models.empty": "還沒有模型。用右上角的「新增模型」手動填，或從 API 取得。",

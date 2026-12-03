@@ -1,4 +1,4 @@
-import { type ReactElement, useCallback, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 
 import {
   type ConfigStatus,
@@ -58,7 +58,11 @@ interface Props {
   onCheckUpdate: () => void;
   /** 「设置 → 通用」里重新打开引导页。 */
   onOpenOnboarding: () => void;
+  /** 打开时停在哪个分区；设置开着时换了值也跳过去。不给就是服务方。 */
+  initialTab?: SettingsTab | undefined;
 }
+
+export type SettingsTab = Tab;
 
 type Tab =
   | "provider"
@@ -157,9 +161,10 @@ export function Settings({
   onCheckUpdate,
   navWidth,
   onOpenOnboarding,
+  initialTab,
 }: Props) {
   const { t } = useT();
-  const [tab, setTab] = useState<Tab>("provider");
+  const [tab, setTab] = useState<Tab>(initialTab ?? "provider");
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
   /** 「已保存 ✓」瞬时提示。计数器当 key：连续保存也能重启淡出动画。 */
@@ -190,6 +195,9 @@ export function Settings({
     },
     [],
   );
+  useEffect(() => {
+    if (initialTab) guarded(() => setTab(initialTab));
+  }, [initialTab, guarded]);
   const requestClose = useCallback(() => {
     // 离开前把焦点从输入框上拿走，让"失焦提交"的字段先落地 ——
     // 不做的话，正在编辑的 baseUrl 随组件卸载无声蒸发。

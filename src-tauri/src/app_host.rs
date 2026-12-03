@@ -36,13 +36,30 @@
 //!   `logs/server.log`（有上限），agent 排错时读。
 //! - 一轮结束（apps.rs 存了版本的应用）、回退版本之后重启；删应用、退出
 //!   Riot 时停掉。
+//! - **后台常驻**（清单声明了 `background.resident`、用户没关）：不用打开应用，
+//!   Riot 启动后就起；意外退出了自动拉起，连着起不来就退避、最后收手
+//!   （[`AppHost::keep`]）。用户在详情页点了「停止」的不再自动拉起，直到他
+//!   自己再启动它。Riot 退出时照样全部停掉 —— 常驻的是"Riot 开着的时候"。
+//! - **能回头调 Riot**：环境变量 `RIOT_API_URL` 是一个只有这个进程知道的本机
+//!   地址，往它下面发请求可以发通知、设菜单栏、调模型（见 app_api）。
+//!
+//! # 菜单栏
+//!
+//! 应用可以在系统菜单栏（Windows 是托盘）放一项：一小段文字，点了回到 Riot
+//! 里的这个应用。这里只记"现在有哪些项"（[`AppHost::menubar_set`]），真正画到
+//! 系统上的是桌面壳（lib.rs 的 `sync_trays`，订阅 [`AppHost::menubar_watch`]）。
+//! 没有桌面壳（riot-server）时这项能力不可用，调用如实报错。
+//!
+//! 每个应用最多一项，记着是谁设的：界面设的，界面卸载时收走；后台服务设的，
+//! 服务停了收走。关掉这项权限、删应用、退出 Riot 都收走。
 
 // 起进程、写日志、挑端口都是真实 OS 操作。
 #![allow(clippy::disallowed_methods)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
@@ -83,6 +100,59 @@ pub struct ServerInfo {
     pub state: ServerState,
     /// 日志文件的位置。
     pub log: String,
+    /// 后台常驻：随 Riot 启动、退出了自动拉起（清单声明了、用户没关）。
+    pub resident: bool,
+}
+
+/// 菜单栏（Windows 托盘）上的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuBarItem {
+    /// 应用的名称。提示里带着：这一项是哪个应用的要看得出来。
+    pub name: String,
+    /// 显示的那段文字。macOS 直接画在菜单栏上；Windows 的托盘没有文字，进提示。
+    pub title: String,
+    /// 鼠标停上去的补充说明。可以是空的。
+    pub tooltip: String,
+    source: MenuSource,
+}
+
+/// 菜单栏上那一项是谁设的：谁设的谁收。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuSource {
+    /// 应用的界面（`riot.menubar.set`）。界面卸载时收走。
+    Ui,
+    /// 应用的后台服务（经 `RIOT_API_URL`）。服务停了收走。
+    Server,
+}
+
+/// 菜单栏上那段文字最多多少字。菜单栏是所有程序共用的一小条。
+pub const MENUBAR_TITLE_MAX: usize = 24;
+const MENUBAR_TOOLTIP_MAX: usize = 120;
+/// 同时最多几个应用在菜单栏上有项。
+pub const MENUBAR_MAX_ITEMS: usize = 5;
+
+/// 常驻的后台服务多久对一次账。
+const KEEP_EVERY: Duration = Duration::from_secs(20);
+/// 起来之后活过这么久才算"起来了"：不到就退出的算一次失败。
+const KEEP_STABLE: Duration = Duration::from_secs(60);
+/// 连着失败这么多次就收手，等人来看（改了代码、手动启动都会重新来过）。
+const KEEP_MAX_FAILS: u32 = 5;
+/// 失败之后隔多久再试：每多失败一次翻一倍，封顶。
+const KEEP_BACKOFF_MAX: Duration = Duration::from_secs(600);
+
+/// 常驻的后台服务自动拉起的记账。
+#[derive(Default)]
+struct Retry {
+    /// 连着几次"起来没多久就退出了"。
+    fails: u32,
+    /// 这之前不再试。
+    not_before: Option<Instant>,
+    /// 上一次是什么时候拉起的（还没对过账）。
+    started: Option<Instant>,
+}
+
+fn keep_backoff(fails: u32) -> Duration {
+    KEEP_EVERY.saturating_mul(1u32 << fails.min(8)).min(KEEP_BACKOFF_MAX)
 }
 
 /// 后台服务在这台电脑上实际能做什么。确认页和权限页照着它写给用户看 ——
@@ -133,11 +203,47 @@ impl Server {
     }
 }
 
-#[derive(Default)]
+/// 发系统通知的那只手（桌面壳给的）。调它可能阻塞（Windows 上要走注册表和
+/// WinRT），放在阻塞线程里调。
+pub type Notifier = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 pub struct AppHost {
     /// 应用 id → 界面地址里的令牌。
     tokens: StdMutex<HashMap<String, String>>,
     servers: tokio::sync::Mutex<HashMap<String, Server>>,
+    /// 应用 id → 它的后台服务回头调 Riot 用的令牌（`RIOT_API_URL` 里那一段）。
+    /// 起服务时现发，停了就作废。
+    server_tokens: StdMutex<HashMap<String, String>>,
+    /// 后台服务回头调 Riot 的地址（`http://127.0.0.1:<端口>`）。监听起来之后
+    /// 设一次（见 app_api）；没设时服务拿不到 `RIOT_API_URL`。
+    api_base: OnceLock<String>,
+    /// 用户亲手停掉的常驻服务：不再自动拉起，直到他自己再启动。
+    held: StdMutex<HashSet<String>>,
+    retries: StdMutex<HashMap<String, Retry>>,
+    /// 菜单栏上的项，按应用 id。
+    menubar: StdMutex<BTreeMap<String, MenuBarItem>>,
+    /// 菜单栏的项变了就加一：桌面壳订着它去同步系统托盘。
+    menubar_rev: tokio::sync::watch::Sender<u64>,
+    /// 有桌面壳在画菜单栏。没有（riot-server）时这项能力不可用。
+    tray: AtomicBool,
+    notifier: OnceLock<Notifier>,
+}
+
+impl Default for AppHost {
+    fn default() -> Self {
+        Self {
+            tokens: StdMutex::default(),
+            servers: tokio::sync::Mutex::default(),
+            server_tokens: StdMutex::default(),
+            api_base: OnceLock::new(),
+            held: StdMutex::default(),
+            retries: StdMutex::default(),
+            menubar: StdMutex::default(),
+            menubar_rev: tokio::sync::watch::channel(0).0,
+            tray: AtomicBool::new(false),
+            notifier: OnceLock::new(),
+        }
+    }
 }
 
 fn log_path(root: &Path, id: &str) -> PathBuf {
@@ -171,8 +277,9 @@ impl AppHost {
     pub async fn status(&self, root: &Path, id: &str) -> Result<ServerInfo, UiError> {
         let command = crate::apps::server_command(root, id)?;
         let log = log_path(root, id).to_string_lossy().into_owned();
+        let resident = crate::apps::is_resident(root, id);
         let Some(command) = command else {
-            return Ok(ServerInfo { state: ServerState::None, log });
+            return Ok(ServerInfo { state: ServerState::None, log, resident });
         };
         let mut servers = self.servers.lock().await;
         let state = match servers.get_mut(id) {
@@ -187,12 +294,21 @@ impl AppHost {
                 crate::app_perms::Gate::Ok => ServerState::Stopped { command },
             },
         };
-        Ok(ServerInfo { state, log })
+        Ok(ServerInfo { state, log, resident })
     }
 
     /// 起服务端（已经在跑就不动）。应用还没确认过、或者用户把后台服务关了，
     /// 不起，只回状态。
+    ///
+    /// 这是"有人要它跑"的那个入口（打开应用、详情页点启动、代码变了重启）：
+    /// 用户之前亲手停过的不再算停着，自动拉起的失败记账也清零。
     pub async fn start(&self, root: &Path, id: &str, mode: SandboxMode) -> Result<ServerInfo, UiError> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
+        self.retries.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
+        self.start_inner(root, id, mode).await
+    }
+
+    async fn start_inner(&self, root: &Path, id: &str, mode: SandboxMode) -> Result<ServerInfo, UiError> {
         let Some(command) = crate::apps::server_command(root, id)? else {
             return self.status(root, id).await;
         };
@@ -208,8 +324,11 @@ impl AppHost {
                 if let Some(old) = servers.remove(id) {
                     kill(old).await;
                 }
+                // 上一个进程设的菜单栏项跟着它走；回头调 Riot 的令牌换新的。
+                self.menubar_clear(id, Some(MenuSource::Server));
+                let api = self.mint_api_url(id);
                 let line = command.join(" ");
-                let server = spawn(root, id, command, mode).await?;
+                let server = spawn(root, id, command, mode, api).await?;
                 servers.insert(id.to_owned(), server);
                 crate::app_perms::record(root, id, "server", &line, "start");
             }
@@ -219,8 +338,158 @@ impl AppHost {
 
     pub async fn stop(&self, id: &str) {
         let old = self.servers.lock().await.remove(id);
+        self.server_tokens.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
+        self.menubar_clear(id, Some(MenuSource::Server));
         if let Some(old) = old {
             kill(old).await;
+        }
+    }
+
+    /// 用户亲手停的（详情页的「停止」）：停掉，而且常驻的也不再自动拉起，直到
+    /// 他自己再启动它（[`Self::start`]）。不记这一笔的话，「停止」点完二十秒
+    /// 它又自己起来了。
+    pub async fn stop_by_user(&self, id: &str) {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned());
+        self.stop(id).await;
+    }
+
+    /// 让一个常驻的后台服务保持在跑：没在跑就拉起来。宿主每隔一阵对每个该
+    /// 常驻的应用调一次（[`spawn_keeper`]）。
+    ///
+    /// 起来没多久就退出的算失败：隔的时间一次比一次长，连着失败
+    /// [`KEEP_MAX_FAILS`] 次就收手 —— 一个启动就崩的服务不该每二十秒被拉起来
+    /// 崩一次。有人明确要它跑（[`Self::start`]）时重新来过。
+    pub async fn keep(&self, root: &Path, id: &str, mode: SandboxMode) {
+        self.keep_at(root, id, mode, Instant::now()).await;
+    }
+
+    async fn keep_at(&self, root: &Path, id: &str, mode: SandboxMode, now: Instant) {
+        if self.held.lock().unwrap_or_else(PoisonError::into_inner).contains(id) {
+            return;
+        }
+        let alive = self.servers.lock().await.get_mut(id).is_some_and(Server::alive);
+        {
+            let mut retries = self.retries.lock().unwrap_or_else(PoisonError::into_inner);
+            let r = retries.entry(id.to_owned()).or_default();
+            if alive {
+                // 活过了观察期：之前的失败不算了。
+                if r.started.is_some_and(|t| now.saturating_duration_since(t) >= KEEP_STABLE) {
+                    *r = Retry::default();
+                }
+                return;
+            }
+            if let Some(started) = r.started.take() {
+                if now.saturating_duration_since(started) < KEEP_STABLE {
+                    r.fails += 1;
+                    r.not_before = Some(now + keep_backoff(r.fails));
+                    if r.fails == KEEP_MAX_FAILS {
+                        tracing::warn!(app = %id, "常驻的后台服务连着起不来，不再自动拉起");
+                    }
+                } else {
+                    *r = Retry::default();
+                }
+            }
+            if r.fails >= KEEP_MAX_FAILS || r.not_before.is_some_and(|t| now < t) {
+                return;
+            }
+            r.started = Some(now);
+        }
+        match self.start_inner(root, id, mode).await {
+            Ok(info) if matches!(info.state, ServerState::Running { .. }) => {
+                tracing::info!(app = %id, "常驻的后台服务已拉起");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(app = %id, error = %e, "常驻的后台服务没拉起来"),
+        }
+    }
+
+    // ── 后台服务回头调 Riot ───────────────────────────────
+
+    /// 回头调 Riot 的监听起来了（见 app_api）。只认第一次。
+    pub fn set_api_base(&self, base: String) {
+        let _ = self.api_base.set(base);
+    }
+
+    /// 给这个应用马上要起的后台服务发一个回头调 Riot 的地址（环境变量
+    /// `RIOT_API_URL`）。监听没起来就没有。
+    pub(crate) fn mint_api_url(&self, id: &str) -> Option<String> {
+        let base = self.api_base.get()?;
+        let token = format!("{:032x}", rand::random::<u128>());
+        let url = format!("{base}/app/{id}/{token}");
+        self.server_tokens.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), token);
+        Some(url)
+    }
+
+    /// 这个令牌是不是这个应用现在这个后台服务的。
+    pub fn server_token_ok(&self, id: &str, token: &str) -> bool {
+        let t = self.server_tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        !token.is_empty() && t.get(id).is_some_and(|want| want == token)
+    }
+
+    /// 桌面壳接上了发系统通知的手。只认第一次。
+    pub fn set_notifier(&self, f: impl Fn(&str, &str) + Send + Sync + 'static) {
+        let _ = self.notifier.set(Arc::new(f));
+    }
+
+    /// 发系统通知的手。这台宿主发不了（riot-server 没有桌面）是 `None`。
+    pub fn notifier(&self) -> Option<Notifier> {
+        self.notifier.get().cloned()
+    }
+
+    // ── 菜单栏 ────────────────────────────────────────────
+
+    /// 桌面壳在画菜单栏了。
+    pub fn attach_tray(&self) {
+        self.tray.store(true, Ordering::Relaxed);
+    }
+
+    /// 菜单栏的项变了的信号。
+    pub fn menubar_watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.menubar_rev.subscribe()
+    }
+
+    /// 现在菜单栏上的项，按应用 id 排。
+    pub fn menubar_items(&self) -> Vec<(String, MenuBarItem)> {
+        let m = self.menubar.lock().unwrap_or_else(PoisonError::into_inner);
+        m.iter().map(|(id, item)| (id.clone(), item.clone())).collect()
+    }
+
+    /// 给应用在菜单栏上放（或换）一项。能不能用（清单声明、信任、开关）由
+    /// 调用方判（`app_perms::check_use`），这里只管这一项本身：有没有地方画、
+    /// 是不是已经太多了。
+    pub fn menubar_set(&self, id: &str, name: &str, title: &str, tooltip: &str, source: MenuSource) -> Result<(), UiError> {
+        if !self.tray.load(Ordering::Relaxed) {
+            return Err(ui_error!("host.apps.menubarUnsupported"));
+        }
+        let clip = |s: &str, max: usize| -> String {
+            // 换行、制表符在菜单栏上画不出来，收成空格。
+            let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            flat.chars().take(max).collect()
+        };
+        let title = clip(title, MENUBAR_TITLE_MAX);
+        if title.is_empty() {
+            self.menubar_clear(id, Some(source));
+            return Ok(());
+        }
+        let item = MenuBarItem { name: clip(name, 60), title, tooltip: clip(tooltip, MENUBAR_TOOLTIP_MAX), source };
+        let mut m = self.menubar.lock().unwrap_or_else(PoisonError::into_inner);
+        if !m.contains_key(id) && m.len() >= MENUBAR_MAX_ITEMS {
+            return Err(ui_error!("host.apps.menubarFull", n = MENUBAR_MAX_ITEMS));
+        }
+        if m.get(id) != Some(&item) {
+            m.insert(id.to_owned(), item);
+            self.menubar_rev.send_modify(|v| *v += 1);
+        }
+        Ok(())
+    }
+
+    /// 收走一个应用在菜单栏上的项。给了 `source` 就只收那一头设的（界面卸载
+    /// 不该把后台服务设的那一项带走）；不给就不管是谁设的（关权限、删应用）。
+    pub fn menubar_clear(&self, id: &str, source: Option<MenuSource>) {
+        let mut m = self.menubar.lock().unwrap_or_else(PoisonError::into_inner);
+        if m.get(id).is_some_and(|item| source.is_none_or(|s| item.source == s)) {
+            m.remove(id);
+            self.menubar_rev.send_modify(|v| *v += 1);
         }
     }
 
@@ -273,6 +542,14 @@ impl AppHost {
 
     /// 退出 Riot：全部停掉。
     pub async fn stop_all(&self) {
+        self.server_tokens.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        {
+            let mut m = self.menubar.lock().unwrap_or_else(PoisonError::into_inner);
+            if !m.is_empty() {
+                m.clear();
+                self.menubar_rev.send_modify(|v| *v += 1);
+            }
+        }
         let all: Vec<Server> = self.servers.lock().await.drain().map(|(_, s)| s).collect();
         for s in all {
             kill(s).await;
@@ -395,13 +672,30 @@ impl ProxyResponse {
     }
 }
 
+/// 免代理名单（`NO_PROXY` 的值）加上本机回环。已经有的不重复加。
+fn no_proxy_with_loopback(current: Option<&str>) -> String {
+    let mut hosts: Vec<&str> = current.unwrap_or_default().split(',').map(str::trim).filter(|h| !h.is_empty()).collect();
+    for h in ["127.0.0.1", "localhost"] {
+        if !hosts.contains(&h) {
+            hosts.push(h);
+        }
+    }
+    hosts.join(",")
+}
+
 /// 挑一个空闲端口。绑一下就放，交给服务端去监听 —— 中间被别人抢走的
 /// 话服务端会起不来，日志里看得到。
 fn free_port() -> std::io::Result<u16> {
     std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr().map(|a| a.port())
 }
 
-async fn spawn(root: &Path, id: &str, command: Vec<String>, mode: SandboxMode) -> Result<Server, UiError> {
+async fn spawn(
+    root: &Path,
+    id: &str,
+    command: Vec<String>,
+    mode: SandboxMode,
+    api: Option<String>,
+) -> Result<Server, UiError> {
     let fail = |e: &dyn std::fmt::Display| ui_error!("host.apps.serverStart"; e.to_string());
     let dir = root.join(id);
     let data = crate::apps::data_dir(root, id);
@@ -426,15 +720,25 @@ async fn spawn(root: &Path, id: &str, command: Vec<String>, mode: SandboxMode) -
     };
 
     let (program, args) = command.split_first().ok_or_else(|| fail(&"empty command"))?;
+    let mut env = vec![
+        ("PORT".into(), port.to_string()),
+        ("HOST".into(), "127.0.0.1".into()),
+        ("RIOT_APP_DATA".into(), data.to_string_lossy().into_owned()),
+    ];
+    if let Some(api) = api {
+        env.push(("RIOT_API_URL".into(), api));
+        // 那个地址在本机回环上。用户的环境里常常配着代理（`http_proxy`），而
+        // Python、curl 这些会老老实实把 127.0.0.1 也发给代理 —— 请求就丢了。
+        // 把回环加进免代理的名单（两种大小写的变量各有各的程序认）。
+        for name in ["NO_PROXY", "no_proxy"] {
+            env.push((name.into(), no_proxy_with_loopback(std::env::var(name).ok().as_deref())));
+        }
+    }
     let spec = ProcessSpec {
         program: program.clone(),
         args: args.to_vec(),
         cwd: dir.clone(),
-        env: vec![
-            ("PORT".into(), port.to_string()),
-            ("HOST".into(), "127.0.0.1".into()),
-            ("RIOT_APP_DATA".into(), data.to_string_lossy().into_owned()),
-        ],
+        env,
         timeout_ms: None,
         sandbox_exempt: false,
     };
@@ -613,6 +917,17 @@ pub fn content_type(path: &Path) -> &'static str {
         "webm" => "video/webm",
         _ => "application/octet-stream",
     }
+}
+
+/// 起常驻服务的监管循环：宿主启动后先对一次账（该常驻的都拉起来），之后每隔
+/// [`KEEP_EVERY`] 再对一次（意外退出的拉回来、新声明了常驻的拉起来）。
+pub fn spawn_keeper(state: crate::state::AppState) {
+    crate::ipc::spawn(async move {
+        loop {
+            state.keep_resident_apps().await;
+            tokio::time::sleep(KEEP_EVERY).await;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -813,5 +1128,189 @@ mod tests {
             "{st:?}"
         );
         host.stop_all().await;
+    }
+    /// 一个声明了常驻的应用，后台服务是一条 shell 命令。只有 Unix 上的测试用。
+    #[cfg(unix)]
+    fn resident_app(root: &Path, command: &str) -> crate::apps::AppInfo {
+        let a = crate::apps::create(root, "盯盘", "", "<p/>", vec![], "").expect("建");
+        std::fs::write(
+            Path::new(&a.dir).join("app.json"),
+            format!(
+                r#"{{"name":"盯盘","server":{{"command":["sh","-c","{command}"]}},"permissions":{{"background":{{"resident":true}},"menubar":{{}}}}}}"#
+            ),
+        )
+        .expect("写");
+        a
+    }
+
+    #[cfg(unix)]
+    async fn is_running(host: &AppHost, root: &Path, id: &str) -> bool {
+        matches!(host.status(root, id).await.expect("状态").state, ServerState::Running { .. })
+    }
+
+    /// 常驻的后台服务：没在跑就拉起来；用户亲手停的不再拉，直到他自己再启动。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 常驻的服务自动拉起_用户停的不拉() {
+        let (_t, root) = apps_root();
+        let a = resident_app(&root, "sleep 30");
+        let host = AppHost::default();
+        let t0 = Instant::now();
+        assert!(!is_running(&host, &root, &a.id).await);
+        host.keep_at(&root, &a.id, SandboxMode::Off, t0).await;
+        assert!(is_running(&host, &root, &a.id).await, "没人打开应用，常驻的也起来了");
+        let st = host.status(&root, &a.id).await.expect("状态");
+        assert!(st.resident, "状态里说得出它是常驻的");
+
+        // 用户在详情页点了「停止」：之后的对账不再拉它。
+        host.stop_by_user(&a.id).await;
+        host.keep_at(&root, &a.id, SandboxMode::Off, t0 + KEEP_EVERY).await;
+        assert!(!is_running(&host, &root, &a.id).await, "用户亲手停的不该自己又起来");
+        // 他自己再启动（打开应用、点启动）：恢复正常，停掉之后的对账又会拉。
+        host.start(&root, &a.id, SandboxMode::Off).await.expect("起");
+        assert!(is_running(&host, &root, &a.id).await);
+        // 不是用户停的（比如进程自己没了）：拉回来。
+        host.stop(&a.id).await;
+        host.keep_at(&root, &a.id, SandboxMode::Off, t0 + KEEP_STABLE * 3).await;
+        assert!(is_running(&host, &root, &a.id).await);
+        host.stop_all().await;
+    }
+
+    /// 一起来就退出的常驻服务：隔的时间一次比一次长，连着失败几次就收手 ——
+    /// 不能每二十秒被拉起来崩一次。有人明确要它跑时重新来过。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 常驻的服务连着起不来就收手() {
+        let (_t, root) = apps_root();
+        let a = resident_app(&root, "exit 3");
+        let host = AppHost::default();
+        let fails = |h: &AppHost| h.retries.lock().expect("锁").get(&a.id).map_or(0, |r| r.fails);
+        let pending = |h: &AppHost| h.retries.lock().expect("锁").get(&a.id).is_some_and(|r| r.started.is_some());
+        let died = || tokio::time::sleep(Duration::from_millis(150));
+
+        let mut now = Instant::now();
+        host.keep_at(&root, &a.id, SandboxMode::Off, now).await;
+        assert!(pending(&host), "第一次：拉起来了");
+        died().await;
+        for expected in 1..=KEEP_MAX_FAILS {
+            // 下一次对账：发现它没活过观察期，记一次失败，这一次不拉。
+            now += KEEP_EVERY;
+            host.keep_at(&root, &a.id, SandboxMode::Off, now).await;
+            assert_eq!(fails(&host), expected);
+            assert!(!pending(&host), "刚失败过，要等退避的时间过了再拉");
+            // 退避的时间还没到：不拉。
+            host.keep_at(&root, &a.id, SandboxMode::Off, now + keep_backoff(expected) / 2).await;
+            assert!(!pending(&host), "第 {expected} 次失败后还在退避");
+            // 到了：没到上限就再拉一次。
+            now += keep_backoff(expected);
+            host.keep_at(&root, &a.id, SandboxMode::Off, now).await;
+            assert_eq!(pending(&host), expected < KEEP_MAX_FAILS, "第 {expected} 次失败之后");
+            died().await;
+        }
+        // 收手了：过多久都不再拉。
+        host.keep_at(&root, &a.id, SandboxMode::Off, now + KEEP_BACKOFF_MAX * 10).await;
+        assert!(!pending(&host));
+        // 有人明确要它跑（打开应用、点启动）：记账清零，对账重新开始管它。
+        host.start(&root, &a.id, SandboxMode::Off).await.expect("起");
+        assert_eq!(fails(&host), 0);
+        died().await;
+        host.keep_at(&root, &a.id, SandboxMode::Off, now + KEEP_BACKOFF_MAX * 20).await;
+        assert!(pending(&host), "重新来过");
+        host.stop_all().await;
+    }
+
+    #[test]
+    fn 免代理名单加上回环() {
+        assert_eq!(no_proxy_with_loopback(None), "127.0.0.1,localhost");
+        assert_eq!(no_proxy_with_loopback(Some("")), "127.0.0.1,localhost");
+        assert_eq!(no_proxy_with_loopback(Some("10.0.0.0/8, .corp")), "10.0.0.0/8,.corp,127.0.0.1,localhost");
+        assert_eq!(no_proxy_with_loopback(Some("localhost,127.0.0.1")), "localhost,127.0.0.1", "已经有的不重复加");
+    }
+
+    #[test]
+    fn 退避一次比一次长_有上限() {
+        assert_eq!(keep_backoff(1), KEEP_EVERY * 2);
+        assert_eq!(keep_backoff(2), KEEP_EVERY * 4);
+        assert!(keep_backoff(3) > keep_backoff(2));
+        assert_eq!(keep_backoff(20), KEEP_BACKOFF_MAX);
+        assert_eq!(keep_backoff(u32::MAX), KEEP_BACKOFF_MAX);
+    }
+
+    /// 菜单栏上的项：谁设的谁收，有上限，没有桌面壳时如实说不支持。
+    #[test]
+    fn 菜单栏的项_谁设的谁收() {
+        let host = AppHost::default();
+        let err = host.menubar_set("app-a", "盯盘", "1800", "", MenuSource::Ui).expect_err("没有桌面壳");
+        assert_eq!(err.key(), "host.apps.menubarUnsupported");
+        host.attach_tray();
+        let mut changed = host.menubar_watch();
+        let rev = *changed.borrow_and_update();
+
+        host.menubar_set("app-a", "盯盘", "  茅台\n1800.5 ▲  ", "贵州茅台", MenuSource::Ui).expect("放");
+        let items = host.menubar_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].1.title, "茅台 1800.5 ▲", "换行收成空格，首尾去空白");
+        assert!(*changed.borrow_and_update() > rev, "变了要通知桌面壳");
+        // 一模一样的再设一次：不算变化（轮询的应用每秒设一次，不该每秒动一次托盘）。
+        let rev = *changed.borrow_and_update();
+        host.menubar_set("app-a", "盯盘", "茅台 1800.5 ▲", "贵州茅台", MenuSource::Ui).expect("放");
+        assert_eq!(*changed.borrow_and_update(), rev);
+        // 太长的截断。
+        host.menubar_set("app-a", "盯盘", &"长".repeat(100), "", MenuSource::Ui).expect("放");
+        assert_eq!(host.menubar_items()[0].1.title.chars().count(), MENUBAR_TITLE_MAX);
+
+        // 后台服务停了只收后台服务设的；界面设的这一项不动。
+        host.menubar_clear("app-a", Some(MenuSource::Server));
+        assert_eq!(host.menubar_items().len(), 1);
+        host.menubar_clear("app-a", Some(MenuSource::Ui));
+        assert!(host.menubar_items().is_empty());
+        // 空标题等于收走。
+        host.menubar_set("app-a", "盯盘", "x", "", MenuSource::Server).expect("放");
+        host.menubar_set("app-a", "盯盘", "   ", "", MenuSource::Server).expect("收");
+        assert!(host.menubar_items().is_empty());
+
+        // 同时最多这么多个应用；已经在上面的换内容不受限。
+        for i in 0..MENUBAR_MAX_ITEMS {
+            host.menubar_set(&format!("app-{i}"), "x", "t", "", MenuSource::Ui).expect("放");
+        }
+        let full = host.menubar_set("app-one-more", "x", "t", "", MenuSource::Ui).expect_err("满了");
+        assert_eq!(full.key(), "host.apps.menubarFull");
+        host.menubar_set("app-0", "x", "新的", "", MenuSource::Ui).expect("已有的照常换");
+        // 关权限、删应用：不管谁设的都收。
+        host.menubar_clear("app-0", None);
+        assert_eq!(host.menubar_items().len(), MENUBAR_MAX_ITEMS - 1);
+    }
+
+    /// 后台服务停了，它设的菜单栏项跟着收走，回头调 Riot 的令牌作废；起服务时
+    /// 环境变量里带着新发的地址。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 服务拿到回头调_riot_的地址_停了作废() {
+        let (_t, root) = apps_root();
+        let a = resident_app(&root, "echo api=$RIOT_API_URL; sleep 30");
+        let host = AppHost::default();
+        host.attach_tray();
+        host.set_api_base("http://127.0.0.1:1".into());
+        host.start(&root, &a.id, SandboxMode::Off).await.expect("起");
+        let mut log = String::new();
+        for _ in 0..50 {
+            log = std::fs::read_to_string(log_path(&root, &a.id)).unwrap_or_default();
+            // 第一行是宿主写的命令原文（里面也有 `api=`），要等的是进程自己打的那一行。
+            if log.lines().any(|l| l.starts_with("api=")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let prefix = format!("api=http://127.0.0.1:1/app/{}/", a.id);
+        let token = log.lines().find_map(|l| l.strip_prefix(prefix.as_str())).unwrap_or_else(|| panic!("{log}")).trim().to_owned();
+        assert_eq!(token.len(), 32, "{log}");
+        assert!(host.server_token_ok(&a.id, &token));
+        assert!(!host.server_token_ok(&a.id, ""));
+        assert!(!host.server_token_ok("app-other", &token), "令牌只认这个应用");
+
+        host.menubar_set(&a.id, "盯盘", "1800", "", MenuSource::Server).expect("放");
+        host.stop(&a.id).await;
+        assert!(host.menubar_items().is_empty(), "服务停了，它设的那一项收走");
+        assert!(!host.server_token_ok(&a.id, &token), "停了之后令牌作废");
     }
 }

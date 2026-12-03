@@ -32,6 +32,7 @@ import {
   insertLineBreak,
   normalizePads,
   readEditor,
+  trackChipSelection,
   writeEditor,
 } from "../../lib/chipEditor";
 import { PlusIcon } from "../icons";
@@ -197,11 +198,16 @@ export function ComposerEdit({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    return guardChipDeletes(
+    const offDeletes = guardChipDeletes(
       el,
       () => imeRef.current || performance.now() - imeEndAt.current < IME_TAIL_MS,
       refresh,
     );
+    const offSelection = trackChipSelection(el);
+    return () => {
+      offDeletes();
+      offSelection();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -65,6 +65,12 @@ export const PERM_GLYPHS: Record<AppPermission["kind"], ReactNode> = {
       <path d="M8 4.8V8l2.2 1.6" />
     </>
   ),
+  menubar: (
+    <>
+      <rect x="1.8" y="3" width="12.4" height="10" rx="1.6" />
+      <path d="M1.8 6h12.4M9.2 4.5h3" />
+    </>
+  ),
   other: <path d="M8 1.9l4.8 1.8v3.7c0 3-2 5.4-4.8 6.7-2.8-1.3-4.8-3.7-4.8-6.7V3.7L8 1.9z" />,
 };
 
@@ -115,6 +121,8 @@ export function usePermLabel(): (p: Pick<AppPermission, "kind" | "target" | "key
         return target && target !== "resident"
           ? t("apps.perm.backgroundSchedule", { target })
           : t("apps.perm.background");
+      case "menubar":
+        return t("apps.perm.menubar");
       case "other":
         return p.key;
     }

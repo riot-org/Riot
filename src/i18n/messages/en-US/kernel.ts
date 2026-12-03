@@ -28,6 +28,7 @@ export default {
 
   // ── Compact ────────────────────────────────────────────────
   "kernel.compact.empty": "There is no conversation to compact yet.",
+  "kernel.complete.empty": "The model returned no answer.",
   "kernel.compact.failed": "Compaction failed; the history is unchanged. Try again later.",
 
   // ── Provider (model calls) ─────────────────────────────────

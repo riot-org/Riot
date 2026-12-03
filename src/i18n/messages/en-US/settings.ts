@@ -241,6 +241,7 @@ export default {
   "settings.provider.editor.models": "Models",
   "settings.provider.editor.addModel": "Add model…",
   "settings.provider.editor.fetchNeedsKey": "Save an API key above first to fetch the model list",
+  "settings.provider.editor.fetchNeedsHost": "Fill in the API host first to fetch the model list",
   "settings.provider.editor.fetching": "Fetching…",
   "settings.provider.editor.fetch": "Fetch from API",
   "settings.provider.editor.models.empty":

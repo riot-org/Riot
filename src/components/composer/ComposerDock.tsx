@@ -83,6 +83,7 @@ import {
   normalizePads,
   queryAtCaret,
   readEditor,
+  trackChipSelection,
   writeEditor,
 } from "../../lib/chipEditor";
 import { scrollIntoViewWithin } from "../../lib/popoverFit";
@@ -652,11 +653,16 @@ export function ComposerDock({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    return guardChipDeletes(
+    const offDeletes = guardChipDeletes(
       el,
       () => imeRef.current || performance.now() - imeEndAt.current < IME_TAIL_MS,
       () => syncRef.current(),
     );
+    const offSelection = trackChipSelection(el);
+    return () => {
+      offDeletes();
+      offSelection();
+    };
   }, []);
 
   /** 程序化改写编辑区内容（清空、回滚、撤回排队项）。 */
@@ -1532,104 +1538,112 @@ export function ComposerDock({
       {/* 菜单是 listbox、条目是 option：键盘操作（↑↓/Tab/Enter/Esc）本来就
           做全了，缺的只是让读屏知道"这是一组候选、当前落在第几条" ——
           没有这层语义，屏幕上高亮在动，读屏那边一片安静。焦点始终在
-          编辑区，所以当前项靠它的 aria-activedescendant 指过来。 */}
-      {matches.length > 0 ? (
-        <div className="slash-menu" role="listbox" id={menuId} aria-label={t("composer.slash.menuLabel")}>
-          {matches.map((c, i) => {
-            // 分组标题（Cursor 同款）：matches 已按组排好，组一换就画一个。
-            const group = slashGroup(c);
-            const prev = matches[i - 1];
-            const head = !prev || slashGroup(prev) !== group;
-            return (
-              <Fragment key={c.name}>
-                {head ? (
-                  <div className={i === 0 ? "slash-group" : "slash-group slash-group-next"} role="presentation">
-                    {slashGroupLabel(group)}
-                  </div>
-                ) : null}
-                <button
-                  type="button"
-                  id={optionId(i)}
-                  role="option"
-                  aria-selected={i === pick}
-                  className={i === pick ? "slash-item slash-cmd active" : "slash-item slash-cmd"}
-                  // mousedown 而不是 click：click 之前 textarea 先失焦，
-                  // 焦点一跑菜单就关了，点击落空。
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    chooseSlash(c);
-                  }}
-                  onMouseEnter={() => setSlashPick(i)}
-                >
-                  {/* 名字一行、说明一行。名字不画成色块：候选是"还没选"的
-                      东西，画成块会和输入框里已经选定的命令混在一起。 */}
-                  <span className="slash-cmd-head">
-                    <span className="slash-cmd-name">/{c.name}</span>
-                    {c.argumentHint ? <span className="slash-hint">{c.argumentHint}</span> : null}
-                  </span>
-                  <span className="slash-desc">
-                    {c.descriptionText ? renderUiText(c.descriptionText) : c.description}
-                  </span>
-                </button>
-              </Fragment>
-            );
-          })}
-        </div>
-      ) : null}
+          编辑区，所以当前项靠它的 aria-activedescendant 指过来。
 
-      {/* 和上面那个菜单共用一个 id：两者互斥（这个分支要求 matches 为空），
-          同一时刻只有一个在 DOM 里。 */}
-      {fileMatches.length > 0 && matches.length === 0 ? (
-        <div className="slash-menu" role="listbox" id={menuId} aria-label={t("composer.mention.menuLabel")}>
-          {fileMatches.map((item, i) => {
-            if (item.kind === "app") {
-              return (
-                <button
-                  type="button"
-                  key={`app:${item.app.id}`}
-                  id={optionId(i)}
-                  role="option"
-                  aria-selected={i === fpick}
-                  className={i === fpick ? "slash-item slash-file active" : "slash-item slash-file"}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    chooseApp(item.app);
-                  }}
-                  onMouseEnter={() => setFilePick(i)}
-                >
-                  <span className="slash-app-icon" aria-hidden>
-                    <AppGridIcon />
-                  </span>
-                  <span className="slash-file-name">{item.app.name}</span>
-                  <span className="slash-desc slash-file-dir">{t("apps.appHint")}</span>
-                </button>
-              );
-            }
-            const p = item.path;
-            // 文件名在前、目录在后：一屏候选里先扫到的是名字。类型图标 +
-            // 名字 + 灰色目录（Cursor 的 @ 菜单同款）—— 候选是"还没选"的
-            // 东西，画成色块会和输入框里已经选定的引用混在一起。
-            const dir = parentOf(p);
-            return (
-              <button
-                type="button"
-                key={p}
-                id={optionId(i)}
-                role="option"
-                aria-selected={i === fpick}
-                className={i === fpick ? "slash-item slash-file active" : "slash-item slash-file"}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  chooseFile(p);
-                }}
-                onMouseEnter={() => setFilePick(i)}
-              >
-                <FileIcon path={p} />
-                <span className="slash-file-name">{basename(p)}</span>
-                {dir !== p ? <span className="slash-desc slash-file-dir">{dir}</span> : null}
-              </button>
-            );
-          })}
+          外面套的 .slash-anchor 是个零高度的定位点：菜单从输入框上沿往上
+          浮，**盖在**状态托盘和对话流上面，不占位置。早先菜单排在文档流里，
+          敲一个 `/` 就把托盘连同整个对话区往上顶一截，Esc 又落回来。 */}
+      {menuKind ? (
+        <div className="slash-anchor">
+          {matches.length > 0 ? (
+            <div className="slash-menu" role="listbox" id={menuId} aria-label={t("composer.slash.menuLabel")}>
+              {matches.map((c, i) => {
+                // 分组标题（Cursor 同款）：matches 已按组排好，组一换就画一个。
+                const group = slashGroup(c);
+                const prev = matches[i - 1];
+                const head = !prev || slashGroup(prev) !== group;
+                return (
+                  <Fragment key={c.name}>
+                    {head ? (
+                      <div className={i === 0 ? "slash-group" : "slash-group slash-group-next"} role="presentation">
+                        {slashGroupLabel(group)}
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      id={optionId(i)}
+                      role="option"
+                      aria-selected={i === pick}
+                      className={i === pick ? "slash-item slash-cmd active" : "slash-item slash-cmd"}
+                      // mousedown 而不是 click：click 之前 textarea 先失焦，
+                      // 焦点一跑菜单就关了，点击落空。
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        chooseSlash(c);
+                      }}
+                      onMouseEnter={() => setSlashPick(i)}
+                    >
+                      {/* 名字一行、说明一行。名字不画成色块：候选是"还没选"的
+                          东西，画成块会和输入框里已经选定的命令混在一起。 */}
+                      <span className="slash-cmd-head">
+                        <span className="slash-cmd-name">/{c.name}</span>
+                        {c.argumentHint ? <span className="slash-hint">{c.argumentHint}</span> : null}
+                      </span>
+                      <span className="slash-desc">
+                        {c.descriptionText ? renderUiText(c.descriptionText) : c.description}
+                      </span>
+                    </button>
+                  </Fragment>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* 和上面那个菜单共用一个 id：两者互斥（这个分支要求 matches 为空），
+              同一时刻只有一个在 DOM 里。 */}
+          {fileMatches.length > 0 && matches.length === 0 ? (
+            <div className="slash-menu" role="listbox" id={menuId} aria-label={t("composer.mention.menuLabel")}>
+              {fileMatches.map((item, i) => {
+                if (item.kind === "app") {
+                  return (
+                    <button
+                      type="button"
+                      key={`app:${item.app.id}`}
+                      id={optionId(i)}
+                      role="option"
+                      aria-selected={i === fpick}
+                      className={i === fpick ? "slash-item slash-file active" : "slash-item slash-file"}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        chooseApp(item.app);
+                      }}
+                      onMouseEnter={() => setFilePick(i)}
+                    >
+                      <span className="slash-app-icon" aria-hidden>
+                        <AppGridIcon />
+                      </span>
+                      <span className="slash-file-name">{item.app.name}</span>
+                      <span className="slash-desc slash-file-dir">{t("apps.appHint")}</span>
+                    </button>
+                  );
+                }
+                const p = item.path;
+                // 文件名在前、目录在后：一屏候选里先扫到的是名字。类型图标 +
+                // 名字 + 灰色目录（Cursor 的 @ 菜单同款）—— 候选是"还没选"的
+                // 东西，画成色块会和输入框里已经选定的引用混在一起。
+                const dir = parentOf(p);
+                return (
+                  <button
+                    type="button"
+                    key={p}
+                    id={optionId(i)}
+                    role="option"
+                    aria-selected={i === fpick}
+                    className={i === fpick ? "slash-item slash-file active" : "slash-item slash-file"}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      chooseFile(p);
+                    }}
+                    onMouseEnter={() => setFilePick(i)}
+                  >
+                    <FileIcon path={p} />
+                    <span className="slash-file-name">{basename(p)}</span>
+                    {dir !== p ? <span className="slash-desc slash-file-dir">{dir}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

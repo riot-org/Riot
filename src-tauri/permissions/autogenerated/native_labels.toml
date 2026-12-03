@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-labels"
+description = "Enables the native_labels command without any pre-configured scope."
+commands.allow = ["native_labels"]
+
+[[permission]]
+identifier = "deny-native-labels"
+description = "Denies the native_labels command without any pre-configured scope."
+commands.deny = ["native_labels"]

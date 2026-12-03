@@ -11,11 +11,28 @@
 //! - 组件调 `riot.fetch` → 宿主代取（见 handleFetch：域名同意、限频、
 //!   不在屏幕上时暂停）。对话里的组件访问新域名要逐个问；应用不问 ——
 //!   能访问哪些域名由清单的声明和权限页的开关定（docs/APPS_PRODUCT.md §10）。
+//! - 应用调 `riot.ai` / `riot.notify` / `riot.files` → 见 handleCall：模型由宿主
+//!   代调，通知由这边发，文件对话框只认用户刚点过。能不能用由宿主判。
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { type WidgetFetchOutcome, appStorageGet, appStorageSet, openInBrowser, widgetFetch } from "../bridge";
+import {
+  type AppAiRequest,
+  type WidgetFetchOutcome,
+  appAiComplete,
+  appMenubarSet,
+  appStorageGet,
+  appStorageSet,
+  appUse,
+  host,
+  isHostError,
+  notify,
+  openInBrowser,
+  widgetFetch,
+} from "../bridge";
 import { useT } from "../i18n";
+import { openOnDesktop, readInBrowser, saveFile } from "../lib/appFileIo";
+import { type OpenOptions, type PickedFile, openOptions } from "../lib/appFiles";
 import { type Consent, consentOf, decideHost, hostOf, isPrivateHost, useWidgetFetchConsent } from "../lib/widgetFetch";
 import { emitWidgetPrompt } from "../lib/widgetPrompt";
 import { type Theme, useTheme } from "../theme";
@@ -42,6 +59,8 @@ function spendFocus(frame: HTMLIFrameElement): void {
  */
 export interface WidgetAppMode {
   id: string;
+  /** 应用的名称。它发的系统通知标题前面带着：通知是哪个应用发的要看得出来。 */
+  name: string;
   /** riot.fetch 现在能访问的域名：清单声明了、用户没在权限页关掉的。 */
   domains: readonly string[];
   /** 清单里声明的域名。riot.fetch 只能访问这些，别的直接拒。 */
@@ -50,9 +69,14 @@ export interface WidgetAppMode {
   onPrompt: (text: string) => void;
   /** 应用想访问一个声明了、但被用户关掉的域名。应用上方据此提示一句。 */
   onBlocked?: (host: string) => void;
+  /** 应用用了一项声明了、但被用户关掉的能力（模型、通知、文件）。同上。 */
+  onBlockedKey?: (key: AppUseKey) => void;
   /** 应用的界面脚本报错了。给了它，这里就不自己画那一行（应用上方有「让 Riot 修」）。 */
   onError?: (message: string) => void;
 }
+
+/** 应用里「一项就是一个开关」的那几种能力（宿主 app_perms::USE_KEYS）。 */
+export type AppUseKey = "ai" | "notifications" | "files" | "menubar";
 
 /** 沙箱页的地址：桌面版走自定义协议，网页版走远程服务（开发时是 Vite）的路由。 */
 function frameUrl(): string {
@@ -303,6 +327,145 @@ export function WidgetFrame({
   const handleStorageRef = useRef(handleStorage);
   handleStorageRef.current = handleStorage;
 
+  /**
+   * 网页版的 `riot.files.open`：没有宿主机的对话框，文件选择得由用户在 Riot
+   * 自己的界面上点一下才打得开（浏览器只认本页面里的点击）。应用上方出一条，
+   * 等用户点「选择文件」。
+   */
+  const [picking, setPicking] = useState<{ id: number; opts: OpenOptions } | null>(null);
+  const pickingRef = useRef(picking);
+  pickingRef.current = picking;
+
+  /**
+   * `riot.ai.complete` / `riot.notify` / `riot.files.*`：只有应用能用，而且
+   * 清单里要声明对应的权限。这里只管转给宿主（能不能用由它判）和弹对话框；
+   * 对话里的普通组件调用直接报错并说明。
+   */
+  const handleCall = (frame: HTMLIFrameElement, m: Record<string, unknown>) => {
+    const id = Number(m.id);
+    if (!Number.isFinite(id) || typeof m.op !== "string") return;
+    const reply = (r: { value?: unknown; error?: string }) => post({ type: "call-result", id, ...r });
+    const api = `riot.${m.op}`;
+    const a = appRef.current;
+    if (!a) {
+      reply({ error: t("transcript.widget.needsApp", { api }) });
+      return;
+    }
+    /** 失败：原因交回应用。是「这一项被你关了」的话告诉应用页一声，上方出一条。 */
+    const fail = (key: AppUseKey) => (e: unknown) => {
+      if (isHostError(e) && e.is("host.apps.permissionOffKey")) a.onBlockedKey?.(key);
+      reply({ error: String(e) });
+    };
+    /**
+     * 文件对话框只认用户刚在应用里点过（和 sendPrompt 同一道关，一次点击换
+     * 一次）：脚本一加载就弹系统对话框，是在骗用户选文件。
+     */
+    const clicked = (): boolean => {
+      if (document.activeElement !== frame) {
+        reply({ error: t("transcript.widget.needsClick", { api }) });
+        return false;
+      }
+      spendFocus(frame);
+      return true;
+    };
+    switch (m.op) {
+      case "ai.complete":
+        // 参数是沙箱页发来的，形状不对由宿主拒（app_ai::prepare）；序列化不了的
+        // 在 then 里抛，一样走 fail。
+        Promise.resolve()
+          .then(() => appAiComplete(a.id, (m.args ?? {}) as AppAiRequest))
+          .then((text) => reply({ value: text }), fail("ai"));
+        break;
+      case "notify": {
+        const args = (m.args ?? {}) as { title?: unknown; body?: unknown };
+        const title = String(args.title ?? "").slice(0, 120);
+        const body = String(args.body ?? "").slice(0, 500);
+        // 先问宿主（声明、开关、频率），过了才发。标题前面带应用名。
+        appUse(a.id, "notifications", title)
+          .then(() => notify(`${a.name} · ${title}`, body))
+          .then(() => reply({ value: null }), fail("notifications"));
+        break;
+      }
+      case "files.open": {
+        if (!clicked()) break;
+        const opts = openOptions(m.args);
+        if (host.nativePaths) {
+          openOnDesktop(a.id, opts).then((files) => reply({ value: pickedValue(files, opts) }), fail("files"));
+          break;
+        }
+        // 上一个还没选的作废（当成取消），只留最新这一个。
+        const prev = pickingRef.current;
+        if (prev) post({ type: "call-result", id: prev.id, value: null });
+        setPicking({ id, opts });
+        break;
+      }
+      case "menubar.set": {
+        const args = (m.args ?? {}) as { title?: unknown; tooltip?: unknown };
+        const title = String(args.title ?? "").trim();
+        // 记下这个界面在菜单栏上放过东西：卸载时收走（见下面的 effect）。
+        menubarApp.current = title ? a.id : null;
+        appMenubarSet(a.id, title || null, String(args.tooltip ?? "")).then(() => reply({ value: null }), fail("menubar"));
+        break;
+      }
+      case "menubar.clear":
+        menubarApp.current = null;
+        appMenubarSet(a.id, null).then(() => reply({ value: null }), fail("menubar"));
+        break;
+      case "files.save":
+        if (!clicked()) break;
+        Promise.resolve()
+          .then(() => saveFile(a.id, m.args))
+          .then((saved) => reply({ value: saved }), fail("files"));
+        break;
+      default:
+        reply({ error: `unknown call: ${m.op}` });
+    }
+  };
+  const handleCallRef = useRef(handleCall);
+  handleCallRef.current = handleCall;
+
+  /**
+   * 这个界面在菜单栏上放了一项的话，是哪个应用的。界面卸载（离开应用页、关掉
+   * 抽屉、重挂）时收走：那一项是界面设的，界面不在了没人再更新它，留着就是
+   * 一个停住的数字。后台服务设的不归这里管（宿主按"谁设的谁收"分着记）。
+   */
+  const menubarApp = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      const id = menubarApp.current;
+      if (id) void appMenubarSet(id, null).catch(() => {});
+    },
+    [],
+  );
+
+  /** 网页版：用户在那一条上点了「选择文件」/「取消」。 */
+  const finishPicking = (choose: boolean) => {
+    const p = pickingRef.current;
+    const a = appRef.current;
+    setPicking(null);
+    if (!p) return;
+    const reply = (r: { value?: unknown; error?: string }) => post({ type: "call-result", id: p.id, ...r });
+    if (!choose || !a) {
+      reply({ value: null });
+      return;
+    }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = p.opts.multiple;
+    if (p.opts.extensions.length) input.accept = p.opts.extensions.map((x) => `.${x}`).join(",");
+    input.addEventListener("cancel", () => reply({ value: null }));
+    input.addEventListener("change", () => {
+      readInBrowser(a.id, Array.from(input.files ?? []), p.opts).then(
+        (files) => reply({ value: pickedValue(files, p.opts) }),
+        (e: unknown) => {
+          if (isHostError(e) && e.is("host.apps.permissionOffKey")) a.onBlockedKey?.("files");
+          reply({ error: String(e) });
+        },
+      );
+    });
+    input.click();
+  };
+
   // 消息监听只在挂载时绑一次，经 ref 调最新的那份（文案跟着语言变）。
   const handleFetchRef = useRef(handleFetch);
   handleFetchRef.current = handleFetch;
@@ -392,6 +555,9 @@ export function WidgetFrame({
           break;
         case "storage":
           handleStorageRef.current(m);
+          break;
+        case "call":
+          handleCallRef.current(frame, m);
           break;
         case "fetch": {
           const id = Number(m.id);
@@ -484,9 +650,26 @@ export function WidgetFrame({
           </button>
         </div>
       ) : null}
+      {picking && !hidden && app ? (
+        <div className="widget-consent" role="alertdialog">
+          <span className="widget-consent-text">{t("transcript.widget.filePick")}</span>
+          <button type="button" className="run-btn" onClick={() => finishPicking(false)}>
+            {t("common.cancel")}
+          </button>
+          <button type="button" className="run-btn primary" onClick={() => finishPicking(true)}>
+            {t("transcript.widget.fileChoose")}
+          </button>
+        </div>
+      ) : null}
       {error && !app?.onError ? <div className="widget-error">{t("transcript.widget.error", { message: error })}</div> : null}
     </div>
   );
+}
+
+/** `riot.files.open` 交回应用的值：取消是 null；单选给一个文件，多选给数组。 */
+function pickedValue(files: PickedFile[] | null, opts: OpenOptions): PickedFile | PickedFile[] | null {
+  if (files === null) return null;
+  return opts.multiple ? files : (files[0] ?? null);
 }
 
 /** 组件还在写（围栏没闭合）时的占位：不把几百行源码刷一遍给用户看。 */

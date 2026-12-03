@@ -1184,6 +1184,7 @@ export interface AppPermission {
     | "chat"
     | "exec"
     | "background"
+    | "menubar"
     | "other";
   /** 对象：域名、变量名、程序名、服务端命令…… */
   target: string | null;
@@ -1446,7 +1447,11 @@ export function appFrameToken(id: string): Promise<string> {
 }
 
 /** 应用服务端的状态（宿主 app_host::ServerInfo）。`log` 是日志文件。 */
-export type AppServerInfo = { log: string } & (
+export type AppServerInfo = {
+  log: string;
+  /** 后台常驻：随 Riot 启动、退出了自动拉起（清单声明了、用户没关）。 */
+  resident: boolean;
+} & (
   | { state: "none" }
   /** 这台电脑还没确认过这个应用：不起。 */
   | { state: "untrusted"; command: string[] }
@@ -1492,6 +1497,80 @@ export async function appImport(): Promise<AppInfo | null> {
   const path = await open({ multiple: false, filters: [{ name: "Zip", extensions: ["zip"] }] });
   if (!path || Array.isArray(path)) return null;
   return invoke<AppInfo>("app_import", { path });
+}
+
+/** `riot.ai.complete` 的请求（沙箱页的桥接收成的形状；宿主 app_ai::Request 再收一遍）。 */
+export interface AppAiRequest {
+  system?: string;
+  messages: { role: string; content: string }[];
+  maxTokens?: number;
+}
+
+/**
+ * 应用界面里的 `riot.ai.complete`：Riot 替应用调一次模型，回答是一段文字。
+ * 清单声明了没有、用户关没关由宿主判（见 src-tauri 的 app_ai）；次数、大小不设上限。
+ */
+export function appAiComplete(id: string, request: AppAiRequest): Promise<string> {
+  // 不设超时：回答多长由应用和模型定。卡住的请求由内核那边 provider 的看门狗
+  // 收，带着原因回来。
+  return invoke<string>("app_ai_complete", { id, request }, null);
+}
+
+/**
+ * 应用界面要用一项整项开关的能力、而真正动手的是界面自己（发系统通知、网页版
+ * 的文件选择）：动手之前问宿主一声。没声明、没信任、被关掉的会抛错；用了由
+ * 宿主记进活动记录。`target` 是给活动记录看的（通知的标题、文件名）。
+ */
+export function appUse(
+  id: string,
+  key: "notifications" | "files",
+  target?: string,
+  detail?: "open" | "save",
+): Promise<void> {
+  return invoke<void>("app_use", { id, key, target: target ?? null, detail: detail ?? null });
+}
+
+/**
+ * 应用界面里的 `riot.menubar.set` / `.clear`：在系统菜单栏（Windows 是托盘）放
+ * 一项、换一项；`title` 给 null 就收走。界面卸载时也调一次收走。
+ */
+export function appMenubarSet(id: string, title: string | null, tooltip?: string): Promise<void> {
+  return invoke<void>("app_menubar_set", { id, title, tooltip: tooltip ?? null });
+}
+
+/** 用户点了某个应用在菜单栏上的那一项：打开这个应用（只有桌面版会发）。 */
+export function onAppOpenRequest(cb: (e: { id: string }) => void): () => void {
+  return listenGlobal<{ id: string }>("app_open", cb);
+}
+
+/** 桌面版：读用户在系统对话框里选中的文件（`riot.files.open`）。 */
+export function appFileRead(id: string, path: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("app_file_read", { id, path }, T_SLOW);
+}
+
+/** 桌面版：把内容（base64）写到用户在保存对话框里选的位置（`riot.files.save`）。 */
+export function appFileWrite(id: string, path: string, data: string): Promise<void> {
+  return invoke<void>("app_file_write", { id, path, data }, T_SLOW);
+}
+
+/**
+ * 桌面版：弹系统的打开对话框，给应用的 `riot.files.open` 选文件。返回宿主机上的
+ * 路径（只在界面和宿主之间传，不交给应用）；取消是 null。
+ */
+export async function pickOpenPaths(extensions: string[], multiple: boolean): Promise<string[] | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const chosen = await open({
+    multiple,
+    ...(extensions.length ? { filters: [{ name: extensions.join(", "), extensions }] } : {}),
+  });
+  if (!chosen) return null;
+  return Array.isArray(chosen) ? chosen : [chosen];
+}
+
+/** 桌面版：弹系统的保存对话框（`riot.files.save`）。取消是 null。 */
+export async function pickSavePath(defaultName: string): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return (await save({ defaultPath: defaultName })) ?? null;
 }
 
 /** 组件 `riot.fetch` 的结果（宿主 widget_fetch::FetchOutcome）。 */
@@ -2546,6 +2625,20 @@ export async function notify(title: string, body: string): Promise<void> {
   } catch {
     // 平台不支持或用户拒绝 —— 无声跳过
   }
+}
+
+/**
+ * 原生菜单的文案：托盘菜单（Windows / Linux）和应用菜单（macOS）。键见
+ * `lib/nativeMenu`。浏览器里两样都没有，不调。
+ */
+export async function nativeLabels(labels: Record<string, string>): Promise<void> {
+  if (!host.nativeWindow) return;
+  await invoke<void>("native_labels", { labels });
+}
+
+/** macOS 应用菜单里点了一项（帮助菜单的链接宿主自己开，不会来这里）。 */
+export function onMenuCommand(cb: (command: string) => void): () => void {
+  return listenGlobal<string>("menu_command", cb);
 }
 
 /* ── 定时任务 ───────────────────────────────── */

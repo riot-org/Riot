@@ -104,7 +104,6 @@ export function useChangesSection({
       // 铅笔图标已经说明了是改动，标签只说规模；完整说法在悬停提示里。
       label: tn("common.files", changes.length),
       hint: tn("transcript.changesBar.label", changes.length),
-      short: String(changes.length),
       extra: (
         <span className="changes-bar-stat">
           <span className="add">+{total.added}</span> <span className="del">−{total.removed}</span>

@@ -294,12 +294,19 @@ function adjacentChip(root: HTMLElement, side: "before" | "after"): HTMLElement 
   const range = sel.getRangeAt(0);
   if (!root.contains(range.startContainer)) return null;
 
-  const inside = chipAround(range.startContainer, root);
-  if (inside) return inside;
+  return (
+    chipAround(range.startContainer, root) ??
+    chipBeside(root, range.startContainer, range.startOffset, side)
+  );
+}
 
-  const node = range.startContainer;
-  const offset = range.startOffset;
-
+/** 某个位置紧挨着的块（规则见 [`adjacentChip`]）。位置由调用方给，不读选区。 */
+function chipBeside(
+  root: HTMLElement,
+  node: Node,
+  offset: number,
+  side: "before" | "after",
+): HTMLElement | null {
   if (node === root) {
     // 光标停在 root 层（`caretToEnd` 折叠到内容末尾就是这样，程序化插块后
     // 常见），childNodes[idx] 可能是块旁边的守卫节点而不是块本身 ——
@@ -477,6 +484,36 @@ function chipInTargetRanges(e: InputEvent, root: HTMLElement): HTMLElement | nul
 }
 
 /**
+ * 删掉一段选区，光标落在选区起点。
+ *
+ * `[约束]` 删完必须自己放光标，不能指望选区跟着 DOM 走。`deleteContents`
+ * 按规范把区间折叠到 **root 层**（起点文本节点后面那个序号），紧接着
+ * `normalize` 又把空文本节点删掉 —— WebKit 的选区不随兄弟节点的增减修正
+ * 序号，留下一个过期的位置：全选删除后是"空编辑区的第 1 个子节点后面"，
+ * 焦点还在，光标却画不出来、字也打不进去。起点所在的文本节点一定留着
+ * （它只是被截短），光标放回它里面。
+ *
+ * 截空了就垫一个守卫再放：空节点转眼被 normalize 删掉，光标又没了落点。
+ * 垫上之后归 [`normalizePads`] 那套管 —— 旁边有块，它就是块的停靠位；
+ * 没有，孤儿守卫连同光标一起被安置走。
+ */
+function deleteRange(root: HTMLElement, range: Range) {
+  const { startContainer, startOffset } = range;
+  range.deleteContents();
+  if (startContainer.nodeType === Node.TEXT_NODE && root.contains(startContainer)) {
+    const text = startContainer as Text;
+    if (!text.length) text.data = PAD;
+    setCaret(text, afterPads(text.data, Math.min(startOffset, text.length)));
+  } else {
+    // 起点本来就在元素层（程序化拉的选区）：折叠后的位置此刻是对的，
+    // 趁 normalize 还没动兄弟节点，先安置进旁边的文本节点。
+    setCaret(range.startContainer, range.startOffset);
+    settleCaret(root);
+  }
+  normalizePads(root);
+}
+
+/**
  * compositionend 之后多长时间内，贴着块的原生删除仍按"输入法的键"处理。
  *
  * 这是"行内原子节点 + 输入法"这个经典问题的经典解法（ProseMirror 的
@@ -526,25 +563,51 @@ export function guardChipDeletes(
           ? "after"
           : null;
     if (!side) return;
-    const chip = chipInTargetRanges(e, root) ?? adjacentChip(root, side);
-    if (!chip) return;
-    e.preventDefault();
-    // 用户拉出的选区（⌘A、拖选一段带块的文字）整段删掉。只删块的话，
-    // 选中的文字原样留着：全选退格之后正文还在，光标跑到句首。
+    // 用户拉出的选区（⌘A、拖选）。两种都自己删：
+    // - 选区里有块：只删块的话选中的文字原样留着，全选退格之后正文还在。
+    // - 选区贴着块（选中块后面那段字，块本身没选上）：交给原生删，删完
+    //   光标贴着块，WebKit 归一化时把它甩到块的另一侧（见 deleteBesideChip）。
+    //   输入法的删除不接管 —— 组字中的选区是它自己的。
     const sel = window.getSelection();
     const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
     if (range && !range.collapsed && root.contains(range.commonAncestorContainer)) {
-      range.deleteContents();
-      normalizePads(root);
+      const beside = () =>
+        chipBeside(root, range.startContainer, range.startOffset, "before") ??
+        chipBeside(root, range.endContainer, range.endOffset, "after");
+      if (!chipInTargetRanges(e, root) && (imeActive() || !beside())) return;
+      e.preventDefault();
+      deleteRange(root, range);
       onChange();
       return;
     }
+    const chip = chipInTargetRanges(e, root) ?? adjacentChip(root, side);
+    if (!chip) return;
+    e.preventDefault();
     if (imeActive()) return;
     removeChip(chip);
     onChange();
   };
   root.addEventListener("beforeinput", onBeforeInput);
   return () => root.removeEventListener("beforeinput", onBeforeInput);
+}
+
+/**
+ * 选区盖住的块标上 `data-selected`（样式见 `.chip[data-selected]`）。
+ *
+ * 块是 `user-select: none` 的（不然光标会钻进去，见 chipEl），原生选区的
+ * 高亮因此画不到它身上：全选之后文字亮了、块没亮，看着像没选上，而删除
+ * 时它明明会被一起删掉。高亮只能自己补。
+ */
+export function trackChipSelection(root: HTMLElement): () => void {
+  const update = () => {
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+    for (const chip of root.querySelectorAll<HTMLElement>("[data-chip]")) {
+      chip.toggleAttribute("data-selected", range?.intersectsNode(chip) ?? false);
+    }
+  };
+  document.addEventListener("selectionchange", update);
+  return () => document.removeEventListener("selectionchange", update);
 }
 
 /**

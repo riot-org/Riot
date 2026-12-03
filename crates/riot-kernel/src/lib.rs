@@ -33,6 +33,7 @@ pub mod changes;
 pub mod checkpoint;
 pub mod classifier;
 pub mod code_intel;
+pub mod complete;
 pub mod config;
 pub mod content;
 pub mod digest;
@@ -481,6 +482,24 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
             name: manager
                 .suggest_version_name(&model, said.as_deref(), &changes)
                 .await,
+        },
+        Req::AppComplete {
+            model,
+            system,
+            messages,
+            max_output_tokens,
+        } => match manager
+            .complete(&model, &system, &messages, max_output_tokens)
+            .await
+        {
+            Ok(done) => RpcResponse::Completion {
+                text: done.text,
+                input_tokens: done.input_tokens,
+                output_tokens: done.output_tokens,
+            },
+            Err(error) => RpcResponse::Error {
+                error: riot_protocol::rpc::RpcError::internal(error),
+            },
         },
         Req::SessionSetAutoTitle { session_id, title } => {
             manager.set_auto_title(session_id.as_str(), title).await;

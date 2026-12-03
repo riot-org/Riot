@@ -371,23 +371,43 @@ function ProjectGroup(
   const renderRow = (s: SessionInfo, date: string | null) => {
     const waitingRecap = waitingMap.get(s.id);
     if (renaming === s.id) {
+      // 就地改名：还是那一行（同样的行高、圆角、缩进），只是标题变成可以
+      // 打字的。早先这里换成一个独立的输入框 —— 比行窄一截、往右缩进、
+      // 深色的底加一圈边，在侧栏里像贴了块补丁，字也跟着往右跳。
       return (
-        <input
-          key={s.id}
-          className="rename-input"
-          defaultValue={s.title ?? ""}
-          autoFocus
-          onFocus={(e) => e.currentTarget.select()}
-          onCompositionStart={ime.onCompositionStart}
-          onCompositionEnd={ime.onCompositionEnd}
-          onKeyDown={(e) => {
-            // 组字中的回车确认候选词、Esc 取消候选，都不该动这次改名。
-            if (ime.isComposing(e)) return;
-            if (e.key === "Enter") onRenameSubmit(s.id, e.currentTarget.value);
-            if (e.key === "Escape") onRenameCancel();
-          }}
-          onBlur={(e) => onRenameSubmit(s.id, e.currentTarget.value)}
-        />
+        <div key={s.id} className="thread renaming">
+          {/* 看不见的原标题，只用来撑行高：输入框的行高按主字体算，带中文的
+              标题那一行要高几像素（各家引擎还不一样）。让它来定高、输入框
+              叠在上面，进出改名时下面的行才不会跳一下。 */}
+          <span className="thread-label rename-sizer" aria-hidden>
+            <span className="thread-title">{s.title ?? t("app.newSession")}</span>
+          </span>
+          <input
+            className="rename-input"
+            defaultValue={s.title ?? ""}
+            autoFocus
+            onFocus={(e) => {
+              const el = e.currentTarget;
+              el.select();
+              // 全选之后浏览器会把视口滚到选区末尾，长标题只剩后半截。拉回
+              // 开头：和改名前那一行看到的是同一段字。WebKit 的滚动落在
+              // 这次事件之后，所以下一帧再拉一次。
+              el.scrollLeft = 0;
+              requestAnimationFrame(() => {
+                el.scrollLeft = 0;
+              });
+            }}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
+            onKeyDown={(e) => {
+              // 组字中的回车确认候选词、Esc 取消候选，都不该动这次改名。
+              if (ime.isComposing(e)) return;
+              if (e.key === "Enter") onRenameSubmit(s.id, e.currentTarget.value);
+              if (e.key === "Escape") onRenameCancel();
+            }}
+            onBlur={(e) => onRenameSubmit(s.id, e.currentTarget.value)}
+          />
+        </div>
       );
     }
     const split = date === null ? splitRunTitle(s.title) : null;

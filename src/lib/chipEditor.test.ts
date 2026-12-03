@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { guardChipDeletes, handleChipKey, readEditor, writeEditor } from "./chipEditor";
+import {
+  guardChipDeletes,
+  handleChipKey,
+  readEditor,
+  trackChipSelection,
+  writeEditor,
+} from "./chipEditor";
 
 const key = (k: string) => ({ key: k, altKey: false, metaKey: false, ctrlKey: false });
 
@@ -68,6 +74,117 @@ describe("guardChipDeletes 选区删除", () => {
     expect(e.defaultPrevented).toBe(true);
     expect(readEditor(root)).toEqual([]);
     expect(changed).toBe(1);
+    off();
+    root.remove();
+  });
+
+  /** 派一次带目标区间的退格（jsdom 不给 getTargetRanges，WebKit 给的就是选区）。 */
+  function backspace(root: HTMLElement, r: Range) {
+    const e = new InputEvent("beforeinput", {
+      inputType: "deleteContentBackward",
+      cancelable: true,
+    });
+    Object.defineProperty(e, "getTargetRanges", { value: () => [r.cloneRange()] });
+    root.dispatchEvent(e);
+    return e;
+  }
+
+  function editor(segs: Parameters<typeof writeEditor>[1]) {
+    const root = document.createElement("div");
+    root.contentEditable = "true";
+    document.body.append(root);
+    writeEditor(root, segs);
+    return root;
+  }
+
+  function select(startNode: Node, startOffset: number, endNode: Node, endOffset: number) {
+    const r = document.createRange();
+    r.setStart(startNode, startOffset);
+    r.setEnd(endNode, endOffset);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return r;
+  }
+
+  it("只选中块后面的文字（块没选上）也自己删，光标留在块后面", () => {
+    const root = editor([
+      { kind: "ref", value: "a.py" },
+      { kind: "text", value: " 111" },
+    ]);
+    const text = root.lastChild!;
+    const r = select(text, 0, text, 4);
+    const off = guardChipDeletes(root, () => false, () => {});
+    // 交给原生删的话，WebKit 把光标甩到块左边。
+    expect(backspace(root, r).defaultPrevented).toBe(true);
+    expect(readEditor(root)).toEqual([{ kind: "ref", value: "a.py" }]);
+    const sel = window.getSelection()!;
+    expect(sel.isCollapsed).toBe(true);
+    // 落点是块后面那个守卫节点，在守卫字符之后。
+    expect(sel.anchorNode).toBe(root.lastChild);
+    expect(sel.anchorNode?.previousSibling).toBe(root.querySelector("[data-chip]"));
+    expect(sel.anchorOffset).toBe(1);
+    off();
+    root.remove();
+  });
+
+  it("全选删除后光标落在一个存在的位置上", () => {
+    const root = editor([
+      { kind: "ref", value: "a.py" },
+      { kind: "text", value: " 111" },
+    ]);
+    // WebKit 全选给的区间：起点在句首守卫节点里，不在 root 层。
+    const r = select(root.firstChild!, 0, root.lastChild!, 4);
+    const off = guardChipDeletes(root, () => false, () => {});
+    backspace(root, r);
+    expect(root.childNodes.length).toBe(0);
+    const sel = window.getSelection()!;
+    expect(sel.anchorNode).toBe(root);
+    expect(sel.anchorOffset).toBe(0);
+    off();
+    root.remove();
+  });
+
+  it("不贴块的选区仍交给原生删", () => {
+    const root = editor([
+      { kind: "ref", value: "a.py" },
+      { kind: "text", value: " 111 222" },
+    ]);
+    const text = root.lastChild!;
+    const r = select(text, 5, text, 8);
+    const off = guardChipDeletes(root, () => false, () => {});
+    expect(backspace(root, r).defaultPrevented).toBe(false);
+    off();
+    root.remove();
+  });
+});
+
+describe("trackChipSelection", () => {
+  it("选区盖住的块标上 data-selected，没盖住的不标", () => {
+    const root = document.createElement("div");
+    root.contentEditable = "true";
+    document.body.append(root);
+    writeEditor(root, [
+      { kind: "ref", value: "a.py" },
+      { kind: "text", value: " 111" },
+    ]);
+    const chip = root.querySelector<HTMLElement>("[data-chip]")!;
+    const sel = window.getSelection()!;
+    const off = trackChipSelection(root);
+    const pick = (start: Node, so: number, end: Node, eo: number) => {
+      const r = document.createRange();
+      r.setStart(start, so);
+      r.setEnd(end, eo);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      document.dispatchEvent(new Event("selectionchange"));
+    };
+
+    pick(root.firstChild!, 0, root.lastChild!, 4);
+    expect(chip.hasAttribute("data-selected")).toBe(true);
+    // 只选了块后面的字。
+    pick(root.lastChild!, 0, root.lastChild!, 4);
+    expect(chip.hasAttribute("data-selected")).toBe(false);
     off();
     root.remove();
   });

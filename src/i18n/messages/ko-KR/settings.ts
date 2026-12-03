@@ -235,6 +235,7 @@ export default {
   "settings.provider.editor.models": "모델",
   "settings.provider.editor.addModel": "모델 추가…",
   "settings.provider.editor.fetchNeedsKey": "먼저 위에서 API key를 저장해야 모델 목록을 가져올 수 있습니다",
+  "settings.provider.editor.fetchNeedsHost": "먼저 API 호스트를 입력해야 모델 목록을 가져올 수 있습니다",
   "settings.provider.editor.fetching": "가져오는 중…",
   "settings.provider.editor.fetch": "API에서 가져오기",
   "settings.provider.editor.models.empty": "아직 모델이 없습니다. 오른쪽 위의 「모델 추가」로 직접 입력하거나 API에서 가져오세요.",

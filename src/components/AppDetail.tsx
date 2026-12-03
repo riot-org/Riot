@@ -969,7 +969,7 @@ function ServerTab({
       </div>
       <div className="app-field">
         <span>{t("apps.server.mode")}</span>
-        <span>{t("apps.server.modeOnOpen")}</span>
+        <span>{info?.resident ? t("apps.server.modeResident") : t("apps.server.modeOnOpen")}</span>
       </div>
     </div>
   );
@@ -1046,14 +1046,21 @@ function useActivityText(): (a: { kind: string; target: string; detail: string }
     if (key === "server") return label({ kind: "server", target: null, key });
     if (head === "network" || head === "env" || head === "exec") return label({ kind: head, target, key });
     if (key === "chat.read" || key === "chat.send") return label({ kind: "chat", target: key.slice(5), key });
-    if (key === "ai" || key === "notifications" || key === "clipboard" || key === "files" || key === "folders" || key === "background") {
+    if (key === "ai" || key === "notifications" || key === "clipboard" || key === "files" || key === "folders" || key === "menubar") {
       return label({ kind: key, target: null, key });
     }
+    if (key === "background") return label({ kind: "background", target: "resident", key });
     return key;
   };
-  const DETAILS = new Set(["start", "stop", "on", "off", "allowed", "denied", "reset", "failed"]);
+  const DETAILS = new Set(["start", "stop", "on", "off", "allowed", "denied", "reset", "failed", "ok", "sent", "open", "save", "set"]);
   return (a) => {
-    const kind = a.kind === "network" || a.kind === "server" || a.kind === "permission" ? t(`apps.activity.${a.kind}`) : a.kind;
+    const kind =
+      a.kind === "network" || a.kind === "server" || a.kind === "permission"
+        ? t(`apps.activity.${a.kind}`)
+        : a.kind === "ai" || a.kind === "notifications" || a.kind === "files" || a.kind === "menubar"
+          ? // 模型、通知、文件、菜单栏：那一列直接说这项权限的那句话。
+            label({ kind: a.kind, target: null, key: a.kind })
+          : a.kind;
     if (a.kind === "permission" && a.target === "trust") {
       return { kind, target: t("apps.activity.detail.trust"), detail: "" };
     }

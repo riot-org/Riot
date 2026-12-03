@@ -17,8 +17,14 @@
 //! |---|---|---|
 //! | `network:<域名>` | 界面的 riot.fetch 访问这个域名 | 是 |
 //! | `server` | 运行声明的后台服务命令 | 是 |
+//! | `ai` | 界面的 riot.ai.complete：Riot 代调模型（见 app_ai） | 是 |
+//! | `notifications` | 界面的 riot.notify：发系统通知 | 是 |
+//! | `files` | 界面的 riot.files：系统文件对话框，用户选哪个给哪个 | 是 |
+//! | `menubar` | 在系统菜单栏 / 托盘放一项（界面的 riot.menubar、后台服务经本机接口） | 是 |
+//! | `background` | 后台常驻：后台服务随 Riot 启动、退出了自动拉起（见 app_host） | 是 |
+//! | `background.schedule` | 按计划调后台服务 | 还没有 |
 //! | `env:<变量>` | 把这个环境变量注入后台服务 | 还没有 |
-//! | `ai` / `notifications` / `clipboard` / `files` / `folders` / `background` | 同名能力 | 还没有 |
+//! | `clipboard` / `folders` | 同名能力 | 还没有 |
 //! | `chat.read` / `chat.send` | 读 / 发对话 | 还没有 |
 //! | `exec:<程序>` | 在应用沙箱里跑这个程序 | 还没有 |
 //!
@@ -73,6 +79,8 @@ pub struct Declared {
     pub exec: Option<ExecDecl>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub background: Option<BackgroundDecl>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub menubar: Option<Reason>,
 }
 
 impl Declared {
@@ -189,10 +197,58 @@ impl PermissionItem {
     }
 }
 
-/// 这一轮真正接上了的权限种类（docs/APPS_PRODUCT.md §10.6）。
-fn is_live(kind: &str) -> bool {
-    matches!(kind, "network" | "server")
+/// 这一项权限真正接上了没有（docs/APPS_PRODUCT.md §10.6）。按键认：后台常驻
+/// 接上了，按计划运行（`background.schedule`）还没有，两样同一个种类。
+fn is_live(key: &str) -> bool {
+    key == "server"
+        || key.starts_with("network:")
+        || matches!(key, "ai" | "notifications" | "files" | "menubar" | "background")
 }
+
+/// 界面要用一项"整项开关"的能力（[`USE_KEYS`]）：清单声明了、这台电脑信任
+/// 这个应用、用户没在权限页关掉，才行。联网按域名判、后台服务另有闸，不走
+/// 这里（`widget_fetch`、[`crate::apps::server_gate`]）。
+///
+/// 界面那头也会判，这里是作数的那一次：界面判错了、有人绕过界面直接调命令，
+/// 都过不去。
+pub fn check_use(root: &Path, id: &str, key: &str) -> Result<(), UiError> {
+    if !USE_KEYS.contains(&key) {
+        return Err(ui_error!("host.apps.badPermission", key = key));
+    }
+    let m = crate::apps::manifest(root, id)?;
+    let c = crate::apps::consent_of(root, id);
+    if !list(&m.permissions, m.server.as_deref(), &c).iter().any(|p| p.key == key) {
+        return Err(ui_error!("host.apps.undeclaredPermission", key = key));
+    }
+    match gate(&c, key) {
+        Gate::Ok => Ok(()),
+        Gate::Untrusted => Err(ui_error!("host.apps.untrusted")),
+        Gate::Off => Err(ui_error!("host.apps.permissionOffKey", key = key)),
+    }
+}
+
+/// 两条通知之间至少隔多久（按应用）。
+pub const NOTIFY_GAP: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 这个应用现在能不能再发一条通知：离它上一条不到 [`NOTIFY_GAP`] 就拒。
+/// 应用是模型写的代码，一个循环里调 `riot.notify` 能把通知中心刷满。
+pub fn notify_slot(id: &str) -> Result<(), UiError> {
+    notify_slot_at(id, std::time::Instant::now())
+}
+
+/// [`notify_slot`]，时刻由调用方给（测试里好拨时间）。
+fn notify_slot_at(id: &str, now: std::time::Instant) -> Result<(), UiError> {
+    static LAST: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = LazyLock::new(Mutex::default);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.get(id).is_some_and(|t| now.saturating_duration_since(*t) < NOTIFY_GAP) {
+        return Err(ui_error!("host.apps.notifyTooFast", secs = NOTIFY_GAP.as_secs()));
+    }
+    last.insert(id.to_owned(), now);
+    Ok(())
+}
+
+/// [`check_use`] 认的键：一项就是一个开关、没有对象（域名、变量名）的那几种。
+pub const USE_KEYS: [&str; 4] = ["ai", "notifications", "files", "menubar"];
 
 /// 现在能不能用一项权限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +275,7 @@ pub(crate) fn gate(c: &AppConsent, key: &str) -> Gate {
 pub(crate) fn list(declared: &Declared, server: Option<&[String]>, c: &AppConsent) -> Vec<PermissionItem> {
     let mut out = Vec::new();
     let mut push = |key: String, kind: &'static str, target: Option<String>, reason: &str, high_risk| {
-        let state = if !is_live(kind) {
+        let state = if !is_live(&key) {
             PermState::Unsupported
         } else {
             match gate(c, &key) {
@@ -255,6 +311,7 @@ pub(crate) fn list(declared: &Declared, server: Option<&[String]>, c: &AppConsen
         (&declared.clipboard, "clipboard", false),
         (&declared.files, "files", false),
         (&declared.folders, "folders", true),
+        (&declared.menubar, "menubar", false),
     ] {
         if let Some(r) = decl {
             push(key.into(), key_kind(key), None, &r.reason, high);
@@ -273,14 +330,26 @@ pub(crate) fn list(declared: &Declared, server: Option<&[String]>, c: &AppConsen
         }
     }
     if let Some(b) = &declared.background {
-        let mode = match (&b.schedule, b.resident) {
-            (Some(s), _) => Some(s.clone()),
-            (None, true) => Some("resident".to_owned()),
-            (None, false) => None,
-        };
-        push("background".into(), "background", mode, &b.reason, true);
+        // 两样分开列：常驻接上了，按计划运行还没有 —— 合成一项的话，只声明了
+        // 计划的应用会显示成「生效着」，而它什么都不会发生。
+        if b.resident {
+            push("background".into(), "background", Some("resident".to_owned()), &b.reason, true);
+        }
+        if let Some(s) = b.schedule.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            push("background.schedule".into(), "background", Some(s.to_owned()), &b.reason, true);
+        }
     }
     out
+}
+
+/// 这个应用的后台服务现在该不该常驻：声明了 `background.resident`，这台电脑
+/// 信任它，「后台常驻」和「后台服务」两项用户都没关。没声明 `server` 的没有
+/// 东西可常驻（界面不常驻，见 docs/APPS.md §6）。
+pub(crate) fn resident(declared: &Declared, server: Option<&[String]>, c: &AppConsent) -> bool {
+    server.is_some()
+        && declared.background.as_ref().is_some_and(|b| b.resident)
+        && gate(c, "background") == Gate::Ok
+        && gate(c, "server") == Gate::Ok
 }
 
 fn key_kind(key: &str) -> &'static str {
@@ -290,6 +359,7 @@ fn key_kind(key: &str) -> &'static str {
         "clipboard" => "clipboard",
         "files" => "files",
         "folders" => "folders",
+        "menubar" => "menubar",
         _ => "other",
     }
 }
@@ -298,7 +368,7 @@ fn key_kind(key: &str) -> &'static str {
 pub(crate) fn live_keys(declared: &Declared, server: Option<&[String]>) -> Vec<String> {
     list(declared, server, &AppConsent::default())
         .into_iter()
-        .filter(|p| is_live(p.kind))
+        .filter(|p| is_live(&p.key))
         .map(|p| p.key)
         .collect()
 }
@@ -308,7 +378,7 @@ pub(crate) fn live_keys(declared: &Declared, server: Option<&[String]>) -> Vec<S
 pub(crate) fn dormant_keys(declared: &Declared, server: Option<&[String]>) -> Vec<String> {
     list(declared, server, &AppConsent::default())
         .into_iter()
-        .filter(|p| !is_live(p.kind))
+        .filter(|p| !is_live(&p.key))
         .map(|p| p.key)
         .collect()
 }
@@ -330,7 +400,7 @@ pub fn set(root: &Path, id: &str, key: &str, on: bool) -> Result<(), UiError> {
     }
     let known = list(&m.permissions, m.server.as_deref(), &c)
         .iter()
-        .any(|p| p.key == key && is_live(p.kind));
+        .any(|p| p.key == key && is_live(&p.key));
     if !known {
         return Err(ui_error!("host.apps.badPermission", key = key));
     }
@@ -397,7 +467,10 @@ fn item_of_sig(sig: &str) -> PermissionItem {
         } else if let Some(what) = sig.strip_prefix("chat.") {
             (sig.to_owned(), "chat", Some(what.to_owned()), true)
         } else if sig == "background" {
-            (sig.to_owned(), "background", None, true)
+            (sig.to_owned(), "background", Some("resident".to_owned()), true)
+        } else if sig == "background.schedule" {
+            // 计划本身不在标识里，只知道"曾经有过一个"。
+            (sig.to_owned(), "background", Some("…".to_owned()), true)
         } else if sig == "server" {
             (sig.to_owned(), "server", None, true)
         } else {
@@ -667,7 +740,7 @@ mod tests {
         assert_eq!(state("env:TOKEN"), Some(PermState::Unsupported));
         assert_eq!(state("chat.read"), Some(PermState::Unsupported));
         assert_eq!(state("chat.send"), None, "没声明的不列");
-        assert_eq!(state("files"), Some(PermState::Unsupported), "文件对话框还没有接口，不能显示成能用");
+        assert_eq!(state("files"), Some(PermState::On), "文件对话框接上了：声明即生效");
 
         set(&root, &a.id, "network:a.com", false).expect("关");
         assert_eq!(state("network:a.com"), Some(PermState::Off));
@@ -683,6 +756,122 @@ mod tests {
         let acts = activity(&root, &a.id, 0, 10).expect("记录").items;
         let got: Vec<(&str, &str)> = acts.iter().map(|x| (x.target.as_str(), x.detail.as_str())).collect();
         assert_eq!(got, vec![("server", "off"), ("network:a.com", "on"), ("network:a.com", "off")]);
+    }
+
+    /// 模型、通知、文件对话框：清单声明了、应用已信任、用户没关，才能用。
+    /// 这是宿主作数的那一次判断 —— 界面判错了、有人绕过界面直接调命令，都过不去。
+    #[test]
+    fn 整项开关的能力_声明了没关才能用() {
+        let (_t, root) = root();
+        let a = crate::apps::create(&root, "x", "", "<p/>", vec![], "").expect("建");
+        let key = |r: Result<(), UiError>| r.err().map(|e| e.key().to_owned());
+        for k in USE_KEYS {
+            assert_eq!(key(check_use(&root, &a.id, k)).as_deref(), Some("host.apps.undeclaredPermission"), "{k}");
+        }
+        write_manifest(
+            &a.dir,
+            r#"{"name":"x","permissions":{"ai":{"reason":"点评"},"notifications":true,"files":{},"menubar":{}}}"#,
+        );
+        for k in USE_KEYS {
+            assert_eq!(check_use(&root, &a.id, k), Ok(()), "{k}：声明即生效");
+        }
+        // 用户关掉一项：只有那一项用不了。
+        set(&root, &a.id, "ai", false).expect("关");
+        assert_eq!(key(check_use(&root, &a.id, "ai")).as_deref(), Some("host.apps.permissionOffKey"));
+        assert_eq!(check_use(&root, &a.id, "notifications"), Ok(()));
+        // 这台电脑没确认过的应用：什么都用不了。
+        crate::apps::edit_consent(&root, &a.id, |c| c.trusted = false).expect("当成导入的");
+        assert_eq!(key(check_use(&root, &a.id, "files")).as_deref(), Some("host.apps.untrusted"));
+        // 不归这里管的键（联网按域名判、后台服务另有闸）不放行。
+        crate::apps::edit_consent(&root, &a.id, |c| c.trusted = true).expect("信任");
+        for k in ["network:a.com", "server", "clipboard", "exec:ffmpeg", ""] {
+            assert_eq!(key(check_use(&root, &a.id, k)).as_deref(), Some("host.apps.badPermission"), "{k}");
+        }
+    }
+
+    /// 后台常驻接上了，按计划运行还没有：两样分开列，各是各的状态。
+    #[test]
+    fn 后台常驻和按计划运行分开列() {
+        let (_t, root) = root();
+        let a = crate::apps::create(&root, "x", "", "<p/>", vec![], "").expect("建");
+        write_manifest(
+            &a.dir,
+            r#"{"name":"x","server":{"command":["node","s.js"]},"permissions":{
+                "background":{"resident":true,"schedule":"0 16 * * 1-5","reason":"盯盘"},
+                "menubar":{"reason":"显示现价"}}}"#,
+        );
+        let items = of(&root, &a.id).expect("列");
+        let state = |k: &str| items.iter().find(|p| p.key == k).map(|p| (p.state, p.target.clone()));
+        assert_eq!(state("background"), Some((PermState::On, Some("resident".to_owned()))));
+        assert_eq!(
+            state("background.schedule"),
+            Some((PermState::Unsupported, Some("0 16 * * 1-5".to_owned()))),
+            "按计划运行还没接上，不能显示成生效着"
+        );
+        assert_eq!(state("menubar"), Some((PermState::On, None)));
+        assert!(set(&root, &a.id, "background.schedule", false).is_err(), "没接上的没有开关");
+
+        // 只声明了计划的应用：没有「后台常驻」那一项，也不常驻。
+        write_manifest(
+            &a.dir,
+            r#"{"name":"x","server":{"command":["node","s.js"]},"permissions":{"background":{"schedule":"0 16 * * 1-5"}}}"#,
+        );
+        let keys: Vec<String> = of(&root, &a.id).expect("列").into_iter().map(|p| p.key).collect();
+        assert_eq!(keys, vec!["server", "background.schedule"]);
+        assert!(!crate::apps::is_resident(&root, &a.id));
+    }
+
+    /// 常驻要四样都成立：声明了、有后台服务、应用已信任、两项开关都没关。
+    #[test]
+    fn 什么时候算常驻() {
+        let (_t, root) = root();
+        let a = crate::apps::create(&root, "x", "", "<p/>", vec![], "").expect("建");
+        let resident = || crate::apps::is_resident(&root, &a.id);
+        write_manifest(&a.dir, r#"{"name":"x","permissions":{"background":{"resident":true}}}"#);
+        assert!(!resident(), "没有后台服务，没有东西可常驻");
+        write_manifest(&a.dir, r#"{"name":"x","server":{"command":["node","s.js"]}}"#);
+        assert!(!resident(), "没声明常驻");
+        write_manifest(
+            &a.dir,
+            r#"{"name":"x","server":{"command":["node","s.js"]},"permissions":{"background":{"resident":true}}}"#,
+        );
+        assert!(resident());
+        assert_eq!(crate::apps::resident_ids(&root), vec![a.id.clone()]);
+        set(&root, &a.id, "background", false).expect("关常驻");
+        assert!(!resident(), "用户关了常驻");
+        set(&root, &a.id, "background", true).expect("开");
+        set(&root, &a.id, "server", false).expect("关后台服务");
+        assert!(!resident(), "后台服务被关了");
+        set(&root, &a.id, "server", true).expect("开");
+        crate::apps::edit_consent(&root, &a.id, |c| c.trusted = false).expect("当成导入的");
+        assert!(!resident(), "这台电脑没确认过的应用不常驻");
+        assert!(crate::apps::resident_ids(&root).is_empty());
+    }
+
+    #[test]
+    fn 通知有最小间隔_各应用各算各的() {
+        let t0 = std::time::Instant::now();
+        let id = "app-notify-gap-test";
+        assert_eq!(notify_slot_at(id, t0), Ok(()));
+        let soon = notify_slot_at(id, t0 + NOTIFY_GAP / 2).expect_err("太快");
+        assert_eq!(soon.key(), "host.apps.notifyTooFast");
+        assert_eq!(notify_slot_at("app-notify-gap-other", t0 + NOTIFY_GAP / 2), Ok(()), "别的应用不受影响");
+        assert_eq!(notify_slot_at(id, t0 + NOTIFY_GAP), Ok(()), "隔够了");
+        // 被拒的那一次不往后推间隔。
+        assert_eq!(notify_slot_at(id, t0 + NOTIFY_GAP * 2), Ok(()));
+    }
+
+    /// 导入的应用：确认时已经接上的能力随信任生效，还没接上的记成关着的。
+    #[test]
+    fn 导入的应用_接上的随信任生效_没接上的默认关() {
+        let (_t, root) = root();
+        let a = crate::apps::create(&root, "x", "", "<p/>", vec![], "").expect("建");
+        write_manifest(&a.dir, r#"{"name":"x","permissions":{"ai":{},"files":{},"clipboard":{}}}"#);
+        crate::apps::edit_consent(&root, &a.id, |c| *c = AppConsent::default()).expect("当成导入的");
+        crate::apps::trust(&root, &a.id).expect("信任");
+        assert_eq!(check_use(&root, &a.id, "ai"), Ok(()));
+        assert_eq!(check_use(&root, &a.id, "files"), Ok(()));
+        assert_eq!(crate::apps::consent_of(&root, &a.id).off, vec!["clipboard".to_owned()]);
     }
 
     /// 待确认的应用什么都不生效，开关也动不了；确认之后全部生效。

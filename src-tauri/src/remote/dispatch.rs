@@ -19,6 +19,7 @@
 //!   一起换掉，空操作。
 //! - `notify`：系统通知要弹在远端用户手里的设备上（浏览器里前端自己走
 //!   Notification API），宿主机上弹一条没人看，空操作。
+//! - `native_labels`：宿主机托盘和菜单的文案跟桌面窗口的语言走，空操作。
 //! - 带观看者的六条（订阅、终端、浏览器面板）：把连接号当观看者传进去。
 
 use serde::Serialize;
@@ -269,6 +270,13 @@ pub async fn dispatch(
         "app_usage" => ok(crate::app_usage(st, a.take("id")?).await),
         "app_storage_clear" => ok(crate::app_storage_clear(st, a.take("id")?).await),
         "app_running" => ok(crate::app_running(st).await),
+        "app_ai_complete" => ok(crate::app_ai_complete(st, a.take("id")?, a.take("request")?).await),
+        "app_use" => ok(crate::app_use(st, a.take("id")?, a.take("key")?, a.take("target")?, a.take("detail")?).await),
+        // 读写的是宿主那台机器上的路径（桌面版对话框选出来的），不开放给远程：
+        // 网页版的文件选择在浏览器里完成，不经宿主（见 app_files）。
+        "app_file_read" => Err(ui_error!("host.apps.remoteTransfer")),
+        "app_file_write" => Err(ui_error!("host.apps.remoteTransfer")),
+        "app_menubar_set" => ok(crate::app_menubar_set(st, a.take("id")?, a.take("title")?, a.take("tooltip")?).await),
         "apps_list" => ok(crate::apps_list(st).await),
         "app_create" => ok(crate::app_create(st, a.take("name")?, a.take("description")?, a.take("source")?, a.take("domains")?, a.take("origin")?).await),
         "app_get" => ok(crate::app_get(st, a.take("id")?).await),
@@ -428,6 +436,8 @@ pub async fn dispatch(
         // 本来就不会发这条，这里兜住的是手写的调用。形状和桌面那条
         // （`vibrancy::Applied`）一致：浏览器里没有材质可透。
         "set_appearance" => val(serde_json::json!({ "backdrop": false })),
+        // 托盘和应用菜单是宿主机上的，远端切语言不该改它（见模块说明）。
+        "native_labels" => val(()),
         // 通知该弹在远端用户的设备上，不是宿主机（见模块说明）。
         "notify" => val(()),
         "check_update" => ok(crate::update::check(&host.version).await),

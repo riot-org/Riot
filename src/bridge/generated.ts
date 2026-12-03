@@ -972,6 +972,18 @@ export type RpcRequest =
       };
     }
   | {
+      method: "app.complete";
+      params: {
+        /**
+         * 输出上限。`None` = 不设，用服务方的默认值（和主对话一样）。
+         */
+        max_output_tokens?: number | null;
+        messages: PlainMessage[];
+        model: ModelEndpoint;
+        system?: string;
+      };
+    }
+  | {
       method: "session.set_auto_title";
       params: {
         session_id: string;
@@ -1126,6 +1138,7 @@ export type Repeat =
       time: string;
       weekday: number;
     };
+export type PlainRole = "user" | "assistant";
 /**
  * MCP 服务器怎么连。
  *
@@ -1315,6 +1328,14 @@ export type RpcResponse =
         name?: string | null;
       };
       result: "name_suggested";
+    }
+  | {
+      data: {
+        input_tokens?: number;
+        output_tokens?: number;
+        text: string;
+      };
+      result: "completion";
     }
   | {
       data: {
@@ -2007,6 +2028,13 @@ export interface ForkWorktree {
    * 基线里这个前缀下的路径改写到 `path` 下；之外的不动、也不写回。
    */
   repoRoot: string;
+}
+/**
+ * 一条只有文字的消息（`app.complete` 用）。
+ */
+export interface PlainMessage {
+  role: PlainRole;
+  text: string;
 }
 /**
  * MCP 服务器的启动描述。宿主从设置里组好(过滤掉未启用/没填完的),
