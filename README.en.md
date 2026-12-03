@@ -3,7 +3,7 @@
 
 # Riot
 
-**An AI coding agent that works with any model and runs on your own machine.** Source-available. Rust core.
+**A powerful, easy-to-use harness.** Connect any model to code, browse, and run tasks on your own machine. Source-available. Rust core. Local execution.
 
 [中文](README.md) · English
 
@@ -19,58 +19,54 @@
 
 ---
 
-![Riot workspace](assets/README/workspace-preview.png)
+![alt text](assets/README/workspace-preview.png)
 
 ## Features
 
-**In one line: an AI coding agent that works with any model and runs on your own machine or server.** Claude, GPT, DeepSeek, GLM, Kimi and others, switchable in the same window; your code and data don't pass through any third-party relay.
+**A powerful, easy-to-use harness.** Connect any model to code, browse, and run tasks on your own machine.
 
-### Coding
+Works with Claude, GPT, DeepSeek, GLM, Kimi, Qwen, and Ollama. Rust core, local execution, built-in browser and sandbox. No third-party relay.
 
-- **Code intelligence (LSP)**: Uses the rust-analyzer, typescript-language-server, or pyright already on your machine to go to definitions, find references, show types, and list symbols. New errors are attached after each edit.
-- **Auto memory**: Corrections and confirmed preferences are saved per project and loaded into later sessions; review and edit them in Settings → Memory.
-- **GitHub loop**: Built-in `pr`, `fix-ci`, and `address-comments` skills use `gh` to open PRs, fix failing CI from its logs, and work through review comments.
-- **Multi-agent**: Search, analysis, and implementation go to background sub-agents. The main task coordinates.
-- **CLI / CI**: `riot exec "task"` runs one task without a UI and exits. See [Command line](#command-line-riot-exec).
+### Solid Rust core, built for real workflows
 
-### Beyond code
+- **Rust kernel & context control**: Auto-compacts near limits, tracks cost, reconnects cleanly, and isolates crashes.
+- **Multi-model adapters**: Anthropic, OpenAI, and Ollama supported. Switch models mid-session without losing context.
+- **LSP loop & worktree rewind**: Uses local language servers to catch errors immediately, with branching worktrees and file rewind.
+- **Plan mode & handoffs**: Inspect code and review a plan before edits. Pause on decisions until you pick an option.
+- **GitHub PRs & project memory**: Open PRs, fix CI, draft review replies with `gh`, and keep per-repo conventions automatically.
+- **CLI & full extensibility**: Run headless jobs in scripts or CI with `riot exec`, plus MCP, skills, plugins, and hooks. See [Command line](#command-line-riot-exec).
 
-- **Built-in browser**: The agent navigates, clicks, fills forms, and takes screenshots, each step shown in the browser panel. Click an element to attach its selector and structure to the chat.
-- **Documents**: Create and edit Word, Excel, PowerPoint, and PDF. Formulas and layout render on the machine.
-- **Schedules**: Run daily, on weekdays, weekly, or at a set time. Missed runs are caught up.
-- **Security testing**: Built-in crawl, fuzz, and secret-leak scans with an evidence-backed report. Only for targets you're authorized to test.
+### Beyond the editor
 
-### Deployment
+- **Local apps**: Save generated widgets as reusable tools. Pin chat widgets to your library, iterate in chat, or undo in one click.
+- **Built-in browser**: Embedded Chromium with element picking. Watch Chromium live in the side panel and click elements to attach DOM context.
+- **Multi-agent**: Fan out subtasks to background sub-agents. Split search, logs, and coding across background sub-agents into one workspace.
+- **Remote access**: Continue a desktop session from another browser. Connect from any phone or laptop with live chat, terminal, and browser sync.
+- **Linux server deploy**: Headless Docker image for 24/7 runs. Run x86_64 / arm64 containers on your server and tune in over an SSH tunnel. See [Server](#linux-server).
+- **Scheduled tasks**: Run recurring or delayed jobs automatically. Run jobs daily, weekdays, or delayed, with automatic catch-up after sleep.
+- **Local documents**: Create and edit Word, Excel, PowerPoint, and PDF. Generate or edit office files with local formula eval and layout checks.
+- **Authorized security testing**: Built-in web security scans with scoped guards. Run scoped crawl, fuzz, and secret scans with strict out-of-scope approval.
 
-- **Remote access**: Open a running Riot from a phone or another computer's browser. The task stays on the original machine.
-- **Server deploy**: Run it on a Linux server. Close the laptop and the task keeps going.
+### Security
 
-### Safety
+Local execution, with clear boundaries.
 
-- **Command sandbox**: On by default on macOS and Linux; commands the agent runs can only write to the project. On Windows, install it once in Settings → Permissions. The default permission mode follows the sandbox: allow-all where the sandbox is on, Auto on Windows (clearly safe actions run, the rest ask).
-- **Project trust**: A project's own `.riot/hooks.json`, skills, and commands load only after you click "Trust this project". Hooks run commands directly on your computer, so a cloned repository can't use them to run code.
-- Settings → General → Environment shows at a glance whether the sandbox, git, gh, and language servers work, and how to install what's missing.
+- **Direct to your model provider**: Tools run locally on your machine. When using a remote model, only the context needed for the task is sent to the API provider you configured.
+- **OS-level command sandbox**: On by default on macOS and Linux, restricting agent commands to write only inside the project directory. On Windows, install the OS sandbox once in Settings.
+- **Project trust gate**: Hooks, skills, and commands bundled in a cloned repository do not load until you click Trust, preventing untrusted repos from running code on open.
+- **Three permission modes**: Pick Ask every time, Auto, or Allow all per task. Auto runs commands directly only when the sandbox is active; without it, Riot still prompts.
+- **Sandboxed local apps**: Saved apps run in a sandboxed page with allowed domains and background services declared up front. Imported apps require reviewing that manifest before opening.
+- **Fail-safe headless CI**: When `riot exec` runs unattended in scripts or CI, any action that would require approval is denied, reported back to the model, and summarized on stderr before exit.
 
 ## Download
 
-| System | Package |
-| --- | --- |
-| macOS (Apple Silicon) | [`Riot_*_aarch64.dmg`](https://github.com/riot-org/Riot/releases/latest), drag into Applications |
-| Windows 10 / 11 (x64) | [`Riot_*_x64-setup.exe`](https://github.com/riot-org/Riot/releases/latest), run the installer |
-| Linux server (x86_64 / arm64) | `docker pull ghcr.io/riot-org/riot-server:latest`, see [Server](#linux-server) |
+| System                        | Package                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------ |
+| macOS (Apple Silicon)         | [`Riot_*_aarch64.dmg`](https://github.com/riot-org/Riot/releases/latest). Signed and notarized for macOS. Drag into Applications and add a model API key. Apple Silicon only (M1 and later); it does not run on Intel Macs |
+| Windows 10 / 11 (x64)         | [`Riot_*_x64-setup.exe`](https://github.com/riot-org/Riot/releases/latest). Run the installer, then add a model API key in Settings                                                                            |
+| Linux server (x86_64 / arm64) | No desktop build. `docker pull ghcr.io/riot-org/riot-server:latest`, see [Server](#linux-server)                                                                                                               |
 
-After install, add a model API key in Settings.
-
-**If the system blocks the first launch**: the builds aren't signed and notarized by Apple yet, so the first launch is blocked. Allow it once and it won't ask again.
-
-- "cannot verify the developer" or "Apple could not verify it is free of malware": double-click once so it gets blocked, then open System Settings → Privacy & Security, scroll to the bottom, click Open Anyway next to Riot, and confirm with your password. Since macOS 15 (Sequoia), Control-click → Open in Finder no longer bypasses this; this is the only way.
-- "is damaged and can't be opened": Settings won't offer Open Anyway in this case. Run this in Terminal, then open the app:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Riot.app
-```
-
-If Windows SmartScreen blocks the installer ("Windows protected your PC"), click More info → Run anyway.
+If SmartScreen blocks the first run, click More info → Run anyway.
 
 ## Linux server
 
@@ -86,12 +82,12 @@ docker run -d --name riot --restart unless-stopped \
   ghcr.io/riot-org/riot-server:latest
 ```
 
-| Flag | What it does |
-| --- | --- |
-| `-p 127.0.0.1:7823:7823` | Bind to loopback only. The web UI has no TLS; do not expose it on the public internet |
-| `-v riot-home:/home/riot` | Config, API keys, sessions, and project files live here. They survive upgrades and container rebuilds |
+| Flag                          | What it does                                                                                                                                  |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-p 127.0.0.1:7823:7823`      | Bind to loopback only. The web UI has no TLS; do not expose it on the public internet                                                         |
+| `-v riot-home:/home/riot`     | Config, API keys, sessions, and project files live here. They survive upgrades and container rebuilds                                         |
 | `--security-opt …=unconfined` | Lets the command sandbox (bubblewrap) create a user namespace. The server still runs without it, but commands the agent runs are not isolated |
-| `--restart unless-stopped` | Start again after the host reboots |
+| `--restart unless-stopped`    | Start again after the host reboots                                                                                                            |
 
 **2. Get the login URL**
 
@@ -110,12 +106,12 @@ The port listens only on the server itself. Use a tunnel or a reverse proxy:
 
 **Environment variables**
 
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `RIOT_LISTEN` | `0.0.0.0:7823` inside the container | Listen address, same as `--listen` |
-| `RIOT_REMOTE_ALLOWED_ORIGINS` | empty | External addresses of the reverse proxy, comma-separated |
-| `RIOT_LOG` | `info` | Log level, such as `debug` or `riot=debug`. Read with `docker logs riot` |
-| `RIOT_WEB_DIR` | bundled in the image | Web frontend directory, same as `--web-dir`. Only needed when you replace the frontend |
+| Variable                      | Default                             | What it does                                                                           |
+| ----------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------- |
+| `RIOT_LISTEN`                 | `0.0.0.0:7823` inside the container | Listen address, same as `--listen`                                                     |
+| `RIOT_REMOTE_ALLOWED_ORIGINS` | empty                               | External addresses of the reverse proxy, comma-separated                               |
+| `RIOT_LOG`                    | `info`                              | Log level, such as `debug` or `riot=debug`. Read with `docker logs riot`               |
+| `RIOT_WEB_DIR`                | bundled in the image                | Web frontend directory, same as `--web-dir`. Only needed when you replace the frontend |
 
 **Upgrade**
 
@@ -141,7 +137,7 @@ git diff | riot exec --mode plan "review this change; only point out bugs"
 riot exec --json "..." > events.jsonl
 ```
 
-- Default mode is `auto`: clearly safe actions run; anything that still needs a person is denied, the agent is told nobody is there, and the denied actions are listed on stderr. Use `--mode bypass` to allow them.
+- Three modes, same as the app, chosen with `--mode`: `ask` (ask every time), `auto` (default), and `full` (allow all), plus `plan` (inspect and write a plan, change nothing). Under `auto`, file edits and sandboxed commands run directly; anything that would need a person — a dangerous action, or a command that writes when there is no sandbox — is denied, the model is told nobody is there, and the denied actions are listed on stderr before exit. Use `--mode full` to allow everything in a throwaway environment. The old names `default`, `bypass`, `accept-edits`, and `unattended` still work and map onto the three modes (`bypass` is `auto`, `unattended` is `full`).
 - A project's own hooks, skills, and commands aren't loaded until the project is trusted; `--trust` trusts it for this run only.
 - stdout has only the final answer (one event per line with `--json`); progress goes to stderr.
 - Exit codes: 0 done, 1 error, 2 bad arguments, 3 stopped to ask the user, 124 timed out, 130 interrupted.
@@ -151,7 +147,7 @@ riot exec --json "..." > events.jsonl
 
 ```bash
 riot-server exec --protocol anthropic --model claude-sonnet-5-5 \
-  --api-key-env ANTHROPIC_API_KEY --trust --mode bypass "fix the failing tests"
+  --api-key-env ANTHROPIC_API_KEY --trust --mode auto "fix the failing tests"
 ```
 
 `--protocol` is `anthropic` or `openai` (for OpenAI-compatible services such as DeepSeek, add `--base-url https://api.deepseek.com`). In GitHub Actions you can run it in the `ghcr.io/riot-org/riot-server` image.
