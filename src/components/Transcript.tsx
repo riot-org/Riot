@@ -50,6 +50,7 @@ import { type LiveTextStore, useLiveText } from "../lib/liveText";
 import { editorOwnsKey, isModKey, shortcut, terminalOwnsKey } from "../lib/keys";
 import { ENTER_TRANSCRIPT_EVENT } from "../lib/transcriptNav";
 import { estimateTurnHeight, isLongUserText, lastAssistantIndex } from "../lib/turnHeight";
+import { isUserTurn, turnPeek } from "../lib/turnRail";
 import { openPlanPanel } from "../lib/plan";
 import { AppUpdateBars, groupUpdatesByTurn, useAppUpdates } from "./AppUpdateBar";
 import { Chevron } from "./Chevron";
@@ -71,6 +72,7 @@ import {
 import { SmoothFold } from "./SmoothFold";
 import { TaskNoticeCard } from "./TaskPanel";
 import { ShotViewer, ToolCard } from "./ToolCard";
+import { TurnRail } from "./TurnRail";
 
 /**
  * 对话流滚到哪、跟不跟随底部。top 存原始 scrollTop（距顶）。
@@ -1134,10 +1136,10 @@ export const Transcript = memo(function Transcript({
         if (!el.isConnected) return null;
         const r = el.getBoundingClientRect();
         const v = box.getBoundingClientRect();
-        const off =
-          align === "start" || r.height > box.clientHeight - 40
-            ? 16
-            : (box.clientHeight - r.height) / 2;
+        // 看得见的高度：视口最下面那一截压在输入区底下（styles.css 的
+        // --dock-tuck，经 scroll-padding-bottom 读出来是算好的像素值）。
+        const seen = box.clientHeight - (parseFloat(getComputedStyle(box).scrollPaddingBottom) || 0);
+        const off = align === "start" || r.height > seen - 40 ? 16 : (seen - r.height) / 2;
         return Math.max(0, Math.min(bottomTop(box), box.scrollTop + r.top - v.top - off));
       },
       flash ? () => flashRow(el) : undefined,
@@ -1835,6 +1837,49 @@ export const Transcript = memo(function Transcript({
   // 再按轮收一层。离屏的轮整个跳过排版绘制，这一层就是那个开关挂的地方
   // （见 groupTurns 和 styles.css 的 `.turn`）。
   const turns = useMemo(() => groupTurns(blocks, keyOf), [blocks, keyOf]);
+  // 轮次导航（左缘那一列刻度，见 TurnRail）要的三样东西，引用都得稳定 ——
+  // 生成中这里每帧重渲染，导航不该跟着重画。
+  //
+  // 哪些轮算一格：key 先拼成一个字符串再拆回数组。turns 每次都是新数组，
+  // 而轮的集合几乎不变；按拼出来的字符串记，数组引用只在集合真变了时换。
+  const railSig = useMemo(
+    () =>
+      turns
+        .filter((tn) => isUserTurn(tn.blocks))
+        .map((tn) => tn.key)
+        .join("\n"),
+    [turns],
+  );
+  const railKeys = useMemo(() => (railSig ? railSig.split("\n") : []), [railSig]);
+  // 卡片内容悬停时才取，读的是此刻最新的那一版。
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const peekTurn = useCallback((key: string) => {
+    const tn = turnsRef.current.find((x) => x.key === key);
+    return tn ? turnPeek(tn.blocks) : null;
+  }, []);
+  const jumpToTurn = useCallback((key: string) => {
+    const box = boxRef.current;
+    const turn = [...(box?.querySelectorAll<HTMLElement>(".turn") ?? [])].find(
+      (el) => el.dataset.turnKey === key,
+    );
+    // 落点是这一轮的第一块（那条提问）：闪的是它，不是好几屏高的一整轮。
+    const el = turn?.firstElementChild;
+    if (!box || !el) return;
+    // 提问会停在视口顶下 16px（glideToEl 的 "start"）。
+    const top = box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - 16;
+    if (top >= bottomTop(box) - 1) {
+      // 这一轮离底不到一屏，滚不到视口顶上：等于回到底部，走回底那条路。
+      // `[约束]` 不能照常"先交出跟随再滑过去"：视口本来就在底部时一步都
+      // 不用滚，没有 scroll 事件来把跟随接回去 —— 生成中点一下最后那
+      // 一格，后面的内容就不再往下跟了。
+      glideToBottomFn.current();
+      flashRow(el);
+      return;
+    }
+    releaseStickFn.current();
+    glideToElFn.current(el, "start", true);
+  }, []);
   // 这个会话改过的应用：每一轮末尾的应用更新条（撤销这次修改、这一轮动了什么
   // 权限）。按时刻归到那一轮 —— 存版本发生在一轮结束时。见 AppUpdateBar。
   const appUpdates = useAppUpdates(sessionId, armed);
@@ -2078,6 +2123,7 @@ export const Transcript = memo(function Transcript({
         ) : null}
         </div>
       </main>
+      <TurnRail box={boxRef} turnKeys={railKeys} peek={peekTurn} onJump={jumpToTurn} />
       {/* 删除确认 portal 到 body、遮罩盖整个窗口（和别处的确认框一样）。
           就地渲染的话它是滚动容器的孩子，列上哪天再挂 transform /
           contain，fixed 遮罩的包含块就从视口变成滚动区，弹窗偏移错位。 */}

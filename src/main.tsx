@@ -130,6 +130,9 @@ function installMacOverlayScrollbar() {
   const show = (el: EventTarget | null) => {
     if (!(el instanceof HTMLElement)) return;
     if (el === document.documentElement || el === document.body) return;
+    // 自己声明不要滚动条的容器（轮次导航那一列刻度）：窄得放不下一条滑块，
+    // 而且它一滚就把对话流的滑块抢走了。
+    if (el.hasAttribute("data-no-scrollbar")) return;
     // 拖分隔条时聊天区贴底逻辑会程序化滚动、连发 scroll 事件，而容器
     // 右缘正在移动 —— 滑块跟不上就是一条拖影。拖动期间整个静默。
     if (document.querySelector(".rz.dragging")) return;

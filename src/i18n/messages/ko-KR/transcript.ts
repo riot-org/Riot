@@ -29,6 +29,11 @@ export default {
   "transcript.forks.title": "여기서 분기한 세션",
   "transcript.forks.count": "{count}번 분기됨",
 
+  "transcript.turnRail.label": "대화 턴",
+  "transcript.turnRail.jump": "턴 {n} / {total}(으)로 이동",
+  "transcript.turnRail.imageOnly": "(이미지)",
+  "transcript.turnRail.noText": "(텍스트 없음)",
+
   // 메시지 행과 호버 동작
   "transcript.msg.stopped": "생성이 중지되었습니다",
   "transcript.error.detail": "자세히",

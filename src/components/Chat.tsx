@@ -14,6 +14,7 @@ import { hasActiveTodos, useTodoSection } from "./TodoPanel";
 import { thinkingClock, useSession, waitStartedAt } from "../hooks/useSession";
 import { assistantMessageId, latestForkPoint } from "../hooks/session/history";
 import { t, useT } from "../i18n";
+import { trackDockTuck } from "../lib/dockTuck";
 import { createLiveTextStore } from "../lib/liveText";
 import { latestPlan, planTodos, type PlanState, SWITCH_MODE_TOOL } from "../lib/plan";
 import { SubagentsContext } from "../lib/subagentLink";
@@ -472,7 +473,7 @@ export function Chat({
    * 重挂载会丢掉草稿、待发的图和刚选好的权限模式。
    */
   const dock = (
-    <div className="composer-dock">
+    <div className="composer-dock" ref={trackDockTuck}>
       {composer}
     </div>
   );

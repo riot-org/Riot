@@ -26,6 +26,11 @@ export default {
   "transcript.forks.title": "從這裡分出去的會話",
   "transcript.forks.count": "已分叉 {count} 次",
 
+  "transcript.turnRail.label": "對話輪次",
+  "transcript.turnRail.jump": "跳到第 {n} 輪（共 {total} 輪）",
+  "transcript.turnRail.imageOnly": "（圖片）",
+  "transcript.turnRail.noText": "（沒有文字）",
+
   "transcript.msg.stopped": "已停止產生",
   "transcript.error.detail": "詳情",
   "transcript.msg.copy": "複製原文",

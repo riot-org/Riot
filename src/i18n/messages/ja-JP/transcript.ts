@@ -26,6 +26,11 @@ export default {
   "transcript.forks.title": "ここから分岐したセッション",
   "transcript.forks.count": "{count} 回分岐",
 
+  "transcript.turnRail.label": "会話のターン",
+  "transcript.turnRail.jump": "ターン {n} / {total} へ移動",
+  "transcript.turnRail.imageOnly": "（画像）",
+  "transcript.turnRail.noText": "（テキストなし）",
+
   "transcript.msg.stopped": "生成を停止しました",
   "transcript.error.detail": "詳細",
   "transcript.msg.copy": "原文をコピー",

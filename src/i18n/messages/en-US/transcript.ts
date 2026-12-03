@@ -28,6 +28,11 @@ export default {
   "transcript.forks.count": "Forked {count} times",
   "transcript.forks.count#one": "Forked once",
 
+  "transcript.turnRail.label": "Conversation turns",
+  "transcript.turnRail.jump": "Jump to turn {n} of {total}",
+  "transcript.turnRail.imageOnly": "(Image)",
+  "transcript.turnRail.noText": "(No text)",
+
   "transcript.msg.stopped": "Generation stopped",
   "transcript.error.detail": "Details",
   "transcript.msg.copy": "Copy text",

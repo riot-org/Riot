@@ -3005,12 +3005,19 @@ html[data-host='web'] body {
   /* 对话流、输入框、招呼页共用：列宽 ≥768 时被 720 上限吃掉，
      再窄才真正变成两侧留白。三块必须同一条，否则输入框和正文错轴。 */
   --chat-gutter: 24px;
-  /* 对话流往输入框底下多伸的一截：dock 的 8px 上内边距 + 输入框 20px 的
-     圆角。内容滚过去时是从输入框**背后**穿过去的 —— 裁切线藏在输入框
-     身后，上沿那 8px 和两个圆角里看到的都是内容。早先对话流在 dock 顶上
-     就被裁掉，内容和输入框之间横着一条页面底色，白底的组件滚到那里尤其
-     扎眼。用到它的三处（dock 的负边距、.thread-col 的底边距、回到底部的
-     位置）必须一起动：贴底时最后一条消息离输入框仍是 16px。 */
+  /* 对话流往输入区底下多伸的一截。内容滚过去时是从输入框**背后**穿过去
+     的 —— 裁切线藏在输入框身后，上沿那 8px 和两个圆角里看到的都是内容。
+     早先对话流在 dock 顶上就被裁掉，内容和输入框之间横着一条页面底色，
+     白底的组件滚到那里尤其扎眼。
+
+     这里的 28px 是输入框上面什么都没有时的值（dock 的 8px 上内边距 +
+     输入框 20px 的圆角），也是首帧的兜底。实际值由 lib/dockTuck 量出来
+     写在这个元素上：输入框上面有状态托盘时要一直伸到输入框，有提示条时
+     只到提示条，规则见那个文件。
+
+     用到它的几处（dock 的负边距、.thread-col 的底边距、回到底部的位置、
+     对话流的 scroll-padding）都读这一个变量，一起动：贴底时最后一条消息
+     离输入区最上面那一块仍是 16px。 */
   --dock-tuck: 28px;
 }
 
@@ -3170,6 +3177,11 @@ html[data-host='web'] body {
      overscroll-behavior:none，WebKit 就不再往外传，指针停在那些块上页面
      就滚不动。子层滚到头的轻微回弹是 macOS 原生行为，和 Safari 里一样。 */
   overscroll-behavior: none;
+  /* 视口最下面那一截压在输入区底下（见 .chat 的 --dock-tuck），看不见。
+     告诉浏览器别把东西滚到那里去：键盘焦点走到的消息、scrollIntoView
+     的落点都停在它上面。Transcript 自己算落点时也读这个值（glideToEl）——
+     托盘展开时这一截能有小半屏，按整个视口居中会居到托盘背后去。 */
+  scroll-padding-bottom: var(--dock-tuck, 0px);
   /* 垂直间距在 .thread-col 上，不在这：WebKit 不把滚动容器远端的
      padding 计入可滚动区域，写在这里的 padding-bottom 滚到底时会被吞掉。
      子元素自己的 padding 是它盒子的一部分，怎么都吞不掉。 */
@@ -3296,6 +3308,193 @@ html[data-host='web'] body {
 
 .jump-bottom.has-new {
   color: var(--text);
+}
+
+/* ── 轮次导航（见 components/TurnRail）──────────────
+   对话流左缘竖着的一列刻度，一轮一格（形态照 Codex 桌面端）。和「回到
+   底部」一样叠在滚动容器外面，不随内容滚。竖直方向居中在**看得见的**
+   那段对话区里：外壳的下缘伸进了输入区底下（见 .chat 的 --dock-tuck），
+   那一截让出来。
+
+   宽 30px 是刻度拉满时的长度（26px）加两边各 2px：平时刻度只有 6px，
+   但放不放得下按拉满的宽度量（见 TurnRail），鼓起来不会压到正文上。
+
+   层级压过输入区（--z-panel + 1）：靠下那几格的卡片会伸到输入框那一带，
+   不能被它盖住。这一列本身和输入框不重叠 —— 输入框是居中的 720px。
+
+   整列不接鼠标，只有刻度接：两头留白的地方底下是对话，照常能点、能滚。 */
+.turn-rail {
+  position: absolute;
+  top: 0;
+  bottom: var(--dock-tuck, 0px);
+  left: 10px;
+  width: 30px;
+  z-index: calc(var(--z-panel) + 2);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* 正文左边的留白不够宽、或对话区太矮时不画（TurnRail 量了写这个属性）。
+   没量之前也不画，所以判的是"没有 true"。visibility 而不是 display：
+   量的就是它自己的盒子，display: none 之后量不出来，再也回不来。 */
+.turn-rail:not([data-fits='true']) {
+  visibility: hidden;
+}
+
+/* 轮数多了这一列自己滚，不把格子挤矮：矮到点不中，比要滚一下更糟。 */
+.turn-rail-list {
+  /* 给格子当 offsetParent：TurnRail 按 offsetTop 把亮着的那段滚到中间。 */
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(400px, 55%);
+  overflow-y: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+}
+
+.turn-rail-list::-webkit-scrollbar {
+  display: none;
+}
+
+/* 上下还有刻度没露出来的那一头渐隐（TurnRail 按滚动位置写 data-fade）。 */
+.turn-rail-list[data-fade='top'] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px);
+  mask-image: linear-gradient(to bottom, transparent, #000 20px);
+}
+
+.turn-rail-list[data-fade='bottom'] {
+  -webkit-mask-image: linear-gradient(to top, transparent, #000 20px);
+  mask-image: linear-gradient(to top, transparent, #000 20px);
+}
+
+.turn-rail-list[data-fade='both'] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+}
+
+/* `--near`（0–1）：这一格离指针有多近，TurnRail 跟着指针写在每一格上
+   （键盘焦点走到的那一格同理）。刻度的长度和亮度都按它算。 */
+.turn-rail-list > li {
+  --near: 0;
+  display: flex;
+  height: 10px;
+}
+
+/* 刻度本身只有 2px 高，能点的是整格（30×10）：行距就是命中高度，相邻
+   两格之间没有点不中的缝。全局 button 的边框、底色、悬停底色都要脱掉。 */
+.turn-rail-tick,
+.turn-rail-tick:hover:not(:disabled) {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* 一根左对齐的短横。画的是拉满时的那一根（26px），平时横向压到 23%
+   （6px），指针靠近时按 --near 放回去 —— 只动 transform 和 opacity，
+   指针滑过去时每一帧都不重排。
+   亮度同理：从这一格平时的亮度（--tick-rest）到全亮。眼前那几轮平时亮
+   一档，这一列就是对话的缩略图，亮着的那段是视口。 */
+.turn-rail-tick > span {
+  --tick-rest: 0.28;
+  width: 26px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text);
+  transform-origin: left center;
+  transform: scaleX(calc(0.23 + 0.77 * var(--near)));
+  opacity: calc(var(--tick-rest) + (1 - var(--tick-rest)) * var(--near));
+  /* 值是跟着指针连续变的，过渡只负责把每一步抹匀，以及指针离开时收回去。
+     短一点：长了鼓起来的那个包会拖在指针后面。 */
+  transition:
+    transform var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
+}
+
+.turn-rail-tick[aria-current='true'] > span {
+  --tick-rest: 0.7;
+}
+
+/* 指针（或键盘焦点）进了这一列：眼前那几轮先退回和别的一样暗（Codex
+   同款）。这时候亮度只该说一件事 —— 指着谁；两种亮混在一起，鼓起来的
+   那个包就看不出形状了。 */
+.turn-rail-list:hover .turn-rail-tick[aria-current='true'] > span,
+.turn-rail-list:focus-within .turn-rail-tick[aria-current='true'] > span {
+  --tick-rest: 0.28;
+}
+
+/* 键盘焦点靠刻度拉长变亮加卡片表达：2px 的描边套在 30×10 的格子上是
+   一个压着上下两根刻度的方框。 */
+.turn-rail-tick:focus-visible {
+  outline: none;
+}
+
+/* 悬停卡片：这一轮问了什么、回答开头说了什么、第几轮。竖直位置由
+   TurnRail 量了写进 top（对着它的那一格，又不出对话区）。不接鼠标 ——
+   它只是预览，要跳就点刻度；接了的话还得处理指针从刻度移到卡片的那段路。 */
+.turn-rail-card {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 0;
+  width: 280px;
+  max-width: calc(100vw - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px var(--shadow-color);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+  animation: turn-rail-card-in var(--dur-1) var(--ease-out);
+}
+
+@keyframes turn-rail-card-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+
+.turn-rail-card-prompt,
+.turn-rail-card-reply {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.turn-rail-card-prompt {
+  -webkit-line-clamp: 2;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.turn-rail-card-prompt.empty {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.turn-rail-card-reply {
+  -webkit-line-clamp: 3;
+  color: var(--text-dim);
+}
+
+.turn-rail-card-foot {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 新冒出来的消息（自己发的、排队注入的、报错、提示）轻轻上浮淡入。
@@ -3903,8 +4102,12 @@ html[data-host='web'] body {
   .widget-frame,
   .next-step,
   .jump-dot,
-  .jump-dot::after {
+  .jump-dot::after,
+  .turn-rail-card {
     animation: none;
+  }
+  .turn-rail-tick > span {
+    transition: none;
   }
   .fold-live-icon {
     animation: none;
@@ -4407,12 +4610,19 @@ html[data-host='web'] body {
      查找条），不然它们会从输入框上面透出来；dock 自己的上拉菜单在这层
      里面，照旧盖过它们。 */
   z-index: calc(var(--z-panel) + 1);
-  /* dock 四周的留白不接鼠标：叠在对话流上的那 8px 里，底下的内容照常能
-     点、能滚。 */
+}
+
+/* dock 里的留白不接鼠标：叠在对话流上的那 8px、状态托盘两侧缩进出来的
+   两条，看到的都是底下的内容，照常能点、能滚。接鼠标的只有里面一块块
+   的实体。
+   :where() 把优先级压成 0：.drop-veil 也是这里的孩子，它自己的
+   pointer-events: none 得照旧赢。 */
+.composer-dock,
+.composer-dock > .composer-wrap {
   pointer-events: none;
 }
 
-.composer-dock > * {
+:where(.composer-dock > .composer-wrap) > * {
   pointer-events: auto;
 }
 
@@ -4441,19 +4651,17 @@ html[data-host='web'] body {
    圆角，底边落在输入框平直的上沿上），只有上面两个角是圆的，底边不画
    线，和输入框连成一体。margin-bottom 抵掉 .composer-wrap 的 4px 间距。
 
-   两侧各投一块页面底色（不占布局），把缩进出来的那两条 18px 垫实：对话流
-   是从输入框背后穿过去的（见 .chat 的 --dock-tuck），不垫的话内容会从
-   托盘两边露出一小截，又在托盘半腰被裁掉。垫上之后内容齐着托盘上沿
-   没进去。 */
+   缩进出来的那两条 18px 是透的：对话流从托盘和输入框背后一起穿过去，
+   一直伸到输入框的圆角底下（--dock-tuck 跟着托盘的高度走，见
+   lib/dockTuck）。`[约束]` 不要在两侧垫页面底色。试过（那时 --dock-tuck
+   是写死的，内容在托盘半腰被裁掉，垫上是为了盖住那条裁切线）：垫的那块
+   跟着托盘的圆角走，白底的组件滚到那里，托盘旁边就是一块带圆角的深色。 */
 .status-tray {
   margin: 0 18px -4px;
   border: 1px solid var(--border);
   border-bottom: none;
   border-radius: 12px 12px 0 0;
   background: var(--bg-card);
-  box-shadow:
-    -18px 0 0 var(--bg),
-    18px 0 0 var(--bg);
   font-size: 12px;
   min-width: 0;
   animation: tray-in var(--dur-3) var(--ease-out);

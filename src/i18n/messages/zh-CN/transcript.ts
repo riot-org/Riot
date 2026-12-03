@@ -31,6 +31,12 @@ export default {
   "transcript.forks.title": "从这里分出去的会话",
   "transcript.forks.count": "已分叉 {count} 次",
 
+  // 轮次导航（对话流左缘那一列刻度，见 TurnRail）
+  "transcript.turnRail.label": "对话轮次",
+  "transcript.turnRail.jump": "跳到第 {n} 轮（共 {total} 轮）",
+  "transcript.turnRail.imageOnly": "（图片）",
+  "transcript.turnRail.noText": "（没有文字）",
+
   // 消息行与悬停操作
   "transcript.msg.stopped": "已停止生成",
   /** 错误卡上展开技术细节（服务方原话、HTTP 状态）的开关。 */
