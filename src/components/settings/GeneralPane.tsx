@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   type CliStatus,
@@ -13,7 +13,7 @@ import { type MessageKey } from "../../i18n";
 import { FieldSelect } from "../FieldSelect";
 import { LOCALE_NAMES, LOCALES, isLocale, setLocaleChoice, useLocaleChoice, useT } from "../../i18n";
 import { isTheme, setThemeChoice, useThemeChoice } from "../../theme";
-import { Card, CardBlock, Group, Row } from "./layout";
+import { Card, Group, Row } from "./layout";
 
 /** 下拉里"跟随系统"那一项的值。语言代码和主题名里都不会出现，不会撞。 */
 const SYSTEM = "system";
@@ -83,26 +83,71 @@ const TOOL_USE: Record<string, MessageKey> = {
   pyright: "settings.env.tool.lsp",
 };
 
+/**
+ * 上一次的检查结果，窗口活着就留着。
+ *
+ * `[取舍]` 设置页切一次分区这个组件就重挂一次，而整套检查要起七八个
+ * 子进程、等上几秒。不留底的话每次点进「通用」都是先一屏「读取中…」、
+ * 几秒后卡片再撑高一大截。留一份底，再进来直接摆上次的结果，后台照样
+ * 重查一遍，查完哪行变了换哪行。工具那份按项目分开存 —— rust-analyzer
+ * 能不能用取决于项目的工具链。
+ */
+const lastTools = new Map<string, ToolCheck[]>();
+let lastSbx: SandboxStatus | null = null;
+let lastCli: CliStatus | null = null;
+
 function EnvironmentGroup({ activeRoot }: { activeRoot: string | null }) {
   const { t } = useT();
-  const [tools, setTools] = useState<ToolCheck[] | null>(null);
-  const [sbx, setSbx] = useState<SandboxStatus | null>(null);
-  const [cli, setCli] = useState<CliStatus | null>(null);
+  const [tools, setTools] = useState<ToolCheck[] | null>(
+    () => lastTools.get(activeRoot ?? "") ?? null,
+  );
+  const [sbx, setSbx] = useState<SandboxStatus | null>(lastSbx);
+  const [cli, setCli] = useState<CliStatus | null>(lastCli);
   const [cliError, setCliError] = useState("");
-  const [busy, setBusy] = useState(false);
+  // 挂上就查，所以起手就是 true —— 不然第一帧会把「还没查」画成「没装」。
+  const [busy, setBusy] = useState(true);
+  // 只认最后一次发起的检查：切项目、连点刷新时，晚到的旧结果不能盖掉新的。
+  const seq = useRef(0);
 
   const refresh = () => {
+    const mine = ++seq.current;
+    const live = () => seq.current === mine;
     setBusy(true);
-    void Promise.allSettled([toolchainCheck(activeRoot), sandboxStatus(), cliStatus()]).then(
-      ([a, b, c]) => {
-        setTools(a.status === "fulfilled" ? a.value : []);
-        setSbx(b.status === "fulfilled" ? b.value : null);
-        setCli(c.status === "fulfilled" ? c.value : null);
-        setBusy(false);
-      },
-    );
+    // 三项各回各的：沙箱和命令行工具是瞬间的事，不该陪着语言服务器的
+    // 试跑一起等。
+    const jobs = [
+      toolchainCheck(activeRoot).then(
+        (v) => {
+          lastTools.set(activeRoot ?? "", v);
+          if (live()) setTools(v);
+        },
+        () => {
+          if (live()) setTools((prev) => prev ?? []);
+        },
+      ),
+      sandboxStatus().then(
+        (v) => {
+          lastSbx = v;
+          if (live()) setSbx(v);
+        },
+        () => {},
+      ),
+      cliStatus().then(
+        (v) => {
+          lastCli = v;
+          if (live()) setCli(v);
+        },
+        () => {},
+      ),
+    ];
+    void Promise.all(jobs).then(() => {
+      if (live()) setBusy(false);
+    });
   };
   useEffect(refresh, [activeRoot]);
+
+  // 还没有结果、且正在查：画成「待定」，不是「没装」。
+  const sbxPending = sbx === null && busy;
 
   return (
     <Group
@@ -117,11 +162,16 @@ function EnvironmentGroup({ activeRoot }: { activeRoot: string | null }) {
     >
       <Card>
         <Row
-          title={<StatusTitle ok={!!sbx?.ready} name={t("settings.env.check.sandbox")} />}
+          title={
+            <StatusTitle
+              ok={sbxPending ? null : !!sbx?.ready}
+              name={t("settings.env.check.sandbox")}
+            />
+          }
           desc={
-            sbx === null
+            sbxPending
               ? t("settings.ext.loading")
-              : sbx.ready
+              : sbx?.ready
                 ? t("settings.env.check.sandbox.ready")
                 : t("settings.env.check.sandbox.notReady")
           }
@@ -151,7 +201,10 @@ function EnvironmentGroup({ activeRoot }: { activeRoot: string | null }) {
                 onClick={() => {
                   setCliError("");
                   void cliInstall()
-                    .then(setCli)
+                    .then((v) => {
+                      lastCli = v;
+                      setCli(v);
+                    })
                     .catch((e: unknown) => setCliError(String(e)));
                 }}
               >
@@ -161,11 +214,11 @@ function EnvironmentGroup({ activeRoot }: { activeRoot: string | null }) {
           </Row>
         ) : null}
         {tools === null ? (
-          <CardBlock>
-            <p className="hint" style={{ margin: 0 }}>
-              {t("settings.ext.loading")}
-            </p>
-          </CardBlock>
+          // 头一回还没结果：要查哪几项是定死的，先把行占好（名字 + 用途），
+          // 结果回来只补状态和版本，卡片高度不跳。
+          Object.entries(TOOL_USE).map(([id, use]) => (
+            <Row key={id} title={<StatusTitle ok={null} name={id} />} desc={t(use)} />
+          ))
         ) : (
           tools.map((c) => {
             const use = TOOL_USE[c.id];
@@ -190,10 +243,12 @@ function EnvironmentGroup({ activeRoot }: { activeRoot: string | null }) {
   );
 }
 
-function StatusTitle({ ok, name }: { ok: boolean; name: string }) {
+/** `ok` 为 `null` 是还在查：给个灰点，别让人以为没装。 */
+function StatusTitle({ ok, name }: { ok: boolean | null; name: string }) {
+  const state = ok === null ? "pending" : ok ? "ok" : "bad";
   return (
-    <span className={ok ? "env-status ok" : "env-status bad"}>
-      <span aria-hidden>{ok ? "✓" : "✗"}</span> {name}
+    <span className={`env-status ${state}`}>
+      <span aria-hidden>{ok === null ? "·" : ok ? "✓" : "✗"}</span> {name}
     </span>
   );
 }

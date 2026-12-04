@@ -17937,6 +17937,15 @@ button.app-editable:hover:not(:disabled) {
 }
 
 /* 运行环境检查：名字前一个状态符号，缺了的给一行可复制的安装命令。 */
+/* 符号定宽：从「待定」换成 ✓ / ✗ 时名字不左右挪。 */
+.env-status > span:first-child {
+  display: inline-block;
+  width: 1em;
+  text-align: center;
+}
+.env-status.pending > span:first-child {
+  color: var(--text-dim);
+}
 .env-status.ok > span:first-child {
   color: var(--ok, #3fb950);
 }
