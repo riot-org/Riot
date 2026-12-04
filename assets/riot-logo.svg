@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Riot 图标的矢量母版。assets/riot-logo.png、src/assets/riot-icon.png 和
+  src-tauri/icons/ 下的各尺寸都从这一份导出（见 scripts/gen_icon.py）。
+
+  轮廓：八个等大的圆瓣（半径 132，瓣尖距中心 412），相邻两瓣之间用一段
+  半径 44 的反向圆弧接上。整条边只由相切的圆弧组成，没有折角。瓣尖到
+  画布边留 100，对应 macOS 图标网格（1024 画布里 824 的内容区）。
+
+  R：和应用里 RiotMark（src/components/icons.tsx）同一套笔画，在 24 格
+  画布上画、整体放大。改笔画时两边一起改。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <path id="shape" d="M397.68 166.01A132 132 0 0 1 626.32 166.01A44 44 0 0 0 675.82 186.51A132 132 0 0 1 837.49 348.18A44 44 0 0 0 857.99 397.68A132 132 0 0 1 857.99 626.32A44 44 0 0 0 837.49 675.82A132 132 0 0 1 675.82 837.49A44 44 0 0 0 626.32 857.99A132 132 0 0 1 397.68 857.99A44 44 0 0 0 348.18 837.49A132 132 0 0 1 186.51 675.82A44 44 0 0 0 166.01 626.32A132 132 0 0 1 166.01 397.68A44 44 0 0 0 186.51 348.18A132 132 0 0 1 348.18 186.51A44 44 0 0 0 397.68 166.01Z"/>
+    <!-- 轮廓的"反面"：一大块矩形挖掉轮廓。错开一点再模糊，裁回轮廓里就是内阴影 / 内高光。 -->
+    <path id="hole" fill-rule="evenodd" d="M-400 -400H1424V1424H-400ZM397.68 166.01A132 132 0 0 1 626.32 166.01A44 44 0 0 0 675.82 186.51A132 132 0 0 1 837.49 348.18A44 44 0 0 0 857.99 397.68A132 132 0 0 1 857.99 626.32A44 44 0 0 0 837.49 675.82A132 132 0 0 1 675.82 837.49A44 44 0 0 0 626.32 857.99A132 132 0 0 1 397.68 857.99A44 44 0 0 0 348.18 837.49A132 132 0 0 1 186.51 675.82A44 44 0 0 0 166.01 626.32A132 132 0 0 1 166.01 397.68A44 44 0 0 0 186.51 348.18A132 132 0 0 1 348.18 186.51A44 44 0 0 0 397.68 166.01Z"/>
+    <clipPath id="clip"><use href="#shape"/></clipPath>
+    <radialGradient id="body" cx="0.36" cy="0.28" r="0.85">
+      <stop offset="0" stop-color="#4b4e5a"/>
+      <stop offset="0.55" stop-color="#2b2d35"/>
+      <stop offset="1" stop-color="#17181d"/>
+    </radialGradient>
+    <filter id="blur-shade" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="34"/>
+    </filter>
+    <filter id="blur-light" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+    <filter id="glyph-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="7"/>
+      <feOffset dy="6"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <use href="#shape" fill="url(#body)"/>
+  <!-- 鼓起来的感觉：右下压暗、左上提亮，都裁在轮廓里，所以边缘本身始终是那条干净的弧。 -->
+  <g clip-path="url(#clip)">
+    <use href="#hole" fill="#000" opacity="0.62" transform="translate(-26 -40)" filter="url(#blur-shade)"/>
+    <use href="#hole" fill="#fff" opacity="0.30" transform="translate(22 30)" filter="url(#blur-light)"/>
+  </g>
+
+  <!-- 24 格画布上的 R，字高 15.6 格放大到 388px，笔画 54px。 -->
+  <g transform="translate(512 512) scale(24.8718) translate(-12 -12)"
+     fill="none" stroke="#fff" stroke-width="2.1711" stroke-linecap="round" stroke-linejoin="round"
+     filter="url(#glyph-shadow)">
+    <path d="M7.4 19.8V4.2h5a4.2 4.2 0 0 1 0 8.4h-5"/>
+    <path d="M11.6 12.6l5 4.9-2.7 2.3"/>
+  </g>
+</svg>
