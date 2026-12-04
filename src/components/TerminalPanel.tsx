@@ -1112,9 +1112,9 @@ function settleRun(inst: Inst, exitCode: number | null) {
  * 5000 行回滚缓冲」外加一次 termResize IPC（宿主 ioctl TIOCSWINSZ、
  * 给 shell 发 SIGWINCH）—— 十几帧连着做，动画整个卡住。拖分隔线同理。
  *
- * 代价是变形期间画面按旧列数停一拍。取舍和 BrowserPanel 的
- * RESIZE_QUIET_MS 一样，值更小：终端慢半拍看得出来，而它的一帧比
- * 浏览器视口便宜。
+ * 代价是变形期间画面按旧列数停一拍。BrowserPanel 的视口同步是节流
+ * （拖动中也跟着发，见它的 RESIZE_GAP_MS）；这里仍是防抖，因为一次 fit
+ * 要重排整个回滚缓冲。
  */
 const FIT_QUIET_MS = 80;
 

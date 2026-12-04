@@ -225,12 +225,18 @@ export function BrowserPanel({
 
     let timer: number | undefined;
     let last = "";
-    const push = () => {
+    /** 上一条尺寸还没回来。期间又变了只记一笔（stale），回来再发最新的。 */
+    let busy = false;
+    let stale = false;
+    let sentAt = 0;
+    let alive = true;
+    /** 量一次、有变化就上报。没什么可报的（太小、和上次一样）返回 null。 */
+    const push = (): Promise<void> | null => {
       const vw = view.clientWidth;
       const vh = view.clientHeight;
       // 刚挂上还没布局时量到的是 0。0 尺寸的视口在 CEF 那边等同于"看不见"，
       // 从此不再出帧 —— 画面会停在最后一帧，而且不报错。
-      if (vw < MIN_VIEWPORT || vh < MIN_VIEWPORT) return;
+      if (vw < MIN_VIEWPORT || vh < MIN_VIEWPORT) return null;
       const scale = window.devicePixelRatio || 1;
       const web = viewMode === "web";
       const width = web ? WEB_WIDTH : vw;
@@ -245,19 +251,49 @@ export function BrowserPanel({
       // 再上报，而宿主的推流上限和渲染密度都是按画面区算的，会一直停在
       // 旧面板的值上（拖宽了糊，拖窄了白渲染）。自适应模式下两组数相等。
       const key = `${width}x${height}@${scale}/${vw}x${vh}`;
-      if (key === last) return;
+      if (key === last) return null;
       last = key;
-      void browserResize(sessionId, width, height, scale, vw, vh).catch(() => {});
+      return browserResize(sessionId, width, height, scale, vw, vh).catch(() => {});
     };
 
-    // 防抖。拖窗口时 ResizeObserver 每帧都回调，每次都让页面重排一遍的话，
-    // 拖动过程中画面整个卡住。
-    const later = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(push, RESIZE_QUIET_MS);
+    // 节流，不是防抖。拖分隔线 / 拖窗口时 ResizeObserver 每帧都回调：
+    // - 防抖（等尺寸停稳再报）的话，拖动全程一条都发不出去，页面要到松手
+    //   才跟上，中间一直是旧尺寸的帧缩在画面区里、两边留空；
+    // - 每帧都报的话，页面一直在重排，画面反而整个卡住。
+    // 所以是"起手立发、拖动中按固定间隔发最新值、停下再补一条"。
+    //
+    // `[约束]` 同一时刻只许一条在路上（busy）。每条尺寸在宿主那边是一次
+    // 重排外加重开推流，页面重的时候一条要几十毫秒 —— 不等它回来就接着
+    // 发，命令会在宿主那头排起队，画面对手上动作的延迟一路涨，松手之后
+    // 还要把攒下的旧尺寸挨个过一遍。回来之后直接量最新的，中间的全跳过。
+    const sync = () => {
+      if (busy) {
+        stale = true;
+        return;
+      }
+      const wait = sentAt + RESIZE_GAP_MS - performance.now();
+      if (wait > 0) {
+        // 已经约了就不再约：到点时 push 现量，拿到的本来就是最新尺寸。
+        timer ??= window.setTimeout(() => {
+          timer = undefined;
+          sync();
+        }, wait);
+        return;
+      }
+      const sent = push();
+      if (!sent) return;
+      busy = true;
+      sentAt = performance.now();
+      void sent.then(() => {
+        busy = false;
+        if (alive && stale) {
+          stale = false;
+          sync();
+        }
+      });
     };
 
-    const observer = new ResizeObserver(later);
+    const observer = new ResizeObserver(sync);
     observer.observe(view);
 
     // 窗口从外接屏拖回内置屏时，CSS 尺寸一点没变，只有密度变了 ——
@@ -268,7 +304,7 @@ export function BrowserPanel({
     // 的值。不重挂的话，1.5 换到 3 这种两头都不等于 X 的跳变一声不响。
     let media: MediaQueryList | null = null;
     const onDensity = () => {
-      later();
+      sync();
       watchDensity();
     };
     const watchDensity = () => {
@@ -278,9 +314,10 @@ export function BrowserPanel({
     };
     watchDensity();
 
-    push();
+    sync();
 
     return () => {
+      alive = false;
       observer.disconnect();
       media?.removeEventListener("change", onDensity);
       window.clearTimeout(timer);
@@ -940,8 +977,15 @@ export function BrowserPanel({
 /** 小于这个尺寸不同步 —— 那种尺寸下的页面没法看，而且 0 会让 CEF 停止出帧。 */
 const MIN_VIEWPORT = 80;
 
-/** 尺寸稳定多久之后才同步。拖动过程中每一帧都发的话，页面会一直在重排。 */
-const RESIZE_QUIET_MS = 120;
+/**
+ * 连续变形（拖分隔线、拖窗口）时两次尺寸同步的最小间隔。
+ *
+ * `[取舍]` 约 30 次/秒，推流上限（60 帧）的一半。一条尺寸是整页重排外加
+ * 重开推流，比出一帧贵得多，没必要帧帧都报；这个间隔下每秒拖 500px 时
+ * 相邻两次差 16px 左右。页面重排跟不上这个节奏时不靠它兜底：同一时刻只有
+ * 一条在路上（见 sync 的 busy），实际频率会自己降到页面跟得上的档位。
+ */
+const RESIZE_GAP_MS = 32;
 
 /**
  * 手指移动多少 CSS 像素之前仍算点按，不当滚动。手指落下时天然会抖一两个
