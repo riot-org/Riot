@@ -28,13 +28,20 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 async fn run(program: &str, args: &[&str], cwd: &Path) -> Option<(bool, String)> {
     let path = servers::which(program)?;
-    let out = tokio::process::Command::new(path)
-        .args(args)
+    let mut cmd = tokio::process::Command::new(path);
+    cmd.args(args)
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(PROBE_TIMEOUT, out).await.ok()?.ok()?;
+        .kill_on_drop(true);
+    // Windows:不带 CREATE_NO_WINDOW 的话，打包后的 GUI 主程序每探一个
+    // 程序就闪一个黑色控制台窗（git / gh / node 并行探，一次闪好几个）。
+    // 理由的完整版见 riot-runtime 的命令执行器。
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let out = tokio::time::timeout(PROBE_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     let text = String::from_utf8_lossy(if out.stdout.is_empty() {
         &out.stderr
     } else {
