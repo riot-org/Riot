@@ -1718,11 +1718,44 @@ export interface UpdateInfo {
   /** 当前平台的安装包，没有就给 Release 页。 */
   url: string;
   newer: boolean;
+  /**
+   * 宿主能不能在应用里直接装（updateDownload + updateInstall）。只有桌面
+   * 正式版是 true；网页版和 dev 构建是 false，只能去 `url` 手动下。
+   */
+  canInstall: boolean;
 }
 
 export function checkUpdate(): Promise<UpdateInfo> {
   // 走网络（GitHub Release）。
   return invoke<UpdateInfo>("check_update", undefined, T_SLOW);
+}
+
+/** 应用内下载的进度。`total` 是响应头给的总字节数，没给就是 null。 */
+export interface UpdateDownloadProgress {
+  received: number;
+  total: number | null;
+}
+
+/**
+ * 在应用里下载新版本并验签，回下到的版本号。下完留在宿主内存里，不会
+ * 自己安装 —— 等 updateInstall。只在 `UpdateInfo.canInstall` 为 true 时可用。
+ */
+export function updateDownload(
+  onProgress: (p: UpdateDownloadProgress) => void,
+): Promise<string> {
+  const channel: HostChannel<UpdateDownloadProgress> = transport.channel<UpdateDownloadProgress>();
+  channel.onmessage = onProgress;
+  // 不设期限：一百多 MB，慢网上要很久。卡没卡看进度。
+  return invoke<string>("update_download", { onProgress: channel }, NO_DEADLINE);
+}
+
+/**
+ * 把 updateDownload 下好的那份装上并重启应用。成功的话应用随即重启，
+ * 这个 Promise 之后的代码多半来不及跑；reject 才是需要处理的情况。
+ */
+export function updateInstall(): Promise<void> {
+  // 解包几百 MB，macOS 上还可能停在系统的管理员授权框上等用户。
+  return invoke("update_install", undefined, NO_DEADLINE);
 }
 
 export function getConfig(): Promise<ConfigStatus> {

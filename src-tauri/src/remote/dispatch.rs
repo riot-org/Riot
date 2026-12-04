@@ -20,6 +20,9 @@
 //! - `notify`：系统通知要弹在远端用户手里的设备上（浏览器里前端自己走
 //!   Notification API），宿主机上弹一条没人看，空操作。
 //! - `native_labels`：宿主机托盘和菜单的文案跟桌面窗口的语言走，空操作。
+//! - `update_download` / `update_install`：换的是宿主机上那份应用、还会把它
+//!   重启，远端的人不该能触发，报错。`check_update` 照常回答，只是
+//!   `canInstall` 恒为 false，网页版因此只给「去下载」。
 //! - 带观看者的六条（订阅、终端、浏览器面板）：把连接号当观看者传进去。
 
 use serde::Serialize;
@@ -440,7 +443,11 @@ pub async fn dispatch(
         "native_labels" => val(()),
         // 通知该弹在远端用户的设备上，不是宿主机（见模块说明）。
         "notify" => val(()),
-        "check_update" => ok(crate::update::check(&host.version).await),
+        // 远端只看「有没有新版、去哪下」。应用内安装换的是宿主机上那份应用，
+        // 还会把它重启 —— 不该由不在机器前的人触发（见模块说明）。
+        "check_update" => ok(crate::update::check(&host.version, false).await),
+        "update_download" => Err(ui_error!("host.update.unavailable")),
+        "update_install" => Err(ui_error!("host.update.unavailable")),
         "mcp_status" => ok(crate::mcp_status(st).await),
         "mcp_restart" => ok(crate::mcp_restart(st, a.take("serverId")?).await),
         "mcp_export_json" => ok(crate::mcp_export_json(st).await),

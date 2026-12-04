@@ -68,5 +68,12 @@
         "installerIcon": "icons/icon.ico"
       }
     }
+  },
+
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQyN0I5RjY0MDFDN0Q0RjQKUldUMDFNY0JaSjk3UXBlU1JkcUZiUFQ3WDA4NlQ2cnMxZU9XcmgwSFExUTZYNXFBNTg4Nzc0U2wK",
+      "endpoints": ["https://github.com/riot-org/Riot/releases/latest/download/latest.json"]
+    }
   }
 }

@@ -25,6 +25,7 @@ import {
   SlidersIcon,
   TerminalIcon,
 } from "./settings/navIcons";
+import type { AppUpdateControls } from "../hooks/useAppUpdate";
 import { type MessageKey, useT } from "../i18n";
 import { AboutPane } from "./settings/AboutPane";
 import { CommandsPane } from "./settings/CommandsPane";
@@ -55,6 +56,8 @@ interface Props {
   update: UpdateInfo | null;
   updateChecking: boolean;
   updateError: string | null;
+  /** 应用内安装的状态和两个动作（下载、重启安装），原样交给关于页。 */
+  updateControls: AppUpdateControls;
   onCheckUpdate: () => void;
   /** 「设置 → 通用」里重新打开引导页。 */
   onOpenOnboarding: () => void;
@@ -158,6 +161,7 @@ export function Settings({
   update,
   updateChecking,
   updateError,
+  updateControls,
   onCheckUpdate,
   navWidth,
   onOpenOnboarding,
@@ -351,6 +355,7 @@ export function Settings({
                   update={update}
                   checking={updateChecking}
                   error={updateError}
+                  controls={updateControls}
                   onCheck={onCheckUpdate}
                 />
               ) : null}

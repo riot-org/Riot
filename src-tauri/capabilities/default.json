@@ -35,6 +35,8 @@
     "allow-app-version",
     "allow-set-appearance",
     "allow-check-update",
+    "allow-update-download",
+    "allow-update-install",
     "allow-native-labels",
     "allow-notify",
     "allow-set-config",

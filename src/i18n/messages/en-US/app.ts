@@ -11,6 +11,16 @@ export default {
 
   "app.update.released": "Riot {version} is out",
   "app.update.download": "Download",
+  "app.update.install": "Download update",
+  "app.update.downloading": "Downloading Riot {version}…",
+  "app.update.downloadingPercent": "Downloading Riot {version}… {percent}%",
+  "app.update.downloadingShort": "Downloading…",
+  "app.update.downloadingShortPercent": "Downloading {percent}%",
+  "app.update.ready": "Riot {version} is downloaded. Restart to finish updating.",
+  "app.update.restart": "Restart and install",
+  "app.update.installing": "Installing Riot {version}. Restarting shortly…",
+  "app.update.installingShort": "Installing…",
+  "app.update.failed": "Couldn't update automatically. You can download and install it manually.",
 
   "app.menu.about": "About Riot",
   "app.menu.checkUpdate": "Check for Updates…",

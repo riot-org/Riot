@@ -80,6 +80,10 @@ export default {
   "host.apps.serverStart": "앱의 백그라운드 서비스를 시작하지 못했습니다.",
   "host.apps.serverSandbox": "명령 격리가 켜져 있지만 이 기기에서 지금 샌드박스를 쓸 수 없어 앱의 백그라운드 서비스를 샌드박스 밖에서 실행하지 않습니다. 설정에서 격리 상태를 확인하세요.",
   "host.update.failed": "업데이트 확인에 실패했습니다.",
+  "host.update.unavailable": "여기서는 바로 업데이트할 수 없습니다. 직접 다운로드하여 설치하세요.",
+  "host.update.busy": "업데이트를 이미 다운로드하고 있습니다.",
+  "host.update.downloadFailed": "업데이트를 다운로드하지 못했습니다.",
+  "host.update.installFailed": "업데이트를 설치하지 못했습니다.",
   "host.sandbox.installFailed": "명령 격리 설치에 실패했습니다.",
   "host.sandbox.uninstallFailed": "명령 격리 제거에 실패했습니다.",
   "host.preview.outOfScope":

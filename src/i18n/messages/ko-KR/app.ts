@@ -11,6 +11,16 @@ export default {
 
   "app.update.released": "Riot {version}이(가) 출시되었습니다",
   "app.update.download": "다운로드",
+  "app.update.install": "업데이트 다운로드",
+  "app.update.downloading": "Riot {version} 다운로드 중…",
+  "app.update.downloadingPercent": "Riot {version} 다운로드 중… {percent}%",
+  "app.update.downloadingShort": "다운로드 중…",
+  "app.update.downloadingShortPercent": "다운로드 중 {percent}%",
+  "app.update.ready": "Riot {version}을(를) 다운로드했습니다. 다시 시작하면 적용됩니다",
+  "app.update.restart": "다시 시작하고 설치",
+  "app.update.installing": "Riot {version} 설치 중입니다. 곧 다시 시작됩니다…",
+  "app.update.installingShort": "설치 중…",
+  "app.update.failed": "자동 업데이트에 실패했습니다. 직접 다운로드하여 설치할 수 있습니다",
 
   "app.menu.about": "Riot에 관하여",
   "app.menu.checkUpdate": "업데이트 확인…",

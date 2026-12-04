@@ -12,6 +12,16 @@ export default {
 
   "app.update.released": "Riot {version} 已发布",
   "app.update.download": "去下载",
+  "app.update.install": "下载更新",
+  "app.update.downloading": "正在下载 Riot {version}…",
+  "app.update.downloadingPercent": "正在下载 Riot {version}… {percent}%",
+  "app.update.downloadingShort": "下载中…",
+  "app.update.downloadingShortPercent": "下载中 {percent}%",
+  "app.update.ready": "Riot {version} 已下载，重启后生效",
+  "app.update.restart": "重启并安装",
+  "app.update.installing": "正在安装 Riot {version}，马上重启…",
+  "app.update.installingShort": "正在安装…",
+  "app.update.failed": "没能自动更新，可以手动下载安装",
 
   "app.menu.about": "关于 Riot",
   "app.menu.checkUpdate": "检查更新…",

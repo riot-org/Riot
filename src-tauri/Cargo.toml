@@ -39,6 +39,7 @@ desktop = [
   "dep:tauri-plugin-opener",
   "dep:tauri-plugin-single-instance",
   "dep:tauri-plugin-notification",
+  "dep:tauri-plugin-updater",
 ]
 
 [build-dependencies]
@@ -66,6 +67,11 @@ tauri-plugin-opener = { version = "2.5", optional = true }
 # Windows 上双击几次就是几个进程；macOS 的 .app 本来就不会被 Finder 开第二份，
 # 但 `open -n` 可以。只在 release 里注册，见 lib.rs 的 run()。
 tauri-plugin-single-instance = { version = "2.4", optional = true }
+# 应用内更新：下载新版、验签、替换、重启（见 src/update.rs 的 install）。
+# 清单和签名由发版流程生成，见 .github/workflows/release.yml。
+# 上限卡在 2.13 之前：2.13 起要求 tauri 2.12+，cargo 会顺手把 wry / tao /
+# 托盘整个栈一起带上去。升 Tauri 的时候再把上限放开。
+tauri-plugin-updater = { version = ">=2.12, <2.13", optional = true }
 
 anyhow.workspace = true
 async-trait.workspace = true

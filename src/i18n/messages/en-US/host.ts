@@ -80,6 +80,10 @@ export default {
   "host.apps.serverStart": "The app’s background service didn’t start.",
   "host.apps.serverSandbox": "Command isolation is on, but the sandbox isn’t available on this machine right now, so the app’s background service won’t run outside it. Check isolation status in Settings.",
   "host.update.failed": "Update check failed.",
+  "host.update.unavailable": "Can't update directly here. Download and install it manually.",
+  "host.update.busy": "An update is already downloading.",
+  "host.update.downloadFailed": "Couldn't download the update.",
+  "host.update.installFailed": "Couldn't install the update.",
   "host.sandbox.installFailed": "Failed to install command isolation.",
   "host.sandbox.uninstallFailed": "Failed to uninstall command isolation.",
   "host.preview.outOfScope":

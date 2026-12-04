@@ -82,6 +82,10 @@ export default {
   "host.apps.serverStart": "应用的后台服务没起来。",
   "host.apps.serverSandbox": "命令隔离开着，但这台机器上的沙箱现在用不了，应用的后台服务不会在沙箱外运行。可以在设置里查看隔离状态。",
   "host.update.failed": "检查更新失败。",
+  "host.update.unavailable": "这里不能直接更新，请手动下载安装。",
+  "host.update.busy": "已经在下载更新了。",
+  "host.update.downloadFailed": "更新下载失败。",
+  "host.update.installFailed": "更新安装失败。",
   "host.sandbox.installFailed": "命令隔离安装失败。",
   "host.sandbox.uninstallFailed": "命令隔离卸载失败。",
   "host.preview.outOfScope":

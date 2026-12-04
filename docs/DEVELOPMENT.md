@@ -115,6 +115,22 @@ pnpm tauri build
 
 正式安装包和服务器镜像由 `.github/workflows/release.yml` 出：推 `Riot_<版本>` tag（或在 Actions 里手动跑 Release），先建一份 draft Release，macOS / Windows 安装包挂上去，Linux x86_64 / arm64 镜像推到 `ghcr.io/<owner>/riot-server:<版本>`，全部成功后才发布。
 
+## 应用内更新
+
+桌面正式版能在应用里把自己换成新版：顶部横条或「设置 → 关于」里点「下载更新」，下完（验过签）再点「重启并安装」。实现在 `src-tauri/src/update.rs`，用的是 Tauri 的 updater 插件；dev 构建和网页版没有这条路，只给「去下载」。
+
+发版流程在 Release 上多挂三样东西，应用读的是 `releases/latest/download/latest.json`：
+
+| 资产 | 作用 |
+| --- | --- |
+| `Riot_<版本>_aarch64.app.tar.gz` + `.sig` | macOS 的更新包和签名 |
+| `Riot_<版本>_x64-setup.exe.sig` | Windows 安装包的签名（更新包就是安装包本身） |
+| `latest.json` | 清单：各平台更新包的地址和签名，由 `scripts/updater-manifest.py` 生成 |
+
+- **签名密钥**：公钥在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`；私钥和密码在仓库 Secrets（`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。这把私钥不能丢、也不能换 —— 已经装出去的应用只认这一把公钥，换了之后它们再也收不到应用内更新。
+- **本地打包不出更新包**：`createUpdaterArtifacts` 不在 `tauri.conf.json` 里，发版时才用 `--config src-tauri/tauri.updater.conf.json` 打开，所以没有私钥的机器上 `pnpm tauri build` 照常能用。
+- **清单脚本可以本地试**：`scripts/updater-manifest.py --repo riot-org/Riot --tag Riot_1.2.3 --version 1.2.3 --assets-dir <目录>`，不碰 GitHub，结果打到标准输出。
+
 ## 仓库分层
 
 ```

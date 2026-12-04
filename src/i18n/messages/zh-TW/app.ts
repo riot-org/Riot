@@ -11,6 +11,16 @@ export default {
 
   "app.update.released": "Riot {version} 已發布",
   "app.update.download": "前往下載",
+  "app.update.install": "下載更新",
+  "app.update.downloading": "正在下載 Riot {version}…",
+  "app.update.downloadingPercent": "正在下載 Riot {version}… {percent}%",
+  "app.update.downloadingShort": "下載中…",
+  "app.update.downloadingShortPercent": "下載中 {percent}%",
+  "app.update.ready": "Riot {version} 已下載，重新啟動後生效",
+  "app.update.restart": "重新啟動並安裝",
+  "app.update.installing": "正在安裝 Riot {version}，即將重新啟動…",
+  "app.update.installingShort": "正在安裝…",
+  "app.update.failed": "無法自動更新，可以手動下載安裝",
 
   "app.menu.about": "關於 Riot",
   "app.menu.checkUpdate": "檢查更新…",

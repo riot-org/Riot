@@ -11,6 +11,16 @@ export default {
 
   "app.update.released": "Riot {version} が公開されました",
   "app.update.download": "ダウンロード",
+  "app.update.install": "アップデートをダウンロード",
+  "app.update.downloading": "Riot {version} をダウンロード中…",
+  "app.update.downloadingPercent": "Riot {version} をダウンロード中… {percent}%",
+  "app.update.downloadingShort": "ダウンロード中…",
+  "app.update.downloadingShortPercent": "ダウンロード中 {percent}%",
+  "app.update.ready": "Riot {version} をダウンロードしました。再起動すると適用されます",
+  "app.update.restart": "再起動してインストール",
+  "app.update.installing": "Riot {version} をインストール中です。まもなく再起動します…",
+  "app.update.installingShort": "インストール中…",
+  "app.update.failed": "自動アップデートに失敗しました。手動でダウンロードしてインストールできます",
 
   "app.menu.about": "Riot について",
   "app.menu.checkUpdate": "アップデートを確認…",

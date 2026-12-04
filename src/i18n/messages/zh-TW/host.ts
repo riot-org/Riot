@@ -80,6 +80,10 @@ export default {
   "host.apps.serverStart": "應用的背景服務沒有啟動。",
   "host.apps.serverSandbox": "命令隔離開著，但這台機器上的沙箱目前無法使用，應用的背景服務不會在沙箱外執行。可以在設定裡查看隔離狀態。",
   "host.update.failed": "檢查更新失敗。",
+  "host.update.unavailable": "這裡無法直接更新，請手動下載安裝。",
+  "host.update.busy": "已經在下載更新了。",
+  "host.update.downloadFailed": "更新下載失敗。",
+  "host.update.installFailed": "更新安裝失敗。",
   "host.sandbox.installFailed": "命令隔離安裝失敗。",
   "host.sandbox.uninstallFailed": "命令隔離解除安裝失敗。",
   "host.preview.outOfScope":

@@ -80,6 +80,10 @@ export default {
   "host.apps.serverStart": "アプリのバックグラウンドサービスを起動できませんでした。",
   "host.apps.serverSandbox": "コマンドの隔離がオンですが、この端末ではいまサンドボックスを使えないため、アプリのバックグラウンドサービスはサンドボックスの外では動かしません。設定で隔離の状態を確認できます。",
   "host.update.failed": "更新の確認に失敗しました。",
+  "host.update.unavailable": "ここでは直接アップデートできません。手動でダウンロードしてインストールしてください。",
+  "host.update.busy": "アップデートはすでにダウンロード中です。",
+  "host.update.downloadFailed": "アップデートのダウンロードに失敗しました。",
+  "host.update.installFailed": "アップデートのインストールに失敗しました。",
   "host.sandbox.installFailed": "コマンド分離のインストールに失敗しました。",
   "host.sandbox.uninstallFailed": "コマンド分離のアンインストールに失敗しました。",
   "host.preview.outOfScope":

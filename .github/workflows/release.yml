@@ -18,6 +18,16 @@
 #   ghcr.io/<owner>/riot-server:latest       只在推 tag 正式发版时更新
 # GHCR 上的包第一次推上去默认是私有的，要公开得去包设置里改一次。
 #
+# 应用内更新（src-tauri/src/update.rs）靠同一份 Release 上的三样东西：
+#   Riot_<ver>_aarch64.app.tar.gz(.sig)   macOS 的更新包和签名
+#   Riot_<ver>_x64-setup.exe.sig          Windows 安装包的签名（包就是安装包本身）
+#   latest.json                           清单，应用读 releases/latest/download/latest.json
+# 签名用的是 Tauri updater 的密钥（和 Apple 证书无关），在仓库 Secrets 里：
+# TAURI_SIGNING_PRIVATE_KEY、TAURI_SIGNING_PRIVATE_KEY_PASSWORD。公钥在
+# src-tauri/tauri.conf.json 的 plugins.updater.pubkey。
+# `[约束]` 这把私钥不能丢、也不能换：已经装出去的应用只认这一把公钥，换了
+# 之后它们验不过新包的签名，再也收不到应用内更新，只能让用户手动重装一次。
+#
 # 未配置 Apple 证书时 macOS 仍能打出 dmg，只是没签名，别人要右键打开。
 # 需要公证时在仓库 Secrets 里加 APPLE_CERTIFICATE（p12 的 base64）、
 # APPLE_CERTIFICATE_PASSWORD、APPLE_ID、APPLE_PASSWORD、APPLE_TEAM_ID。
@@ -66,6 +76,7 @@ jobs:
           body="$(printf '%s\n' \
             'macOS：`Riot_*_aarch64.dmg`（Apple Silicon）' \
             'Windows：`Riot_*_x64-setup.exe`' \
+            '`.app.tar.gz`、`.sig`、`latest.json` 是应用内更新用的文件，不需要手动下载。' \
             "Linux 服务器（无界面，网页访问）：\`docker pull ghcr.io/${IMAGE_OWNER,,}/riot-server:${version}\`（x86_64 / arm64）")"
 
           # 草稿必须扫列表。同一 tag 若已经拆成多份，拿资产最多的那份。
@@ -247,7 +258,15 @@ jobs:
           # Windows runner 16GB，默认上限本就够，写在这里只是让两个平台一致。
           # beforeBuildCommand 里的 `pnpm build` 继承这个变量。
           NODE_OPTIONS: --max-old-space-size=4096
+          # 给更新包签名（见文件头）。没配的话这一步会在打完包之后失败：
+          # createUpdaterArtifacts 开着而没有私钥，Tauri CLI 直接报错 —— 宁可
+          # 红，也不发一个装了之后再也更新不了的版本。
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          # 更新包只在发版时出。createUpdaterArtifacts 不写进 tauri.conf.json：
+          # 它一开，没有私钥的机器上 `pnpm tauri build` 就打不成包了。
+          args: --config src-tauri/tauri.updater.conf.json
           # 只上传，不再各自建 Release。
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: Riot___VERSION__
@@ -255,8 +274,11 @@ jobs:
           # 先建的是 draft；按 tag 复用已有草稿时也必须是 true。
           releaseDraft: true
           prerelease: false
+          # 清单不让它出：它写的是 api.github.com 的地址（有匿名限流），而且两个
+          # 平台各传各的会互相盖。等两边都传完由 updater-manifest 统一出一份。
           uploadUpdaterJson: false
-          uploadUpdaterSignatures: false
+          # 签名要传：updater-manifest 从 Release 资产里读它们。
+          uploadUpdaterSignatures: true
           uploadWorkflowArtifacts: true
           tauriScript: pnpm tauri
           retryAttempts: 2
@@ -338,9 +360,31 @@ jobs:
             "${IMAGE}:${VERSION}-amd64" "${IMAGE}:${VERSION}-arm64"
           docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
+  # 应用内更新的清单。两个平台的更新包和签名都挂上之后才能出，所以单独一个
+  # job 排在 bundle 后面；手动跑（草稿）也出，这样草稿点了发布就是完整的。
+  # 少一个平台就失败、不放行发布：清单里没有的平台，那边的用户点了「下载更新」
+  # 只会看到一次失败。
+  updater-manifest:
+    needs: [create-release, bundle]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          python3 scripts/updater-manifest.py \
+            --repo "${{ github.repository }}" \
+            --release-id "${{ needs.create-release.outputs.release_id }}" \
+            --tag "Riot_${version}" \
+            --version "${version}" \
+            --require darwin-aarch64 \
+            --require windows-x86_64
+
   # 推 tag 两边都挂上再转正。手动跑保持 draft，核对资产后再点发布。
   publish:
-    needs: [create-release, bundle, server-image-manifest]
+    needs: [create-release, bundle, server-image-manifest, updater-manifest]
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:

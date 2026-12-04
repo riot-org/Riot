@@ -7,6 +7,7 @@ import {
   openInBrowser,
   revealInFinder,
 } from "../../bridge";
+import { type AppUpdateControls, useDownloadPercent } from "../../hooks/useAppUpdate";
 import { type MessageKey, useT } from "../../i18n";
 import { Card, CardBlock, Group, Row } from "./layout";
 import { revealInFileManagerLabel } from "../../lib/platform";
@@ -23,6 +24,7 @@ export function AboutPane({
   update,
   checking,
   error,
+  controls,
   onCheck,
 }: {
   status: ConfigStatus;
@@ -30,11 +32,29 @@ export function AboutPane({
   update: UpdateInfo | null;
   checking: boolean;
   error: string | null;
+  /** 应用内安装：走到哪一步、该给哪个按钮、下载和重启安装两个动作。 */
+  controls: AppUpdateControls;
   onCheck: () => void;
 }) {
   const { t, tx } = useT();
+  const { install, action, download, restart } = controls;
+  const percent = useDownloadPercent();
   const configDir = status.configPath.replace(/\/[^/]*$/, "");
-  const statusKind = checking
+  // 应用内安装一旦动起来（下好了、正在装、没装成），状态行说的是它，不再是
+  // 「检查」的结果 —— 那时再显示「有新版本」或者一条查询报错都是答非所问。
+  const installStatus =
+    install.phase === "ready"
+      ? { kind: "new", text: t("app.update.ready", { version: install.version }), title: undefined }
+      : install.phase === "installing"
+        ? {
+            kind: "pending",
+            text: t("app.update.installing", { version: install.version }),
+            title: undefined,
+          }
+        : install.phase === "failed"
+          ? { kind: "err", text: t("app.update.failed"), title: install.error }
+          : null;
+  const checkKind = checking
     ? "pending"
     : error
       ? "err"
@@ -43,16 +63,19 @@ export function AboutPane({
         : update
           ? "ok"
           : null;
-  const statusText =
-    statusKind === "pending"
+  const checkText =
+    checkKind === "pending"
       ? t("settings.about.checkingStatus")
-      : statusKind === "err"
+      : checkKind === "err"
         ? t(friendlyUpdateError(error ?? ""))
-        : statusKind === "new"
+        : checkKind === "new"
           ? t("settings.about.newer", { version: update?.latest ?? "" })
-          : statusKind === "ok"
+          : checkKind === "ok"
             ? t("settings.about.upToDate")
             : null;
+  const statusKind = installStatus?.kind ?? checkKind;
+  const statusText = installStatus?.text ?? checkText;
+  const statusTitle = installStatus ? installStatus.title : (error ?? undefined);
 
   return (
     <>
@@ -74,15 +97,33 @@ export function AboutPane({
                 <button disabled={checking} onClick={onCheck}>
                   {checking ? t("settings.about.checking") : t("settings.about.check")}
                 </button>
-                {update?.newer ? (
+                {action === "external" && update ? (
                   <button className="primary" onClick={() => void openInBrowser(update.url)}>
                     {t("settings.about.download")}
+                  </button>
+                ) : action === "download" ? (
+                  <button className="primary" onClick={() => void download()}>
+                    {t("app.update.install")}
+                  </button>
+                ) : action === "downloading" ? (
+                  <button className="primary" disabled>
+                    {percent === null
+                      ? t("app.update.downloadingShort")
+                      : t("app.update.downloadingShortPercent", { percent: String(percent) })}
+                  </button>
+                ) : action === "restart" ? (
+                  <button className="primary" onClick={() => void restart()}>
+                    {t("app.update.restart")}
+                  </button>
+                ) : action === "installing" ? (
+                  <button className="primary" disabled>
+                    {t("app.update.installingShort")}
                   </button>
                 ) : null}
               </div>
             </div>
             {statusText ? (
-              <p className={`about-status ${statusKind ?? ""}`} title={error ?? undefined}>
+              <p className={`about-status ${statusKind ?? ""}`} title={statusTitle}>
                 {statusText}
               </p>
             ) : null}

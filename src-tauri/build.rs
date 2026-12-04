@@ -30,6 +30,8 @@ const COMMANDS: &[&str] = &[
     "app_version",
     "set_appearance",
     "check_update",
+    "update_download",
+    "update_install",
     "native_labels",
     "notify",
     "set_config",

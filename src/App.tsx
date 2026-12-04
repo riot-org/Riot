@@ -84,6 +84,7 @@ import { Onboarding, onboardingSkipped } from "./components/Onboarding";
 import { SubagentPanel } from "./components/SubagentPanel";
 import { closeSessionTerminals, TerminalPanel } from "./components/TerminalPanel";
 import { forgetSession } from "./hooks/useSession";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { useAppUpdate } from "./hooks/useAppUpdate";
 import { usePanelLayout } from "./hooks/usePanelLayout";
 import { useSchedules } from "./hooks/useSchedules";
@@ -2273,20 +2274,7 @@ export function App() {
         )}
 
         {updateNotice ? (
-          <div className="update-banner" role="status">
-            <span>{t("app.update.released", { version: updateNotice.latest ?? "" })}</span>
-            <button className="ghost" onClick={() => void openInBrowser(updateNotice.url)}>
-              {t("app.update.download")}
-            </button>
-            <button
-              className="update-banner-dismiss"
-              onClick={update.dismiss}
-              title={t("common.close")}
-              aria-label={t("common.close")}
-            >
-              ×
-            </button>
-          </div>
+          <UpdateBanner info={updateNotice} controls={update} onDismiss={update.dismiss} />
         ) : null}
 
         <div className="workarea">
@@ -2831,6 +2819,7 @@ export function App() {
           update={update.info}
           updateChecking={update.checking}
           updateError={update.error}
+          updateControls={update}
           onCheckUpdate={() => void update.check()}
           navWidth={sidebarW}
         />

@@ -1399,7 +1399,78 @@ async fn set_appearance(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> HostResult<update::UpdateInfo> {
-    crate::update::check(&app.package_info().version.to_string()).await
+    crate::update::check(
+        &app.package_info().version.to_string(),
+        update::installable(),
+    )
+    .await
+}
+
+/// 在应用里下载新版本（验签后留在内存里），进度推给 `on_progress`。回新版本号。
+/// 下完不会自己重启，等前端调 [`update_install`]。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn update_download(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pending: State<'_, update::Pending>,
+    on_progress: Channel<update::DownloadProgress>,
+) -> HostResult<String> {
+    // Windows 上安装器一起来本进程就 exit(0)，不经过 RunEvent::ExitRequested
+    // （见 update::download 的说明）。平时退出做的那套清理挪到这个钩子里做，
+    // 再补上 Tauri 自己的收尾（藏窗口、清托盘图标）。
+    let exit_state = state.inner().clone();
+    let exit_app = app.clone();
+    let before_exit = move || {
+        shutdown_blocking(&exit_state);
+        exit_app.cleanup_before_exit();
+    };
+    update::download(&app, pending.inner(), before_exit, move |p| {
+        // 前端不听了（设置页关了）下载也照常走完。
+        let _ = on_progress.send(p);
+    })
+    .await
+}
+
+/// 把 [`update_download`] 下好的那份装上并重启。成功的话调用方等不到回值
+/// 之后的事：macOS 上应用随即重启，Windows 上进程在安装器起来后直接退出。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn update_install(
+    app: tauri::AppHandle,
+    pending: State<'_, update::Pending>,
+) -> HostResult<()> {
+    update::install(&app, pending.inner()).await
+}
+
+/// 同步走完宿主的关闭序列（停应用的后台服务、让内核落盘会话并收掉子进程）。
+///
+/// `[约束]` 必须开新的 tokio runtime，不能复用 tauri::async_runtime。复用它在
+/// Windows 上经常失败或被整个跳过（clash-verge-rev 的实践结论）。
+///
+/// 这条路是「尽力而为」：tauri dev 停止时对 cargo 发 SIGKILL、NSIS 安装器
+/// 手动覆盖安装时用 TerminateProcess，两种情况下它根本不会跑。真正的保障是
+/// supervisor 里的 Job Object / 进程组。
+#[cfg(feature = "desktop")]
+fn shutdown_blocking(state: &AppState) {
+    let state = state.clone();
+    std::thread::spawn(move || {
+        // runtime 建不出来就没得清理了，但不能 panic:下面的 `join().ok()`
+        // 会把它咽掉，外面看到的是"退出时什么都没发生"，而内核可能留下
+        // 一棵孤儿进程树。
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt.block_on(state.shutdown()),
+            Err(e) => tracing::error!(
+                error = %e,
+                "shutdown runtime failed to start; the kernel may leave orphan processes"
+            ),
+        }
+    })
+    .join()
+    .ok();
 }
 
 /// 原生菜单的文案：托盘菜单（Windows / Linux）和应用菜单（macOS）。前端
@@ -2711,6 +2782,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // 应用内更新。只注册插件、不放行它自带的前端命令：下载和安装走
+        // update_download / update_install 两条自己的命令（见 update 模块）。
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // 回答里 HTML/SVG 组件的沙箱页，独立 origin + 独立 CSP（见 widget_frame）；
         // 应用界面的文件和服务端转发也走这里（见 app_host）。转发要等服务端，
         // 所以是异步的。
@@ -2723,6 +2797,7 @@ pub fn run() {
         .manage(state)
         .manage(terminals)
         .manage(remote::Remote::default())
+        .manage(update::Pending::default())
         // [约束] invoke_handler 只能调用一次。调多次只有最后一次生效，
         // 而且是静默失败 —— 前面注册的命令全部变成 "command not found"。
         .invoke_handler(tauri::generate_handler![
@@ -2860,6 +2935,8 @@ pub fn run() {
             app_version,
             set_appearance,
             check_update,
+            update_download,
+            update_install,
             native_labels,
             notify,
             set_config,
@@ -2976,30 +3053,8 @@ pub fn run() {
                 main_tray::show_main(app);
             }
             if let tauri::RunEvent::ExitRequested { .. } = event {
-                // [约束] 这里必须开新的 tokio runtime，不能复用 tauri::async_runtime。
-                // 复用它在 Windows 上经常失败或被整个跳过（clash-verge-rev 的实践结论）。
-                //
-                // 更重要的是：这个钩子在两条路径上根本不会跑 —— tauri dev 停止时
-                // 对 cargo 发 SIGKILL，NSIS 升级时用 TerminateProcess。所以这里是
-                // 「尽力而为」，真正的保障是 supervisor 里的 Job Object / 进程组。
-                let state = app.state::<AppState>().inner().clone();
-                std::thread::spawn(move || {
-                    // runtime 建不出来就没得清理了，但不能 panic:下面的
-                    // `join().ok()` 会把它咽掉，外面看到的是"退出时什么都
-                    // 没发生"，而内核可能留下一棵孤儿进程树。
-                    match tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        Ok(rt) => rt.block_on(state.shutdown()),
-                        Err(e) => tracing::error!(
-                            error = %e,
-                            "shutdown runtime failed to start; the kernel may leave orphan processes"
-                        ),
-                    }
-                })
-                .join()
-                .ok();
+                // 应用内更新装完后的重启也走这里（见 update::install）。
+                shutdown_blocking(app.state::<AppState>().inner());
             }
         });
 }
