@@ -569,6 +569,12 @@ function suppressNativeMenu(e: React.MouseEvent) {
  */
 function flashRow(el: Element) {
   const row = el.closest(".turn > *, .thread-col > *") ?? el;
+  // 这次会话里新发的消息身上一直留着 msg-enter（Row 只看挂载那一刻，不摘）。
+  // row-flash 和它抢同一个 `animation` 属性：闪的时候盖住它，闪完一摘，
+  // `animation` 又变回 msg-enter —— 浏览器当成新加的动画，把上浮淡入再放
+  // 一遍，看着就是高亮刚消失、消息抖了一下。入场早就演完了，先摘掉。
+  // （React 只在 className 变了时才重写，这个类不会被它加回来。）
+  row.classList.remove("msg-enter");
   row.classList.remove("row-flash");
   // 连按两次跳到同一条：先摘掉再强制一次样式计算，动画才会重新开始。
   void (row as HTMLElement).offsetWidth;
