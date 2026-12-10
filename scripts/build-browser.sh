@@ -73,9 +73,20 @@ cargo build --quiet
 # 以"renderer 起不来"的形式暴露。
 #
 # 它是依赖里的 bin，cargo 没法直接 run，只能先装。
-if ! command -v bundle-cef-app >/dev/null 2>&1; then
-  echo "缺 bundle-cef-app，正在安装（首次会编译 CEF 绑定，几分钟）..." >&2
-  cargo install cef --version "^151.3" --bin bundle-cef-app --locked
+#
+# [约束] 版本必须和 riot-browser 的 Cargo.lock 里的 cef **完全一致**。
+# bundle-cef-app 打进 .app 的 framework 是它自己按版本在 CEF_PATH 里找的
+# （先找 CEF_PATH/<它的 CEF 版本>/，找不到用 CEF_PATH 顶层）。版本一飘，打进
+# 安装包的 CEF 就和 riot-browser 编译时用的不是同一份 —— 0.1.25 就是这样
+# 发出去的：按 151.3.16 编、带的是 151.3.18，而且没有任何报错。
+cef_version="$(awk '/^name = "cef"$/{getline; gsub(/version = |"/, ""); print; exit}' "$CRATE_DIR/Cargo.lock")"
+if [[ -z "$cef_version" ]]; then
+  echo "没在 $CRATE_DIR/Cargo.lock 里找到 cef 的版本" >&2
+  exit 1
+fi
+if ! cargo install --list | grep -qxF "cef v$cef_version:"; then
+  echo "安装 bundle-cef-app（cef $cef_version，首次会编译 CEF 绑定，几分钟）..." >&2
+  cargo install cef --version "$cef_version" --bin bundle-cef-app --locked --force
 fi
 
 # [约束] 先删掉旧 bundle，不要原地覆盖。

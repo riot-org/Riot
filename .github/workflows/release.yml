@@ -132,11 +132,24 @@ jobs:
             . -> target
             crates/riot-browser -> crates/riot-browser/target
 
+      # [约束] CEF 的版本只有一个来源：crates/riot-browser/Cargo.lock 里的 cef。
+      # 下载 CEF 的 export-cef-dir、打包的 bundle-cef-app、缓存 key 都按它来。
+      # 早先三处各写各的（151.3.18 / ^151.3 / 151.3），0.1.25 的 macOS 包就是
+      # 按 151.3.16 编、带的却是 151.3.18 的 framework，一点报错都没有。
+      - name: 读取 CEF 版本
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="$(awk '/^name = "cef"$/{getline; gsub(/version = |"/, ""); print; exit}' crates/riot-browser/Cargo.lock)"
+          [[ -n "$v" ]] || { echo "Cargo.lock 里没有 cef" >&2; exit 1; }
+          echo "CEF_CRATE_VERSION=$v" >> "$GITHUB_ENV"
+          echo "CEF crate: $v"
+
       - name: 缓存 CEF 二进制
         uses: actions/cache@v4
         with:
           path: ${{ env.CEF_PATH }}
-          key: cef-${{ runner.os }}-${{ runner.arch }}-151.3
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ env.CEF_CRATE_VERSION }}
 
       - name: 缓存 CEF 相关 cargo bin
         uses: actions/cache@v4
@@ -145,7 +158,9 @@ jobs:
             ~/.cargo/bin/export-cef-dir
             ~/.cargo/bin/export-cef-dir.exe
             ~/.cargo/bin/bundle-cef-app
-          key: cef-bins-${{ runner.os }}-151.3
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: cef-bins-${{ runner.os }}-${{ env.CEF_CRATE_VERSION }}
 
       - name: Windows 打开长路径 / MSVC
         if: runner.os == 'Windows'
@@ -180,9 +195,9 @@ jobs:
             echo "CEF 缓存命中: $CEF_PATH"
             exit 0
           fi
-          if ! command -v export-cef-dir >/dev/null 2>&1; then
-            # 版本必须停在 151.3 这一线，和 crates/riot-browser 的 cef crate 对齐。
-            cargo install export-cef-dir --locked --version "151.6.0+151.3.18"
+          # 和 cef crate 同一个版本（见「读取 CEF 版本」）。
+          if ! cargo install --list | grep -qxF "export-cef-dir v$CEF_CRATE_VERSION:"; then
+            cargo install export-cef-dir --locked --force --version "$CEF_CRATE_VERSION"
           fi
           export-cef-dir --force "$CEF_PATH"
 
