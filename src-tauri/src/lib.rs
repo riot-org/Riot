@@ -1815,8 +1815,10 @@ async fn secrets_list(
 
 /// 一个会话层机密值的真值（界面上的「显示」「复制」）。
 ///
-/// `[约束]` 返回值不许进任何日志。
-#[cfg_attr(feature = "desktop", tauri::command)]
+/// `[约束]` 返回值不许进任何日志。只有桌面版有：远程分发表里明着拒
+/// （`host.secrets.remoteReveal`），不让机密真值经网页端出去。
+#[cfg(feature = "desktop")]
+#[tauri::command]
 async fn secrets_reveal(
     state: State<'_, AppState>,
     session_id: String,

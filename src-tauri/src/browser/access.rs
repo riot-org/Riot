@@ -1175,7 +1175,7 @@ impl HostBrowser {
         // stop 再 start 换成低清晰度的参数（和改面板尺寸时是同一招，见
         // stop_for_restart）。不等响应：这两条排在滚轮事件前面，等它们就是
         // 让滚动晚一拍。
-        stop_for_restart(&b, tab);
+        stop_for_restart(b, tab);
         let _ = b.cdp_no_wait(tab, "Page.startScreencast", screencast_params(low));
 
         // 停下之后补清晰度。每次醒来看一眼最近一次输入：手势还在继续就
