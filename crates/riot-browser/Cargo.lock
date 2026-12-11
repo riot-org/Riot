@@ -189,9 +189,9 @@ dependencies = [
 
 [[package]]
 name = "cef"
-version = "151.3.0+151.3.16"
+version = "158.1.0+158.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56405681605700c0f7df06525f0408da36152b410ec15b8b9b02427b33b87ca0"
+checksum = "a3b51d945d25a84637b352200f9f328059f8567f39911f650738b62958415ecb"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -209,11 +209,12 @@ dependencies = [
 
 [[package]]
 name = "cef-dll-sys"
-version = "151.3.0+151.3.16"
+version = "158.1.0+158.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b326bbd82c2b02d5eb001bbbb58e343d9b4f36faf3bb919d97f95c89106a46e"
+checksum = "e96183c69b273e0ac70c5db529f1933ff97d79cfffea71248859f0dab8f46662"
 dependencies = [
  "anyhow",
+ "cc",
  "cmake",
  "download-cef",
  "serde_json",
@@ -368,9 +369,9 @@ dependencies = [
 
 [[package]]
 name = "download-cef"
-version = "2.3.2"
+version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c169adf067a787e1f1c58ed62906a557de85388bee4b54fb878b722ff606b113"
+checksum = "734444ee6a26f89cc9f883e9de0ced6b2afef7d4c561d7c949aeb13119f8f98d"
 dependencies = [
  "bzip2",
  "clap",
@@ -411,7 +412,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1153,7 +1154,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

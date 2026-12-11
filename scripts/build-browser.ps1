@@ -24,6 +24,28 @@ if (-not $env:CEF_PATH) {
 }
 $Out = if ($args.Count -ge 1) { $args[0] } else { Join-Path $CrateDir "target\bundle" }
 
+# [约束] CEF_PATH 里的二进制必须正好是 cef crate 绑定的那一版（Cargo.lock）。
+# cef-dll-sys 只检查"不比 crate 新"：升了 crate、本机还是旧 CEF 时它照用不误，
+# 编出一个混搭的浏览器也不报错。理由同 build-browser.sh。
+$lock = Get-Content (Join-Path $CrateDir "Cargo.lock") -Raw
+if ($lock -notmatch '(?m)^name = "cef"\r?\nversion = "([^"]+)"') {
+    throw "没在 $CrateDir\Cargo.lock 里找到 cef 的版本"
+}
+$CefVersion = $Matches[1]
+# cef-dll-sys 也得是同一版（理由同 build-browser.sh）。
+if ($lock -notmatch '(?m)^name = "cef-dll-sys"\r?\nversion = "([^"]+)"' -or $Matches[1] -ne $CefVersion) {
+    throw "Cargo.lock 里 cef 是 $CefVersion，cef-dll-sys 不是同一版。cd crates\riot-browser; cargo update -p cef-dll-sys --precise $CefVersion"
+}
+$archive = Join-Path $env:CEF_PATH "archive.json"
+if (Test-Path $archive) {
+    $want = ($CefVersion -split '\+', 2)[-1]
+    $name = (Get-Content $archive -Raw | ConvertFrom-Json).name
+    $have = if ($name -match '^cef_binary_([^+]+)') { $Matches[1] } else { "?" }
+    if ($have -ne $want) {
+        throw "CEF_PATH 里是 CEF $have，cef crate 要的是 $want：$($env:CEF_PATH)。删掉这个目录重跑（会自动下载对应版本）。"
+    }
+}
+
 # cmake / ninja 不在 PATH 时，从 Visual Studio 的安装里借。
 # 主应用能编说明 MSVC 一定在，而 VS 装 C++ 工作负载时这两个工具都带了 ——
 # 只是默认不进 PATH。直接报"缺工具"会让人多装一份重复的。

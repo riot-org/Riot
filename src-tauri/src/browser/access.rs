@@ -1008,9 +1008,9 @@ impl HostBrowser {
     ///
     /// screencast 只在页面有变化时出帧：推流已经在跑、又有一个新观看者
     /// 挂上来（手机端重连、桌面之外再开一个网页），静态页面上它会一直
-    /// 黑着。CDP 没有"再给一帧"的命令，但对同一页重发 `Page.startScreencast`
-    /// 会换掉当前会话并马上吐出一帧，`set_viewport` 改推流上限时用的也是
-    /// 这一招。没在推（面板没开、浏览器没起）就什么都不做。
+    /// 黑着。CDP 没有"再给一帧"的命令，但对同一页 stop 再 start 会开一个新
+    /// 会话并马上吐出一帧（见 [`stop_for_restart`]），`set_viewport` 改推流
+    /// 上限时用的也是这一招。没在推（面板没开、浏览器没起）就什么都不做。
     pub async fn refresh_screencast(&self) {
         if self.frames.lock().await.is_none() {
             return;
@@ -1022,6 +1022,7 @@ impl HostBrowser {
             return;
         };
         let params = screencast_params(self.cast_now().await);
+        stop_for_restart(&b, tab);
         if let Err(e) = b.cdp(tab, "Page.startScreencast", params).await {
             tracing::warn!(error = %e, tab, "补发一帧失败");
         }
@@ -1105,9 +1106,10 @@ impl HostBrowser {
         };
         let recast = changed && self.frames.lock().await.is_some();
         // 推流上限变了要重开 screencast，否则 Web 模式一直按 2560 宽出
-        // JPEG。CDP 没有"改参数"，再发一次 start 会换掉当前会话。
+        // JPEG。CDP 没有"改参数"，只能 stop 再 start（见 stop_for_restart）。
         if recast && let Some(tab) = *self.streaming.lock().await {
             let params = screencast_params(self.cast_now().await);
+            stop_for_restart(&b, tab);
             let _ = b.cdp(tab, "Page.startScreencast", params).await;
         }
         Ok(())
@@ -1156,8 +1158,10 @@ impl HostBrowser {
                 .settle();
             return;
         };
-        // 对正在推的页重发 start 只换参数，抓拍器不重启（和改面板尺寸时
-        // 是同一招）。不等响应：这条排在滚轮事件前面，等它就是让滚动晚一拍。
+        // stop 再 start 换成低清晰度的参数（和改面板尺寸时是同一招，见
+        // stop_for_restart）。不等响应：这两条排在滚轮事件前面，等它们就是
+        // 让滚动晚一拍。
+        stop_for_restart(&b, tab);
         let _ = b.cdp_no_wait(tab, "Page.startScreencast", screencast_params(low));
 
         // 停下之后补清晰度。每次醒来看一眼最近一次输入：手势还在继续就
@@ -1204,9 +1208,10 @@ impl HostBrowser {
         let Some(tab) = *self.streaming.lock().await else {
             return;
         };
-        // 重发 start 会马上吐出一帧（见 refresh_screencast），页面这时已经
+        // stop 再 start 会马上吐出一帧（见 stop_for_restart），页面这时已经
         // 不动了也能拿到那张清晰的。
         let params = screencast_params(self.cast_max().await);
+        stop_for_restart(&b, tab);
         let _ = b.cdp_no_wait(tab, "Page.startScreencast", params);
     }
 
@@ -2540,6 +2545,19 @@ fn motion_cast(
         ((fw / shrink).round() as u32).max(80),
         ((fh / shrink).round() as u32).max(80),
     ))
+}
+
+/// 换掉正在推的 screencast：先 stop，调用方紧跟着发 start。
+///
+/// `[约束]` 不能只对进行中的会话重发 `Page.startScreencast`。早先以为那样会
+/// "换掉当前会话并马上吐一帧"，实测不可靠：Chromium 151 上面板放大后时灵时
+/// 不灵（5 次挂 3 次），Chromium 158 上再也不生效 —— 参数不换、也不出新帧，
+/// 表现是滚动降清晰度之后画面卡住、拖大面板之后画面一直是旧尺寸的糊图。
+/// stop + start 是一个新会话，start 之后马上出一帧，静止的页面也有。
+///
+/// 两条命令走同一条 CDP 通道、按发出顺序执行，stop 不用等响应。
+fn stop_for_restart(b: &Browser, tab: TabId) {
+    let _ = b.cdp_no_wait(tab, "Page.stopScreencast", serde_json::json!({}));
 }
 
 /// screencast 的参数。开页、切页、改推流上限都用这一套。

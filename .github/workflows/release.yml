@@ -145,11 +145,15 @@ jobs:
           echo "CEF_CRATE_VERSION=$v" >> "$GITHUB_ENV"
           echo "CEF crate: $v"
 
+      # 官方 CEF 包不带 H.264 / AAC（专利授权），内置浏览器放不了大多数站点的
+      # 视频。仓库变量 CEF_CODECS_REPO 指向我们自己编的带编解码器的 CEF 的发布
+      # 仓库（如 riot-org/cef-codecs，见 docs/CEF_CODECS.md）；设了就用它，没设
+      # 照旧用官方包。缓存 key 带上是哪一种，两种包不会互相顶替。
       - name: 缓存 CEF 二进制
         uses: actions/cache@v4
         with:
           path: ${{ env.CEF_PATH }}
-          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ env.CEF_CRATE_VERSION }}
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ env.CEF_CRATE_VERSION }}-${{ vars.CEF_CODECS_REPO != '' && 'codecs' || 'official' }}
 
       - name: 缓存 CEF 相关 cargo bin
         uses: actions/cache@v4
@@ -161,6 +165,35 @@ jobs:
             ~/.cargo/.crates.toml
             ~/.cargo/.crates2.json
           key: cef-bins-${{ runner.os }}-${{ env.CEF_CRATE_VERSION }}
+
+      # 放在「拿掉 Git 的 link.exe」之前：那一步把 Git 的 usr\bin 从 PATH 拿掉，
+      # Windows 上这个脚本要的 tar / bzip2 / awk 都在里面。
+      - name: 拉取自编 CEF（带 H.264）
+        if: vars.CEF_CODECS_REPO != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CEF_CODECS_REPO: ${{ vars.CEF_CODECS_REPO }}
+        run: |
+          set -euo pipefail
+          want="${CEF_CRATE_VERSION#*+}"
+          if grep -qs "\"cef_binary_${want}+" "$CEF_PATH/archive.json"; then
+            echo "CEF 缓存命中: $CEF_PATH"
+            exit 0
+          fi
+          case "${{ runner.os }}-${{ runner.arch }}" in
+            macOS-ARM64) plat=macosarm64 ;;
+            macOS-X64) plat=macosx64 ;;
+            Windows-X64) plat=windows64 ;;
+            *) echo "没有给 ${{ runner.os }}-${{ runner.arch }} 编的 CEF" >&2; exit 1 ;;
+          esac
+          # 发布的标签就是完整的 CEF 版本（158.0.7+g…+chromium-…）。Cargo.lock
+          # 只知道 158.0.7，按前缀找。
+          tag="$(gh release list -R "$CEF_CODECS_REPO" --limit 100 --json tagName -q '.[].tagName' | awk -v p="${want}+" 'index($0, p) == 1 { print; exit }')"
+          [[ -n "$tag" ]] || { echo "$CEF_CODECS_REPO 里没有 CEF $want 的发布" >&2; exit 1; }
+          ./scripts/install-cef.sh \
+            "https://github.com/$CEF_CODECS_REPO/releases/download/$tag/cef_binary_${tag}_${plat}_minimal.tar.bz2" \
+            "$CEF_PATH"
 
       - name: Windows 打开长路径 / MSVC
         if: runner.os == 'Windows'
@@ -187,7 +220,7 @@ jobs:
           }
 
       - name: 拉取 CEF
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && vars.CEF_CODECS_REPO == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -330,6 +363,21 @@ jobs:
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           echo "image=ghcr.io/${owner}/riot-server" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+      # 自编的带 H.264 的 CEF（仓库变量 CEF_CODECS_REPO，见桌面 job 的同名一步）：
+      # 在这里把这个架构的包地址算好，交给 Dockerfile 的 CEF_ARCHIVE_URL。
+      - id: cef
+        if: vars.CEF_CODECS_REPO != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CEF_CODECS_REPO: ${{ vars.CEF_CODECS_REPO }}
+        run: |
+          set -euo pipefail
+          v="$(awk '/^name = "cef"$/{getline; gsub(/version = |"/, ""); print; exit}' crates/riot-browser/Cargo.lock)"
+          want="${v#*+}"
+          plat=$([[ "${{ matrix.arch }}" == arm64 ]] && echo linuxarm64 || echo linux64)
+          tag="$(gh release list -R "$CEF_CODECS_REPO" --limit 100 --json tagName -q '.[].tagName' | awk -v p="${want}+" 'index($0, p) == 1 { print; exit }')"
+          [[ -n "$tag" ]] || { echo "$CEF_CODECS_REPO 里没有 CEF $want 的发布" >&2; exit 1; }
+          echo "url=https://github.com/$CEF_CODECS_REPO/releases/download/$tag/cef_binary_${tag}_${plat}_minimal.tar.bz2" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -344,6 +392,8 @@ jobs:
           push: true
           provenance: false
           tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}-${{ matrix.arch }}
+          build-args: |
+            CEF_ARCHIVE_URL=${{ steps.cef.outputs.url }}
           # 按架构分开缓存：CEF 下载和 Rust release 编译是大头，命中时快很多。
           cache-from: type=gha,scope=riot-server-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=riot-server-${{ matrix.arch }}

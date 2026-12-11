@@ -187,6 +187,9 @@ wrap_app! {
             #[cfg(target_os = "linux")]
             linux_switches(_process_type, cl);
 
+            #[cfg(target_os = "macos")]
+            mock_keychain(_process_type, cl);
+
             // `[取舍]` 组件更新器保持 Chromium 的默认（开着）。
             //
             // 它在后台按需下载一批不随主程序编译的模块，存进 profile：
@@ -205,6 +208,24 @@ wrap_app! {
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(HostProcessHandler::new())
         }
+    }
+}
+
+/// 宿主要求时（开发版，`RIOT_BROWSER_MOCK_KEYCHAIN=1`）不碰登录钥匙串。
+///
+/// `[约束]` Chromium 在 macOS 上用钥匙串里的「Chromium Safe Storage」给 cookie
+/// 加密，而钥匙串只认上一次被允许的那个签名。开发版每打一次包签名就变（临时
+/// 签名），之后第一次启动必弹「Riot Browser 想要使用钥匙串」要登录密码；测试
+/// 一口气起几十个浏览器，弹窗叠成一摞关不掉，cookie 存储卡在等密码，访问网页、
+/// 读 cookie 的用例全部超时。假钥匙串用固定的密钥，profile 里的 cookie 照样加密
+/// 落盘，只是不再经过钥匙串。正式版签名固定，宿主不设这个变量。
+#[cfg(target_os = "macos")]
+fn mock_keychain(process_type: Option<&CefString>, cl: &mut CommandLine) {
+    if process_type.is_some_and(|t| !t.to_string().is_empty()) {
+        return;
+    }
+    if std::env::var_os("RIOT_BROWSER_MOCK_KEYCHAIN").is_some_and(|v| v == "1") {
+        cl.append_switch(Some(&CefString::from("use-mock-keychain")));
     }
 }
 

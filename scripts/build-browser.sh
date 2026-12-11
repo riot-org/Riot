@@ -19,6 +19,37 @@ CRATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../crates/riot-browser" && pwd)"
 CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
 OUT="${1:-$CRATE_DIR/target/bundle}"
 
+# cef crate 的版本（riot-browser 的 Cargo.lock）。CEF 二进制和 bundle-cef-app
+# 都必须是它，见下面两处。
+cef_version="$(awk '/^name = "cef"$/{getline; gsub(/version = |"/, ""); print; exit}' "$CRATE_DIR/Cargo.lock")"
+if [[ -z "$cef_version" ]]; then
+  echo "没在 $CRATE_DIR/Cargo.lock 里找到 cef 的版本" >&2
+  exit 1
+fi
+# cef-dll-sys 也得是同一版：它才是编 C++ 包装层、找 CEF 的那个。`cargo update
+# -p cef --precise` 只动 cef，cef-dll-sys 会留在原来的版本，拿另一版的头文件编。
+dll_version="$(awk '/^name = "cef-dll-sys"$/{getline; gsub(/version = |"/, ""); print; exit}' "$CRATE_DIR/Cargo.lock")"
+if [[ "$dll_version" != "$cef_version" ]]; then
+  echo "Cargo.lock 里 cef 是 $cef_version，cef-dll-sys 却是 $dll_version：" >&2
+  echo "  cd crates/riot-browser && cargo update -p cef-dll-sys --precise $cef_version" >&2
+  exit 1
+fi
+
+# [约束] CEF_PATH 里的二进制必须**正好**是 cef crate 绑定的那一版。
+#
+# cef-dll-sys 只检查"不比 crate 新"：升了 crate、本机还是旧 CEF 时它照用不误，
+# 拿旧头文件编、带旧 framework 出去，一点报错都没有。这里按版本号卡死；
+# 目录不对就让它清楚地失败，而不是编出一个混搭的浏览器。
+if [[ -f "$CEF_PATH/archive.json" ]]; then
+  want="${cef_version#*+}"
+  have="$(sed -nE 's/.*"name": *"cef_binary_([^+"]+).*/\1/p' "$CEF_PATH/archive.json")"
+  if [[ "$have" != "$want" ]]; then
+    echo "CEF_PATH 里是 CEF $have，cef crate 要的是 $want：$CEF_PATH" >&2
+    echo "换成对应版本：cargo install export-cef-dir --locked --version \"$cef_version\" && export-cef-dir --force \"$CEF_PATH\"" >&2
+    exit 1
+  fi
+fi
+
 # Linux：和 Windows 一样是平铺目录（见 build-browser.ps1），只给 riot-server 用。
 #
 # CEF 不用手动拉：cef-dll-sys 的 build.rs 按 CEF_PATH 自动下载（minimal
@@ -79,11 +110,6 @@ cargo build --quiet
 # （先找 CEF_PATH/<它的 CEF 版本>/，找不到用 CEF_PATH 顶层）。版本一飘，打进
 # 安装包的 CEF 就和 riot-browser 编译时用的不是同一份 —— 0.1.25 就是这样
 # 发出去的：按 151.3.16 编、带的是 151.3.18，而且没有任何报错。
-cef_version="$(awk '/^name = "cef"$/{getline; gsub(/version = |"/, ""); print; exit}' "$CRATE_DIR/Cargo.lock")"
-if [[ -z "$cef_version" ]]; then
-  echo "没在 $CRATE_DIR/Cargo.lock 里找到 cef 的版本" >&2
-  exit 1
-fi
 if ! cargo install --list | grep -qxF "cef v$cef_version:"; then
   echo "安装 bundle-cef-app（cef $cef_version，首次会编译 CEF 绑定，几分钟）..." >&2
   cargo install cef --version "$cef_version" --bin bundle-cef-app --locked --force

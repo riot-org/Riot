@@ -26,7 +26,7 @@ RUN pnpm install --frozen-lockfile && pnpm build
 FROM ubuntu:22.04 AS build
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates git \
+ && apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates git bzip2 \
       cmake ninja-build \
  && rm -rf /var/lib/apt/lists/*
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
@@ -37,7 +37,14 @@ RUN cargo build --release --locked -p riot-host --no-default-features --bin riot
  && cargo build --release --locked -p riot-kernel
 # 内置浏览器（CEF）。cef-dll-sys 构建时自己下载 CEF，产物是 riot-browser/ 平铺目录。
 # 它的 build.rs 用 cmake + Ninja 编 CEF 的 C++ 包装层，所以上面要装 cmake、ninja-build。
-RUN scripts/build-browser.sh /out
+#
+# CEF_ARCHIVE_URL 给了就先装自己编的带 H.264 / AAC 的 CEF（官方包不带，见
+# docs/CEF_CODECS.md），cef-dll-sys 看到 CEF_PATH 里版本对得上就直接用它；
+# 不给照旧下官方包。由 release.yml 按架构算好传进来。
+ARG CEF_ARCHIVE_URL=""
+ENV CEF_PATH=/root/.local/share/cef
+RUN if [ -n "$CEF_ARCHIVE_URL" ]; then scripts/install-cef.sh "$CEF_ARCHIVE_URL" "$CEF_PATH"; fi \
+ && scripts/build-browser.sh /out
 
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive

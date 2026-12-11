@@ -130,6 +130,11 @@ impl Browser {
         if let Some(dir) = profile {
             cmd.env("RIOT_BROWSER_PROFILE", dir);
         }
+        // 开发版（`tauri dev`、测试）让浏览器用假钥匙串，见 riot-browser 的
+        // `mock_keychain`。正式版不设：签名固定，钥匙串只在第一次建条目时用。
+        if cfg!(debug_assertions) {
+            cmd.env("RIOT_BROWSER_MOCK_KEYCHAIN", "1");
+        }
 
         let mut wrap = CommandWrap::from(cmd);
         #[cfg(unix)]

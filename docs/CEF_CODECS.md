@@ -15,26 +15,24 @@
 
 ## 0. 先定版本
 
-Riot 现在用 `cef` crate 151.3（`crates/riot-browser/Cargo.toml`），二进制是
-`cef_binary_151.3.16+gbe1e15d+chromium-151.0.7922.109`。
+Riot 现在用 `cef` crate 158.1（`crates/riot-browser/Cargo.toml`），二进制是
+`cef_binary_158.0.7+g8900448+chromium-158.0.8127.108`（分支 8127）。
 
-**注意：CEF 的分支页把 151（分支 7922）列在「Legacy Release Branches
-(Unsupported)」里**，写明"不支持构建旧分支"，并且这个分支已经不再收安全修复。
-所以有两条路：
+2026-12 从 151 升上来：151（分支 7922）已被 CEF 列为「Legacy Release
+Branches (Unsupported)」，不再收安全修复。升级时 Rust 代码不用改；唯一要改的是
+screencast 换参数的方式（见 `src-tauri/src/browser/access.rs` 的
+`stop_for_restart`），Chromium 158 上只重发 `Page.startScreencast` 不再生效。
 
-| | A. 原样编 151.3.16 | B. 顺手升到受支持的版本 |
-|---|---|---|
-| Rust 侧 | 不用改 | `cef` crate 升到对应版本（如 158.x），可能要改代码 |
-| 构建风险 | 旧分支，官方不保证能编过（可试 `DEPOT_TOOLS_UPDATE=0`） | dray-cef 已经编过 158，有现成参照 |
-| 安全 | 停在不再修补的 Chromium 151 | 回到受支持的分支 |
-
-建议走 **B**：反正要编一轮一天多的 CEF，不如同时把内核升到受支持的版本。下面
-的步骤两条路通用，只是版本号和构建要求不同。
+要编的就是这个版本：`cef_version` 和第 5 步的 `VER` 都按 `Cargo.lock` 里 cef
+的版本填，不要另写。dray-cef 编过 158（分支 8127），可以照着做。
 
 ## 1. 复刻并配置仓库
 
-1. 在我们的 GitHub 组织下复刻 BoCEFwPC，保持**公开**（公开仓库用 GitHub 官方
-   runner 不收费；一次从零构建是几十个机器小时）。
+1. 在我们的 GitHub 组织下复刻 **[monorepo-labs/dray-cef](https://github.com/monorepo-labs/dray-cef)**
+   （它是 BoCEFwPC 的分支，已经改好了 158 / 分支 8127：macOS 用 `xcode-27`
+   runner、Xcode 27，12 月 2 日编 158.0.6 五个平台全部成功）。保持**公开**
+   （公开仓库用 GitHub 官方 runner 不收费；一次从零构建是几十个机器小时）。
+   158.0.7 和 158.0.6 同一个分支，只需要在 `cef_version` 里填新版本。
 2. 仓库 Settings → Actions → General：
    - 允许运行 Actions（复刻的仓库默认是关的）；
    - Workflow permissions 选 **Read and write**（发布 Release、删除中间产物要写权限）。
@@ -47,12 +45,11 @@ Riot 现在用 `cef` crate 151.3（`crates/riot-browser/Cargo.toml`），二进�
 
 - **版本**：把仓库里的 `CEF_VERSION` 改成目标版本，或者每次在 `cef_version`
   输入里填。格式和官方包名一致，例如
-  `151.3.16+gbe1e15d+chromium-151.0.7922.109`。
+  `158.0.7+g8900448+chromium-158.0.8127.108`。
 - **构建环境**（CEF 分支页）：
-  - 151（分支 7922）：macOS 要 Xcode 26.0（26.0 base SDK）；Windows 要
-    VS2022 17.13.4 + Windows SDK 10.0.26100.7705。
-  - 158（分支 8127）：macOS 要 Xcode 27.0；dray-cef 把 macOS runner 从
-    `macos-26` 换成了 `xcode-27`。
+  - 158（分支 8127）：macOS 要 Xcode 27.0（27.0 base SDK）；dray-cef 把
+    macOS runner 从 `macos-26` 换成了 `xcode-27`（**核实**这个 runner 标签）。
+    Windows 的 VS / SDK 版本按 CEF 分支页 8127 那一行（**核实**）。
   - Xcode 用 `variables` 输入指定（如 `XCODE_VERSION=26.0`），必须是 runner
     镜像里装了的版本（**核实** `macos-26` 镜像里有没有 26.0）。
   - Windows SDK 由 `scripts/lib/windows.sh` 的 `ensure_windows_sdk` 按需安装；
@@ -69,9 +66,9 @@ Actions → **Build CEF** → Run workflow：
 
 | 输入 | 填什么 |
 |---|---|
-| `platforms` | `macosarm64,windows64`（Riot 只发这两个桌面平台；服务器镜像要 Linux 的话加 `linux64,linuxarm64`） |
-| `cef_version` | 目标版本，例如 `151.3.16+gbe1e15d+chromium-151.0.7922.109` |
-| `variables` | `XCODE_VERSION=26.0`（151）或 `XCODE_VERSION=27.0`（158） |
+| `platforms` | `macosarm64,windows64,linux64,linuxarm64`，和 Riot 发的平台一致：桌面 macOS（Apple Silicon）、Windows x64，服务器镜像 riot-server 的 x86_64 / arm64。**一次跑完**：分几次跑的话每次都会去建同一个版本标签 |
+| `cef_version` | 目标版本，例如 `158.0.7+g8900448+chromium-158.0.8127.108` |
+| `variables` | `XCODE_VERSION=27.0` |
 | 其余 | 留默认 |
 
 - 用时：上游的数字是从零构建 macOS arm64 约 17.5 个机器小时（4 个 job）、
@@ -103,47 +100,38 @@ Actions → **Build CEF** → Run workflow：
 
 ## 5. 接进 Riot
 
-`cef-dll-sys` 的规则（`build.rs`）：`CEF_PATH` 目录存在、并且里面有
-`archive.json`，就直接用这个目录，不再去下载。`archive.json` 里记着的版本不能比
-crate 绑定的版本新。所以只要把我们的包按 `export-cef-dir` 的布局解到
-`CEF_PATH`，再写一个 `archive.json` 就行，Rust 代码不用动。
+已经接好了，只差把包发出来：
 
-布局（同 `download-cef` 的 `extract_target_archive`）：`Release/` 里的内容放到
-顶层；Windows / Linux 还要把 `Resources/` 里的内容也放到顶层；另外搬
-`CMakeLists.txt`、`cmake/`、`include/`、`libcef_dll/`、`CREDITS.html`。
+- **发版**：在 Riot 仓库的 Settings → Secrets and variables → Actions → Variables
+  里加仓库变量 `CEF_CODECS_REPO`，值是自编包的发布仓库（如 `riot-org/cef-codecs`）。
+  `release.yml` 的「拉取自编 CEF（带 H.264）」一步按 `Cargo.lock` 里 cef 的版本，
+  在那个仓库的发布里找标签以 `158.0.7+` 开头的那一个，下载对应平台的包；服务器
+  镜像那个 job 按架构算出 linux64 / linuxarm64 的包地址，作为 `CEF_ARCHIVE_URL`
+  传给 `deploy/server/Dockerfile`。不设这个
+  变量就照旧用官方包。CEF 的缓存 key 带着 `codecs` / `official`，两种包不会互相
+  顶替。自编包仓库要是私有的，`github.token` 读不到，得换一个有读权限的 token。
+- **本地**：
 
-macOS 上的示例（替换 `release.yml` 里「拉取 CEF」那一步的 `export-cef-dir`；
-本地开发同样适用）：
+  ```bash
+  scripts/install-cef.sh https://github.com/<组织>/<仓库>/releases/download/<标签>/cef_binary_<标签>_macosarm64_minimal.tar.bz2
+  ```
 
-```bash
-set -euo pipefail
-VER="151.3.16+gbe1e15d+chromium-151.0.7922.109"   # 和 cef crate 对齐
-PLAT="macosarm64"
-NAME="cef_binary_${VER}_${PLAT}_minimal"
-URL="https://github.com/<我们的组织>/<仓库>/releases/download/${VER}/${NAME}.tar.bz2"
+  不给第二个参数就装到 `CEF_PATH`（默认 `~/.local/share/cef`）。装完照常跑
+  `scripts/build-browser.sh`。
 
-tmp="$(mktemp -d)"
-curl -fL -o "$tmp/$NAME.tar.bz2" "$URL"
-curl -fL -o "$tmp/$NAME.tar.bz2.sha256" "$URL.sha256"
-(cd "$tmp" && shasum -a 256 -c "$NAME.tar.bz2.sha256")
-tar -xjf "$tmp/$NAME.tar.bz2" -C "$tmp"
-
-rm -rf "$CEF_PATH" && mkdir -p "$CEF_PATH"
-src="$tmp/$NAME"
-mv "$src/Release/"* "$CEF_PATH/"
-# Windows / Linux 还要：mv "$src/Resources/"* "$CEF_PATH/"
-mv "$src/CMakeLists.txt" "$src/cmake" "$src/include" "$src/libcef_dll" "$src/CREDITS.html" "$CEF_PATH/"
-printf '{"type":"minimal","name":"%s.tar.bz2","sha1":""}\n' "$NAME" > "$CEF_PATH/archive.json"
-rm -rf "$tmp"
-```
-
-Windows 那边（`build-browser.ps1` 靠 `cef-dll-sys` 自动下载）也一样：在构建
-之前，按同样的布局把包解到 `CEF_PATH`。`release.yml` 里 CEF 缓存的 key
-（`cef-<os>-<arch>-151.3`）要带上"自编包"的标记，免得命中旧的官方包缓存。
+`scripts/install-cef.sh` 做的事：下载包和同名的 `.sha256` 并校验；检查包的 CEF
+版本和 `Cargo.lock` 里 cef 绑定的完全一致；按 `cef-dll-sys` 自己下载时的布局解包
+（`Release/` 摊到顶层，Windows / Linux 连 `Resources/` 一起；再搬 `CMakeLists.txt`、
+`cmake/`、`include/`、`libcef_dll/`、`CREDITS.html`），写 `archive.json`；先在临时
+目录拼好再整个换上去，中途失败不会留下半个 `CEF_PATH`。用官方包按同样布局重打的
+tar.bz2 验证过：解出来的目录和 `cef-dll-sys` 下载的逐文件一致，接着打包出的
+`riot-browser.app` 正常。
 
 **版本只认一个来源**：`release.yml` 的「读取 CEF 版本」一步从
 `crates/riot-browser/Cargo.lock` 读出 cef 的版本，下载 CEF、装 `bundle-cef-app`、
-缓存 key 都按它来；`build-browser.sh` 也按同一个版本装 `bundle-cef-app`。换成
+缓存 key 都按它来；`build-browser.sh` / `build-browser.ps1` 也按同一个版本装
+`bundle-cef-app`，并且检查 `CEF_PATH` 里的二进制和它**完全一致**（`cef-dll-sys`
+自己只查"不比 crate 新"，旧 CEF 会被它照用）。换成
 自编包时，第 5 步的 `VER` 也要和它对齐，不要另写一个版本号。（早先三处各写各的，
 0.1.25 的 macOS 包按 151.3.16 编译、带的却是 151.3.18 的 framework。）
 
