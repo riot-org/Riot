@@ -23,7 +23,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 file="$(basename "${SRC%%\?*}")"
 name="${file%.tar.bz2}"
 if [[ "$name" == "$file" || "$name" != cef_binary_*_minimal ]]; then
-  echo "不认识的包名：$file（要的是 cef_binary_<版本>_<平台>_minimal.tar.bz2）" >&2
+  echo "不认识的包名：${file}（要的是 cef_binary_<版本>_<平台>_minimal.tar.bz2）" >&2
   exit 1
 fi
 
@@ -37,7 +37,7 @@ if [[ -z "$crate" ]]; then
   exit 1
 fi
 if [[ "$have" != "$want" ]]; then
-  echo "包是 CEF $have，cef crate（$crate）要的是 $want" >&2
+  echo "包是 CEF ${have}，cef crate（${crate}）要的是 $want" >&2
   exit 1
 fi
 
@@ -74,7 +74,7 @@ if [[ -f "$work/$file.sha256" ]]; then
     actual="$(sha256sum "$work/$file" | awk '{print $1}')"
   fi
   if [[ "$expected" != "$actual" ]]; then
-    echo "校验和对不上：期望 $expected，实际 $actual" >&2
+    echo "校验和对不上：期望 ${expected}，实际 $actual" >&2
     exit 1
   fi
   echo "校验和通过" >&2
@@ -106,4 +106,4 @@ printf '{\n  "type": "minimal",\n  "name": "%s",\n  "sha1": ""\n}\n' "$file" > "
 rm -rf "$CEF_PATH"
 mkdir -p "$(dirname "$CEF_PATH")"
 mv "$stage" "$CEF_PATH"
-echo "装好了：CEF $have（$os）→ $CEF_PATH" >&2
+echo "装好了：CEF ${have}（${os}）→ $CEF_PATH" >&2

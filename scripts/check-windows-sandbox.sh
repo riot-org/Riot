@@ -31,7 +31,7 @@ TARGET="x86_64-pc-windows-msvc"
 STUB_DIR="${TMPDIR:-/tmp}/riot-winchk-stub"
 
 if ! rustup target list --installed | grep -qx "$TARGET"; then
-  echo "缺少目标 $TARGET，先跑：rustup target add $TARGET" >&2
+  echo "缺少目标 ${TARGET}，先跑：rustup target add $TARGET" >&2
   exit 1
 fi
 

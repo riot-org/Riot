@@ -30,7 +30,7 @@ fi
 # -p cef --precise` 只动 cef，cef-dll-sys 会留在原来的版本，拿另一版的头文件编。
 dll_version="$(awk '/^name = "cef-dll-sys"$/{getline; gsub(/version = |"/, ""); print; exit}' "$CRATE_DIR/Cargo.lock")"
 if [[ "$dll_version" != "$cef_version" ]]; then
-  echo "Cargo.lock 里 cef 是 $cef_version，cef-dll-sys 却是 $dll_version：" >&2
+  echo "Cargo.lock 里 cef 是 ${cef_version}，cef-dll-sys 却是 ${dll_version}：" >&2
   echo "  cd crates/riot-browser && cargo update -p cef-dll-sys --precise $cef_version" >&2
   exit 1
 fi
@@ -44,7 +44,7 @@ if [[ -f "$CEF_PATH/archive.json" ]]; then
   want="${cef_version#*+}"
   have="$(sed -nE 's/.*"name": *"cef_binary_([^+"]+).*/\1/p' "$CEF_PATH/archive.json")"
   if [[ "$have" != "$want" ]]; then
-    echo "CEF_PATH 里是 CEF $have，cef crate 要的是 $want：$CEF_PATH" >&2
+    echo "CEF_PATH 里是 CEF ${have}，cef crate 要的是 ${want}：$CEF_PATH" >&2
     echo "换成对应版本：cargo install export-cef-dir --locked --version \"$cef_version\" && export-cef-dir --force \"$CEF_PATH\"" >&2
     exit 1
   fi
@@ -111,7 +111,7 @@ cargo build --quiet
 # 安装包的 CEF 就和 riot-browser 编译时用的不是同一份 —— 0.1.25 就是这样
 # 发出去的：按 151.3.16 编、带的是 151.3.18，而且没有任何报错。
 if ! cargo install --list | grep -qxF "cef v$cef_version:"; then
-  echo "安装 bundle-cef-app（cef $cef_version，首次会编译 CEF 绑定，几分钟）..." >&2
+  echo "安装 bundle-cef-app（cef ${cef_version}，首次会编译 CEF 绑定，几分钟）..." >&2
   cargo install cef --version "$cef_version" --bin bundle-cef-app --locked --force
 fi
 
