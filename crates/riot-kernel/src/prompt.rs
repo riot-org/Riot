@@ -590,7 +590,10 @@ in the built-in browser — [打开报告](browser:/Users/me/Documents/报告.ht
 file in its folder — [报告所在位置](reveal:/Users/me/Documents/报告.html).
 
 Link text: 「打开」 or the file name. NEVER write 「下载」 (download): the file is already on the \
-user's disk. NEVER invent an `http://` URL — no local server hands out files.";
+user's disk. NEVER invent an `http://` URL — no local server hands out files.
+
+That is for replies. Inside a Markdown file you write, paths are relative to that file \
+(`reports/x/r.md` shows `reports/x/assets/a.png` as `![](assets/a.png)`), never an absolute path.";
 
 /// 给用户看图不用经过模型。
 ///
@@ -1212,6 +1215,19 @@ mod tests {
         assert!(p.contains("no `$ ` prompt"), "要禁止带提示符");
         assert!(p.contains("<your-token>"), "要约定占位符写法");
         assert!(p.contains("```diff"), "要约定补丁块写法");
+    }
+
+    /// 写进文件里的 Markdown 路径相对那个文件，不是工作目录、更不是绝对路径。
+    ///
+    /// 回复里的路径按工作目录解析，模型会把这个习惯带进它写的报告：先写成
+    /// `reports/x/assets/a.png`（GitHub、编辑器里都是裂图），被要求改时又换成
+    /// `/Users/…` 的绝对路径（换台机器、推上去就全断）。实际发生过。
+    #[test]
+    fn 提示词里写进文件的路径相对该文件() {
+        let p = system_prompt(&base());
+        assert!(p.contains("Inside a Markdown file you write"), "要区分回复和写进文件的 Markdown");
+        assert!(p.contains("`![](assets/a.png)`"), "要给相对文件的例子");
+        assert!(p.contains("never an absolute path"), "要禁止写进文件的绝对路径");
     }
 
     /// 本地文件必须写成路径链接。不写进提示词的话，模型会编一个
@@ -2093,12 +2109,16 @@ mod tests {
     /// 再之后抬到 16.2k：`visualizations` 加了 ```widget 组件的写法约 0.5k
     /// （主题变量、能引哪些 CDN、不能联网、sendPrompt）。不写的话模型要么
     /// 不知道能画交互组件，要么写出深色主题里一片黑字、fetch 失败的组件。
+    /// 再之后抬到 16.8k：`linking_to_local_files` 加了一句约 0.19k（初稿
+    /// 0.42k）：写进文件里的 Markdown 路径相对那个文件。回复里的路径按工作
+    /// 目录解析，模型把这个习惯带进报告，先写出 GitHub 上全是裂图的路径，
+    /// 被要求改又换成绝对路径 —— 两次都错，实际发生过。
     #[test]
     fn 静态前缀不超预算() {
         let p = system_prompt(&base());
         let n = p.chars().count();
         assert!(
-            n < 16_500,
+            n < 16_800,
             "system prompt 涨到 {n} 字符了，先确认每一节都还值这个价"
         );
     }
