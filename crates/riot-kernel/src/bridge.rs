@@ -321,9 +321,18 @@ impl BrowserAccess for RemoteBrowser {
         }
     }
 
-    async fn screenshot(&self, deterministic: bool) -> Result<String, BrowserUnavailable> {
+    async fn screenshot(
+        &self,
+        deterministic: bool,
+        full_page: bool,
+        png: bool,
+    ) -> Result<String, BrowserUnavailable> {
         match self
-            .simple(BrowserCall::Screenshot { deterministic })
+            .simple(BrowserCall::Screenshot {
+                deterministic,
+                full_page,
+                png,
+            })
             .await?
         {
             HostResponse::Text { text } => Ok(text),
@@ -333,8 +342,8 @@ impl BrowserAccess for RemoteBrowser {
         }
     }
 
-    async fn snapshot(&self) -> Result<String, BrowserUnavailable> {
-        match self.simple(BrowserCall::Snapshot).await? {
+    async fn snapshot(&self, page: Option<u32>) -> Result<String, BrowserUnavailable> {
+        match self.simple(BrowserCall::Snapshot { page }).await? {
             HostResponse::Text { text } => Ok(text),
             other => Err(BrowserUnavailable(format!(
                 "unexpected host response: {other:?}"
@@ -386,7 +395,7 @@ impl BrowserAccess for RemoteBrowser {
     ) -> Result<String, InteractError> {
         self.text(BrowserCall::TypeText {
             target,
-            text: text.to_owned(),
+            text: text.to_owned().into(),
             submit,
         })
         .await
@@ -430,16 +439,16 @@ impl BrowserAccess for RemoteBrowser {
         self.text(BrowserCall::SourceOf { target }).await
     }
 
-    async fn snapshot_tab(&self, tab: TabId) -> Result<String, InteractError> {
-        self.text(BrowserCall::SnapshotTab { tab }).await
+    async fn snapshot_tab(&self, tab: TabId, page: Option<u32>) -> Result<String, InteractError> {
+        self.text(BrowserCall::SnapshotTab { tab, page }).await
     }
 
     async fn upload(&self, target: Target, paths: Vec<String>) -> Result<String, InteractError> {
         self.text(BrowserCall::Upload { target, paths }).await
     }
 
-    async fn cookies(&self) -> Result<String, InteractError> {
-        self.text(BrowserCall::Cookies).await
+    async fn cookies(&self, name: Option<String>) -> Result<String, InteractError> {
+        self.text(BrowserCall::Cookies { name }).await
     }
 
     async fn set_cookie(&self, op: CookieOp) -> Result<String, InteractError> {
@@ -461,8 +470,8 @@ impl BrowserAccess for RemoteBrowser {
         self.text(BrowserCall::Replay {
             url: url.to_owned(),
             method: method.to_owned(),
-            headers,
-            body,
+            headers: headers.into(),
+            body: body.map(Into::into),
             full,
         })
         .await
@@ -470,6 +479,57 @@ impl BrowserAccess for RemoteBrowser {
 
     async fn intercept(&self, op: InterceptOp) -> Result<String, InteractError> {
         self.text(BrowserCall::Intercept { op }).await
+    }
+
+    async fn fetch_secret(
+        &self,
+        source: riot_protocol::secret::SecretSource,
+    ) -> Result<riot_protocol::secret::CapturedSecret, InteractError> {
+        match self.call(BrowserCall::FetchSecret { source }).await {
+            Ok(HostResponse::Secret { secret }) => Ok(secret),
+            Ok(HostResponse::Error { kind, message }) => Err(interact_error(kind, message)),
+            // `[约束]` 不把应答整个 `{:?}` 出来：意外形状里也可能夹着值。
+            Ok(_) => Err(InteractError::Target("unexpected host response".to_owned())),
+            Err(e) => Err(InteractError::Unavailable(BrowserUnavailable(e))),
+        }
+    }
+
+    async fn type_guarded(
+        &self,
+        target: Target,
+        text: &str,
+        submit: bool,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        self.text(BrowserCall::TypeGuarded {
+            target,
+            text: text.to_owned().into(),
+            submit,
+            scopes,
+        })
+        .await
+    }
+
+    async fn set_cookie_guarded(
+        &self,
+        op: CookieOp,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        self.text(BrowserCall::SetCookieGuarded { op, scopes }).await
+    }
+
+    async fn evaluate_with_secrets(
+        &self,
+        function: &str,
+        args: riot_protocol::secret::Secret<serde_json::Value>,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        self.text(BrowserCall::EvaluateWithSecrets {
+            function: function.to_owned(),
+            args,
+            scopes,
+        })
+        .await
     }
 }
 

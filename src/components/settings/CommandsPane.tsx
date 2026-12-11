@@ -8,6 +8,7 @@ import {
 } from "../../bridge";
 import { type MessageKey, useT } from "../../i18n";
 import { Card, CardBlock, Group, Row } from "./layout";
+import { RefreshButton } from "./shared";
 
 /** 技能在命令页的层级前缀。和 Skills 页用同一套词。 */
 const SKILL_TIER: Record<string, MessageKey> = {
@@ -27,15 +28,26 @@ export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; act
   const { t, tx } = useT();
   const [commands, setCommands] = useState<SlashCommand[] | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+
+  const toggle = (name: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
   const configDir = status.configPath.replace(/\/[^/]*$/, "");
 
-  const refresh = async () => {
+  const refresh = async (): Promise<boolean> => {
     setLoadError("");
     try {
       setCommands(await slashCommands(activeRoot));
+      return true;
     } catch (e) {
       setCommands(null);
       setLoadError(String(e));
+      return false;
     }
   };
   useEffect(() => {
@@ -80,11 +92,7 @@ export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; act
 
       <Group
         title={t("settings.commands.available")}
-        action={
-          <button className="btn-compact" onClick={() => void refresh()}>
-            {t("common.refresh")}
-          </button>
-        }
+        action={<RefreshButton onRefresh={refresh} />}
       >
         {loadError ? (
           <div className="empty-state">
@@ -109,8 +117,9 @@ export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; act
           </div>
         ) : (
           <ul className="skill-list">
-            {commands.map((c) => (
-              <li key={c.name} className="skill-item">
+            {commands.map((c) => {
+              const isOpen = expanded.has(c.name);
+              const head = (
                 <div className="skill-item-head">
                   <span className="skill-name">/{c.name}</span>
                   {c.argumentHint ? <code className="hook-matcher">{c.argumentHint}</code> : null}
@@ -129,11 +138,27 @@ export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; act
                             : t("settings.ext.tier.global")}
                   </span>
                 </div>
-                <p className="hint" style={{ margin: "2px 0 0" }}>
-                  {c.description}
-                </p>
-              </li>
-            ))}
+              );
+              return (
+                <li key={c.name} className="skill-item">
+                  {c.description ? (
+                    <button
+                      type="button"
+                      className="skill-item-btn"
+                      aria-expanded={isOpen}
+                      onClick={() => toggle(c.name)}
+                    >
+                      {head}
+                      <p className={isOpen ? "skill-desc" : "skill-desc clamped"}>
+                        {c.description}
+                      </p>
+                    </button>
+                  ) : (
+                    head
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Group>

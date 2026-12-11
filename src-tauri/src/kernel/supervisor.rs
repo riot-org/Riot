@@ -34,7 +34,7 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
@@ -84,6 +84,10 @@ pub struct KernelHandle {
     stdin_tx: mpsc::UnboundedSender<Vec<u8>>,
     pending: Pending,
     next_id: Arc<AtomicU64>,
+    /// 读 / 写任务有一个退出了：这个进程不会再回任何响应。先置位再清
+    /// `pending`，[`Self::request`] 登记之后再看一眼 —— 清表之后才登记的
+    /// 请求靠它发现，不然对着死进程永远等下去。
+    closed: Arc<AtomicBool>,
 }
 
 impl KernelHandle {
@@ -92,13 +96,24 @@ impl KernelHandle {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
+        if self.closed.load(Ordering::SeqCst) {
+            self.pending.lock().await.remove(&id);
+            return Err(KernelError::NotRunning);
+        }
 
-        let payload = serde_json::to_vec(&serde_json::json!({
+        let payload = match serde_json::to_vec(&serde_json::json!({
             "jsonrpc": "2.0", "id": id, "method": method, "params": params,
-        }))?;
-        self.stdin_tx
-            .send(payload)
-            .map_err(|_| KernelError::NotRunning)?;
+        })) {
+            Ok(p) => p,
+            Err(e) => {
+                self.pending.lock().await.remove(&id);
+                return Err(e.into());
+            }
+        };
+        if self.stdin_tx.send(payload).is_err() {
+            self.pending.lock().await.remove(&id);
+            return Err(KernelError::NotRunning);
+        }
 
         match rx.await {
             Ok(msg) => {
@@ -197,10 +212,12 @@ impl Kernel {
         let stderr = child.stderr().take().expect("stderr was piped");
 
         let pending: Pending = Arc::default();
+        let closed = Arc::new(AtomicBool::new(false));
 
         // 写线程。持有真正的 ChildStdin —— 只有它退出，内核才收到 EOF。
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (closer_tx, mut closer_rx) = oneshot::channel::<()>();
+        let (pending_wr, closed_wr) = (Arc::clone(&pending), Arc::clone(&closed));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -214,10 +231,16 @@ impl Kernel {
                 }
             }
             drop(stdin); // ← 内核在这一刻收到 EOF
+            // 写失败（内核已经没了）时，刚交给它的那条请求已经登记在表里、
+            // 读线程也可能早就清过表了 —— 这里再清一次，等待者立刻拿到
+            // NotRunning。
+            closed_wr.store(true, Ordering::SeqCst);
+            pending_wr.lock().await.clear();
         });
 
         // 读线程：分发响应到 pending 表，通知与反向请求转发给上层。
         let pending_rx = Arc::clone(&pending);
+        let closed_rx = Arc::clone(&closed);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -249,6 +272,7 @@ impl Kernel {
             // 读循环结束 = 内核 stdout 没了(进程退出/崩溃)。清掉在途请求,
             // drop 掉的 oneshot 会让等待者立刻拿到 NotRunning —— 不清的话
             // 它们对着一个死进程永远等下去。
+            closed_rx.store(true, Ordering::SeqCst);
             pending_rx.lock().await.clear();
         });
 
@@ -268,6 +292,7 @@ impl Kernel {
                 stdin_tx,
                 pending,
                 next_id: Arc::new(AtomicU64::new(1)),
+                closed,
             },
         })
     }

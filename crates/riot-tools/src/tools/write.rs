@@ -31,6 +31,20 @@ struct Input {
     path: String,
     /// The complete content of the file. Replaces whatever was there before.
     content: String,
+    /// Set true to replace `${env:NAME}` in `content` with stored secrets
+    /// (saved with `save_as`, or set in Settings → Environment Variables) when
+    /// writing, e.g. a `.env` file. Without it `${env:…}` is written literally.
+    /// The user confirms, and each secret's scope must allow this file.
+    #[serde(default)]
+    expand_secrets: bool,
+}
+
+/// 打开了 `expand_secrets` 时 content 里引用的名字。
+fn secret_names(input: &serde_json::Value, field: &str) -> Vec<String> {
+    if input.get("expand_secrets").and_then(|v| v.as_bool()) != Some(true) {
+        return Vec::new();
+    }
+    crate::secrets::names_in(input.get(field).and_then(|v| v.as_str()).unwrap_or(""))
 }
 
 pub struct Write;
@@ -134,10 +148,25 @@ impl Tool for Write {
 
     fn check_permissions(
         &self,
-        _input: &serde_json::Value,
-        _ctx: &PermissionContext,
+        input: &serde_json::Value,
+        ctx: &PermissionContext,
     ) -> PermissionResult {
-        PermissionResult::Passthrough
+        let names = secret_names(input, "content");
+        if names.is_empty() {
+            return PermissionResult::Passthrough;
+        }
+        let path = input.get("path").and_then(|v| v.as_str()).unwrap_or_default();
+        if let Some(deny) = crate::secrets::path_denied(self.name(), path, ctx) {
+            return deny;
+        }
+        crate::secrets::consent(
+            &names,
+            "file",
+            ui_text!("tools.ask.secret.file", names = names.join(", "), path = path),
+            ctx,
+            true,
+        )
+        .unwrap_or(PermissionResult::Passthrough)
     }
 
     async fn validate_input(
@@ -158,6 +187,14 @@ impl Tool for Write {
             check_fresh(&resolved, ctx)
                 .await
                 .map_err(|s| ValidationError::rejected(s.for_model(&parsed.path)))?;
+        }
+
+        let names = secret_names(input, "content");
+        if !names.is_empty() {
+            let dest = riot_protocol::secret::Destination::File(resolved.to_string_lossy().into_owned());
+            crate::secrets::precheck(ctx, &names, &dest)
+                .await
+                .map_err(ValidationError::rejected)?;
         }
 
         Ok(())
@@ -208,7 +245,19 @@ impl Tool for Write {
             (Newline::Lf, false)
         };
 
-        let bytes = text::encode(&parsed.content, newline, bom);
+        // `expand_secrets`：盘上是真值，模型的入参、transcript、回执里只有引用。
+        // 读回来时出口遮蔽会把值换成占位符。
+        let mut used = Vec::new();
+        let content = if parsed.expand_secrets {
+            let dest = riot_protocol::secret::Destination::File(resolved.to_string_lossy().into_owned());
+            match crate::secrets::expand(&ctx, &parsed.content, Some(&dest), &mut used).await {
+                Ok(c) => c,
+                Err(hint) => return ToolOutcome::failed(hint),
+            }
+        } else {
+            parsed.content.clone()
+        };
+        let bytes = text::encode(&content, newline, bom);
         let len = bytes.len() as u64;
 
         if let Err(e) = ctx.fs.write(&resolved, &bytes).await {
@@ -229,7 +278,7 @@ impl Tool for Write {
         ctx.file_state.put(
             resolved.clone(),
             FileState {
-                content: parsed.content.clone(),
+                content: content.clone(),
                 mtime_ms,
                 view: FileView::Full,
             },

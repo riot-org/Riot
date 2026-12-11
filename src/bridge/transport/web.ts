@@ -53,7 +53,14 @@ interface Pending {
 
 class WebChannel<T> implements HostChannel<T> {
   onmessage: (msg: T) => void = () => {};
-  constructor(readonly id: number) {}
+  constructor(
+    readonly id: number,
+    private readonly drop: (id: number) => void,
+  ) {}
+  dispose(): void {
+    this.onmessage = () => {};
+    this.drop(this.id);
+  }
   /** 放进 args 后宿主看到的就是这个占位串。 */
   toJSON(): string {
     return `${CHANNEL_PREFIX}${this.id}`;
@@ -136,7 +143,7 @@ export class WebTransport implements Transport {
   }
 
   channel<T>(): HostChannel<T> {
-    const ch = new WebChannel<T>(this.nextChannel++);
+    const ch = new WebChannel<T>(this.nextChannel++, (id) => this.channels.delete(id));
     this.channels.set(ch.id, ch as WebChannel<unknown>);
     return ch;
   }
@@ -390,8 +397,12 @@ export class WebTransport implements Transport {
     if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
       // 连接看着还在。回前台时补一次心跳检查：锁屏期间 TCP 可能已经
       // 死了但浏览器还没察觉。
-      if (Date.now() - this.lastHeard > SILENCE_LIMIT_MS) this.closeSocket();
-      else return;
+      if (Date.now() - this.lastHeard > SILENCE_LIMIT_MS) {
+        // closeSocket 摘掉了旧 socket 的 onclose，挂在它上面的调用不会再有
+        // 人收尾 —— 这里替它拒掉，不然没有超时的调用（装插件之类）永远悬着。
+        this.closeSocket();
+        this.failAllPending(new TransportDisconnected());
+      } else return;
     }
     window.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
@@ -405,8 +416,10 @@ export class WebTransport implements Transport {
       const ws = this.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (Date.now() - this.lastHeard > SILENCE_LIMIT_MS) {
-        // 宿主那头没声了。关掉触发 onclose → 重连。
+        // 宿主那头没声了。关掉重连；closeSocket 摘掉了 onclose，在途调用
+        // 在这里拒掉（同 kick）。
         this.closeSocket();
+        this.failAllPending(new TransportDisconnected());
         this.scheduleReconnect();
         return;
       }

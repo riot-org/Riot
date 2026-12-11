@@ -48,6 +48,8 @@ tauri-build = { version = "2.6", features = [], optional = true }
 [dependencies]
 # 读用户附的图片文件时要编码成 base64 交给模型。
 base64 = "0.22"
+# 浏览器截图按原生像素拍、在这边缩到 1×（见 browser/ops.rs 的 shot_at_1x）。
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 riot-core.workspace = true
 riot-kernel.workspace = true
 riot-mcp.workspace = true
@@ -115,6 +117,10 @@ rand = "0.9"
 # 设置页里把远程地址画成二维码，手机扫一下就进 —— 让人抄一串 43 位令牌
 # 是不现实的。纯 Rust、无 image 特性，只出 SVG。
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+# 关终端时按进程组收尸（见 src/term.rs 的 `Terminals::close`）。本来就在依赖树里。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # Windows 沙箱的底层实现（vendored，见 vendor/srt-win/NOTICE.md）。宿主这里

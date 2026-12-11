@@ -94,8 +94,15 @@ export function AboutPane({
                 <p className="about-tagline">{t("settings.about.tagline")}</p>
               </div>
               <div className="about-actions">
-                <button disabled={checking} onClick={onCheck}>
-                  {checking ? t("settings.about.checking") : t("settings.about.check")}
+                <button className="btn-refresh" disabled={checking} onClick={onCheck}>
+                  {checking ? (
+                    <>
+                      <span className="btn-spinner" aria-hidden />
+                      {t("settings.about.checking")}
+                    </>
+                  ) : (
+                    t("settings.about.check")
+                  )}
                 </button>
                 {action === "external" && update ? (
                   <button className="primary" onClick={() => void openInBrowser(update.url)}>

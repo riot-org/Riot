@@ -63,7 +63,10 @@ fn has_expansion(path: &str) -> bool {
 /// 测试才跑得到同一批用例（理由同 `safety::fold_for_match`）。
 ///
 /// 带 `..` 的一律不认 —— `/tmp/../Users/me/proj/a.rs` 字面上以 `/tmp` 开头。
-fn is_scratch(path: &str) -> bool {
+///
+/// 公开给别的写盘工具用（截图的 `save_to`）：规划期间"哪里算可以随便写"
+/// 全应用只有这一份判据。
+pub fn is_scratch(path: &str) -> bool {
     let p = fold(path);
     if p.split('/').any(|seg| seg == "..") {
         return false;

@@ -523,6 +523,50 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
             manager.revoke_scope(session_id.as_str(), &host).await;
             RpcResponse::Ok
         }
+        Req::SecretsList { session_id } => RpcResponse::Secrets {
+            items: riot_tools::user_env::session_list(session_id.as_str())
+                .into_iter()
+                .map(|v| riot_protocol::secret::SessionSecretInfo {
+                    name: v.name,
+                    source: v.source,
+                    scope: v.scope,
+                    len: u32::try_from(v.len).unwrap_or(u32::MAX),
+                    created_ms: v.created_ms,
+                })
+                .collect(),
+        },
+        Req::SecretsReveal { session_id, name } => {
+            match riot_tools::user_env::session_reveal(session_id.as_str(), &name) {
+                Some(value) => RpcResponse::SecretValue { value },
+                None => RpcResponse::Error {
+                    error: RpcError::invalid_params(ui_error!("kernel.secrets.notFound", name = name)),
+                },
+            }
+        }
+        Req::SecretsRemove { session_id, name } => {
+            riot_tools::user_env::session_remove(session_id.as_str(), &name);
+            RpcResponse::Ok
+        }
+        Req::SecretsScope {
+            session_id,
+            name,
+            scope,
+        } => {
+            if let Some(bad) = scope
+                .iter()
+                .find(|e| !riot_protocol::secret::valid_scope_entry(e))
+            {
+                RpcResponse::Error {
+                    error: RpcError::invalid_params(ui_error!("kernel.secrets.badScope", entry = bad)),
+                }
+            } else if riot_tools::user_env::session_set_scope(session_id.as_str(), &name, scope) {
+                RpcResponse::Ok
+            } else {
+                RpcResponse::Error {
+                    error: RpcError::invalid_params(ui_error!("kernel.secrets.notFound", name = name)),
+                }
+            }
+        }
         Req::McpReconcile { servers } => {
             manager.mcp_reconcile(servers).await;
             RpcResponse::Ok
@@ -531,8 +575,8 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
             manager.digest_configure(enabled).await;
             RpcResponse::Ok
         }
-        Req::EnvSet { vars } => {
-            set_user_env(vars);
+        Req::EnvSet { vars, groups } => {
+            set_user_env(vars, groups);
             RpcResponse::Ok
         }
         Req::McpStatus => RpcResponse::McpStatuses {
@@ -559,8 +603,16 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
 ///
 /// 一张进程级的表（`riot_tools::user_env`）：工具子进程的注入（见 session 的
 /// `UserEnvRunner`）和出口遮蔽读的是同一份。
-pub(crate) fn set_user_env(vars: Vec<riot_protocol::UserEnvVar>) {
-    riot_tools::user_env::set(vars.into_iter().map(|v| (v.name, v.value)).collect());
+pub(crate) fn set_user_env(
+    vars: Vec<riot_protocol::UserEnvVar>,
+    groups: Vec<riot_protocol::UserEnvGroup>,
+) {
+    riot_tools::user_env::set_scoped(
+        vars.into_iter()
+            .map(|v| (v.name, v.value, v.scope))
+            .collect(),
+    );
+    riot_tools::user_env::set_groups(groups);
 }
 
 #[cfg(test)]

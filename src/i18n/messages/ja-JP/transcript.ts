@@ -214,6 +214,8 @@ export default {
   "transcript.env.note": "値はこのマシンにのみ保存され（設定 → 環境変数）、以降のすべてのコマンドに渡されます。モデルには見えません。",
   "transcript.env.save": "保存して続行",
   "transcript.env.saving": "保存中…",
+  "transcript.env.groupDesc": "用途の説明",
+  "transcript.env.groupDescPlaceholder": "このグループの用途を短く記入（次回モデルが見つけやすくなります）",
 
   "transcript.plan.badge": "計画",
   "transcript.plan.drafting": "計画を作成中",
@@ -337,6 +339,7 @@ export default {
   "transcript.patch.fileSep": "、",
   "transcript.widget.title": "回答内のウィジェット",
   "transcript.widget.fetchAsk": "このウィジェットが {host} からデータを取得しようとしています。公開データのみで、ログイン情報は送りません。",
+  "transcript.widget.appRedirectAsk": "このアプリは {host} にリダイレクトされようとしていますが、このドメインは宣言されていません。許可するとアプリの権限に追加され、権限ページでオフにできます。",
   "transcript.widget.fetchAllow": "許可",
   "transcript.widget.fetchDeny": "拒否",
   "transcript.widget.fetchDenied": "{host} へのアクセスは拒否されました",

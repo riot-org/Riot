@@ -24,11 +24,12 @@ import { FieldSelect, type FieldOption } from "./FieldSelect";
 import { HintTip } from "./HintTip";
 import { Modal } from "./Modal";
 import { ResizableTextarea } from "./ResizableTextarea";
+import { SessionSecrets } from "./SessionSecrets";
 import { basename } from "../pathDisplay";
 
 /**
  * 会话设置弹窗：只管**这个会话**的东西 —— 采样覆盖、Python 虚拟环境、
- * 追加的系统提示词。全局的新会话默认权限 / 联网在侧栏的「设置」里；
+ * 追加的系统提示词、会话里临时存的敏感值。全局的新会话默认权限 / 联网在侧栏的「设置」里；
  * 当前会话的权限档在顶栏标题旁的下拉里切，模型和思考力度（Effort）在
  * 输入框的模型菜单里切。
  *
@@ -326,6 +327,12 @@ export function SessionSettings({
               </button>
             </div>
           ) : null}
+
+          <h3 className="dialog-section">
+            {t("secrets.session.title")}
+            <HintTip>{t("secrets.session.hint")}</HintTip>
+          </h3>
+          <SessionSecrets sessionId={session.id} />
 
           {error ? <p className="form-error">{error}</p> : null}
         </div>

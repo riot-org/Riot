@@ -140,4 +140,6 @@ export default {
   "kernel.plugin.mcpServerInvalid": "MCP 서버 “{name}”의 설정이 잘못되었습니다.",
   "kernel.plugin.extInvalid": "dev.riot 확장 데이터가 잘못되었습니다.",
   "kernel.mcp.httpFailed": "MCP 서버 {url}에 연결할 수 없습니다.",
+  "kernel.secrets.notFound": "이 세션에 {name}이(가) 없습니다(이미 삭제되었을 수 있습니다).",
+  "kernel.secrets.badScope": "범위 \"{entry}\"의 형식이 올바르지 않습니다.",
 } satisfies Dict<typeof zh>;

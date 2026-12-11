@@ -80,6 +80,9 @@ pub(crate) struct SystemPromptInput<'a> {
     /// 本项目历史会话摘录所在的目录（见 [`crate::digest`]）。None = 功能
     /// 关着或没装配，`past_sessions` 一节整个不出现。
     pub digests_dir: Option<&'a std::path::Path>,
+    /// 用户环境变量目录（只含名字和组说明，不含值；见 `riot_tools::env_catalog`）。
+    /// None = 没有配置任何环境变量，整节不出现。
+    pub env_catalog: Option<String>,
     pub flavor: Flavor,
 }
 
@@ -245,6 +248,9 @@ fn assemble(input: &SystemPromptInput<'_>) -> (Sections, Sections) {
     project.push_if(input.has_hooks, "hooks_context", HOOKS_CONTEXT);
     if let Some(dir) = input.digests_dir {
         project.push("past_sessions", past_sessions(dir));
+    }
+    if let Some(catalog) = &input.env_catalog {
+        project.push("configured_env_vars", catalog.as_str());
     }
     if let Some(extra) = input.extra {
         // 用户输入里的边界标记要洗掉：留着的话切分点由用户说了算，后面的
@@ -554,9 +560,9 @@ var(--accent), var(--bg-card) so it follows the theme; scripts may load from cdn
 cdnjs.cloudflare.com or unpkg.com. fetch() is blocked; for live data use `await \
 riot.fetch(url)` (GET, public data, no cookies, user approves each domain) → {ok, status, \
 json(), text()}. Poll every few seconds at most; keep the last value on failure. A button can call \
-sendPrompt(text) to send the user's next message. Do NOT write an HTML file and open a browser \
-to show someone a diagram — the browser is for checking pages you changed, not for use as a \
-drawing surface.";
+sendPrompt(text) to send the user's next message. Do NOT open a browser just to show a diagram — \
+use it to check pages or render HTML/SVG to PNGs/frames (`BrowserScreenshot` `save_to`/`frames`), \
+never system Chrome.";
 
 /// 回答里给用户的命令：前端给 shell 围栏加了「运行」键（一键写进终端
 /// 面板、回报退出码），见前端 lib/commandRun.ts。
@@ -1121,6 +1127,7 @@ mod tests {
             extra: None,
             has_hooks: false,
             digests_dir: None,
+            env_catalog: None,
             flavor: Flavor::Anthropic,
         }
     }
@@ -1192,7 +1199,7 @@ mod tests {
         assert!(p.contains("sendPrompt"), "要说组件能替用户发消息");
         assert!(p.contains("riot.fetch"), "要说组件取实时数据走 riot.fetch（fetch 被沙箱挡住）");
         assert!(
-            p.contains("not for use as a drawing surface"),
+            p.contains("Do NOT open a browser just to show a diagram"),
             "要禁止借浏览器当画板"
         );
     }

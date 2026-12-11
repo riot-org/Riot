@@ -141,4 +141,6 @@ export default {
   "kernel.plugin.mcpServerInvalid": "Invalid configuration for MCP server “{name}”.",
   "kernel.plugin.extInvalid": "Invalid dev.riot extension data.",
   "kernel.mcp.httpFailed": "Cannot reach MCP server {url}.",
+  "kernel.secrets.notFound": "This session has no {name} (it may have been deleted).",
+  "kernel.secrets.badScope": "The scope entry \u201c{entry}\u201d is not valid.",
 } satisfies Dict<typeof zh>;

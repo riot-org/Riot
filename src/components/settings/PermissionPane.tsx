@@ -8,7 +8,7 @@ import {
   sandboxInstall,
   sandboxStatus,
   sandboxUninstall,
-  setConfig,
+  updateConfig,
 } from "../../bridge";
 import {
   DEFAULT_COMPACT_THRESHOLD as DEFAULT_COMPACT_AT,
@@ -202,6 +202,16 @@ export function PermissionPane({
   const [allowRead, setAllowRead] = useState(
     (status.config.sandboxAllowRead ?? []).join("\n"),
   );
+  // 配置在别处变了（另一个窗口、远程端、config_changed 推过来）：输入框跟上。
+  // 只盯真值本身 —— 用户正在打字时真值没变，不会被打断。
+  const storedTimeout = status.config.askTimeoutSecs;
+  const storedTurns = status.config.maxTurns ?? DEFAULT_TURNS;
+  const storedCompactAt = status.config.compactThresholdTokens ?? DEFAULT_COMPACT_AT;
+  const storedAllowRead = (status.config.sandboxAllowRead ?? []).join("\n");
+  useEffect(() => setTimeout_(String(storedTimeout)), [storedTimeout]);
+  useEffect(() => setTurns(String(storedTurns)), [storedTurns]);
+  useEffect(() => setCompactAt(String(storedCompactAt)), [storedCompactAt]);
+  useEffect(() => setAllowRead(storedAllowRead), [storedAllowRead]);
 
   // 夹紧发生时在字段旁说一声 —— 不说的话，99999 无声变 3600 像是输入被吞了。
   const [clamp, setClamp] = useState<{ key: string; bound: "max" | "min"; value: number } | null>(null);
@@ -225,7 +235,7 @@ export function PermissionPane({
     setTimeout_(String(v));
     if (v === status.config.askTimeoutSecs) return;
     setError("");
-    setConfig({ ...status.config, askTimeoutSecs: v })
+    updateConfig((c) => ({ ...c, askTimeoutSecs: v }))
       .then(saved)
       .catch((e: unknown) => setError(String(e)));
   };
@@ -238,7 +248,7 @@ export function PermissionPane({
     setTurns(String(v));
     if (v === cur) return;
     setError("");
-    setConfig({ ...status.config, maxTurns: v })
+    updateConfig((c) => ({ ...c, maxTurns: v }))
       .then(saved)
       .catch((e: unknown) => setError(String(e)));
   };
@@ -251,7 +261,7 @@ export function PermissionPane({
     setCompactAt(String(v));
     if (v === cur) return;
     setError("");
-    setConfig({ ...status.config, compactThresholdTokens: v })
+    updateConfig((c) => ({ ...c, compactThresholdTokens: v }))
       .then(saved)
       .catch((e: unknown) => setError(String(e)));
   };
@@ -259,7 +269,7 @@ export function PermissionPane({
   const apply = async (mode: PermissionMode) => {
     setError("");
     try {
-      saved(await setConfig({ ...status.config, defaultMode: mode }));
+      saved(await updateConfig((c) => ({ ...c, defaultMode: mode })));
     } catch (e) {
       setError(String(e));
     }
@@ -341,7 +351,7 @@ export function PermissionPane({
     const prev = status.config.sandboxAllowRead ?? [];
     if (list.length === prev.length && list.every((p, i) => p === prev[i])) return;
     setError("");
-    setConfig({ ...status.config, sandboxAllowRead: list })
+    updateConfig((c) => ({ ...c, sandboxAllowRead: list }))
       .then(saved)
       .catch((e: unknown) => setError(String(e)));
   };
@@ -352,7 +362,7 @@ export function PermissionPane({
     // 危险命令前面的就只剩规则判断了，而判断是会错的。
     const commit = () => {
       setError("");
-      setConfig({ ...status.config, sandbox: mode })
+      updateConfig((c) => ({ ...c, sandbox: mode }))
         .then(saved)
         .catch((e: unknown) => setError(String(e)));
     };
@@ -397,13 +407,14 @@ export function PermissionPane({
         desc={t("settings.permission.defaultMode.short")}
         help={t("settings.permission.defaultMode.desc")}
       >
-        <div className="mode-cards" role="radiogroup" aria-label={t("settings.permission.defaultMode.aria")}>
+        <div className="set-card mode-cards" role="radiogroup" aria-label={t("settings.permission.defaultMode.aria")}>
           {MODES.map((m) => (
             <button
               key={m.id}
+              type="button"
               role="radio"
               aria-checked={current === m.id}
-              className={current === m.id ? "mode-card active" : "mode-card"}
+              className={["mode-card", current === m.id && "active", m.danger && "danger"].filter(Boolean).join(" ")}
               onClick={() => pick(m.id)}
             >
               <span className="mode-card-name">
@@ -421,13 +432,14 @@ export function PermissionPane({
         desc={t("settings.permission.sandbox.short")}
         help={t("settings.permission.sandbox.desc")}
       >
-        <div className="mode-cards" role="radiogroup" aria-label={t("settings.permission.sandbox")}>
+        <div className="set-card mode-cards" role="radiogroup" aria-label={t("settings.permission.sandbox")}>
           {SANDBOX_MODES.map((m) => (
             <button
               key={m.id}
+              type="button"
               role="radio"
               aria-checked={sandbox === m.id}
-              className={sandbox === m.id ? "mode-card active" : "mode-card"}
+              className={["mode-card", sandbox === m.id && "active", m.danger && "danger"].filter(Boolean).join(" ")}
               onClick={() => pickSandbox(m.id)}
             >
               <span className="mode-card-name">
@@ -553,7 +565,7 @@ export function PermissionPane({
               label={t("settings.permission.recall")}
               onChange={(v) => {
                 setError("");
-                setConfig({ ...status.config, sessionRecall: v })
+                updateConfig((c) => ({ ...c, sessionRecall: v }))
                   .then(saved)
                   .catch((e: unknown) => setError(String(e)));
               }}
@@ -574,7 +586,7 @@ export function PermissionPane({
               label={t("settings.permission.nextStep")}
               onChange={(v) => {
                 setError("");
-                setConfig({ ...status.config, nextStep: v })
+                updateConfig((c) => ({ ...c, nextStep: v }))
                   .then(saved)
                   .catch((e: unknown) => setError(String(e)));
               }}

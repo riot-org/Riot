@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import {
+  envGroupSet,
   envVarSet,
   openInBrowser,
   type PermissionAsk,
@@ -261,6 +262,7 @@ export function EnvVarsCard({
   const { t } = useT();
   const form = ask.preview.kind === "env_vars" ? ask.preview : null;
   const [values, setValues] = useState<Record<string, string>>({});
+  const [groupDesc, setGroupDesc] = useState(() => form?.group?.description ?? "");
   const [shown, setShown] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [answered, setAnswered] = useState(false);
@@ -280,6 +282,13 @@ export function EnvVarsCard({
       for (const v of form.vars) {
         const value = (values[v.name] ?? "").trim();
         if (value) await envVarSet(v.name, value);
+      }
+      if (form.group) {
+        const desc = groupDesc.trim();
+        const prev = form.group.described ? (form.group.description ?? "") : "";
+        if (desc !== prev && (desc !== "" || form.group.described)) {
+          await envGroupSet(form.group.prefix, desc);
+        }
       }
     } catch (e) {
       setError(String(e));
@@ -312,6 +321,28 @@ export function EnvVarsCard({
       </div>
 
       <div className="env-card-fields">
+        {form.group ? (
+          <label className="env-card-field">
+            <span className="env-card-label">
+              <code className="env-card-name">{form.group.prefix}</code>
+              <span className="env-card-set env-card-optional">{t("transcript.env.groupDesc")}</span>
+            </span>
+            <input
+              type="text"
+              value={groupDesc}
+              onChange={(e) => setGroupDesc(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
+              placeholder={t("transcript.env.groupDescPlaceholder")}
+              maxLength={120}
+              disabled={busy}
+            />
+          </label>
+        ) : null}
         {form.vars.map((v, i) => (
           <label className="env-card-field" key={v.name}>
             <span className="env-card-label">

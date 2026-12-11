@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-env-groups-list"
+description = "Enables the env_groups_list command without any pre-configured scope."
+commands.allow = ["env_groups_list"]
+
+[[permission]]
+identifier = "deny-env-groups-list"
+description = "Denies the env_groups_list command without any pre-configured scope."
+commands.deny = ["env_groups_list"]

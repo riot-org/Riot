@@ -15,6 +15,12 @@ import { t } from "../../i18n";
 export interface HostChannel<T> {
   /** 收到一条消息。宿主保证同一通道内有序。 */
   onmessage: (msg: T) => void;
+  /**
+   * 不再要这条通道了。网页版的通道表是连接级的，连接一直通着就一直攒 ——
+   * 每次重订阅都新造一条，旧的不退就是泄漏。桌面 IPC 的通道由 Tauri 管，
+   * 没有这个方法。
+   */
+  dispose?: () => void;
 }
 
 /** 连接状态。桌面 IPC 永远是 `open`；WebSocket 会在这几个之间切。 */

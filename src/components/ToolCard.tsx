@@ -3,7 +3,13 @@ import { NextStepCard } from "./NextStepCard";
 import { NEXT_STEP_TOOL } from "../lib/nextStep";
 import { createPortal } from "react-dom";
 
-import { type BackgroundTaskView, readImage, renderUiText } from "../bridge";
+import {
+  type BackgroundTaskView,
+  readImage,
+  renderUiText,
+  secretsPromote,
+  secretsReveal,
+} from "../bridge";
 import type { Item } from "../hooks/useSession";
 import { t, tn, useT } from "../i18n";
 import {
@@ -12,6 +18,7 @@ import {
   useRunningAgentTerminals,
 } from "../lib/agentTerminals";
 import { type AnsweredAsk, answeredAsk } from "../lib/askAnswer";
+import { capturedSecretName } from "../lib/secretCapture";
 import { LEGACY_PLAN_TOOL, openPlanPanel, PLAN_TOOL, SWITCH_MODE_TOOL } from "../lib/plan";
 import { agentIdFromResult, openSubagent, SubagentsContext } from "../lib/subagentLink";
 import { Chevron } from "./Chevron";
@@ -21,6 +28,7 @@ import { appDirOfIndex } from "../lib/appsBus";
 import { SessionIdContext } from "./Markdown";
 import { useEscLayer } from "./Modal";
 import { SmoothFold } from "./SmoothFold";
+import "./secrets.css";
 
 type Tool = Extract<Item, { kind: "tool" }>;
 
@@ -85,8 +93,97 @@ export const ToolCard = memo(function ToolCard({
   // 围栏同一个东西），右侧不再开网页预览（见 App 的 onAgentPreview）。
   const appDir = tool.name === "PreviewFile" && tool.status === "ok" ? appDirOfIndex(filePathOf(tool)) : null;
   if (appDir) return <PreviewedApp tool={tool} eager={eager} dir={appDir} />;
+  const captured = tool.status === "ok" ? capturedSecretName(tool.result) : null;
+  if (captured) {
+    return (
+      <>
+        <PlainToolCard tool={tool} eager={eager} />
+        <CapturedSecretBar name={captured} />
+      </>
+    );
+  }
   return <PlainToolCard tool={tool} eager={eager} />;
 });
+
+/**
+ * 模型存下了一个机密值：卡片下面一行，用户可以看一眼真值、或者存成永久的
+ * 环境变量。完整的管理（改范围、删除）在会话设置的「敏感值」里。
+ *
+ * 真值只在点了「显示」之后放进状态，几秒后清掉；不进任何持久化的地方。
+ */
+function CapturedSecretBar({ name }: { name: string }) {
+  const { t } = useT();
+  const sessionId = useContext(SessionIdContext);
+  const [value, setValue] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [promoted, setPromoted] = useState(false);
+  const [error, setError] = useState("");
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  if (!sessionId) return null;
+
+  const show = async () => {
+    setError("");
+    try {
+      setValue(await secretsReveal(sessionId, name));
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setValue(null), 8000);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const promote = async () => {
+    setError("");
+    try {
+      await secretsPromote(sessionId, name);
+      setPromoted(true);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <div className="secret-capture-bar">
+      <span className="hint">{t("secrets.capture.stored", { name })}</span>
+      {promoted ? (
+        <span className="hint">{t("secrets.capture.promoted")}</span>
+      ) : (
+        <>
+          {value === null ? (
+            <button type="button" className="secret-act" onClick={() => void show()}>
+              {t("secrets.session.show")}
+            </button>
+          ) : (
+            <button type="button" className="secret-act" onClick={() => setValue(null)}>
+              {t("secrets.session.hide")}
+            </button>
+          )}
+          <button
+            type="button"
+            className={confirm ? "secret-act confirming" : "secret-act"}
+            title={t("secrets.session.promoteHint")}
+            onClick={() => {
+              if (confirm) {
+                setConfirm(false);
+                void promote();
+              } else {
+                setConfirm(true);
+              }
+            }}
+          >
+            {confirm ? t("secrets.session.promoteConfirm") : t("secrets.session.promote")}
+          </button>
+        </>
+      )}
+      {value !== null ? (
+        <code className="secret-value" role="status">
+          {value}
+        </code>
+      ) : null}
+      {error ? <span className="form-error">{error}</span> : null}
+    </div>
+  );
+}
 
 function PreviewedApp({ tool, eager, dir }: { tool: Tool; eager: boolean; dir: string }) {
   const sessionId = useContext(SessionIdContext);

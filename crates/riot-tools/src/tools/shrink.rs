@@ -13,9 +13,9 @@ use base64::Engine as _;
 /// 给模型的图的像素上限（宽 × 高）。
 pub(crate) const MAX_MODEL_PIXELS: u32 = 1_150_000;
 
-/// 重编码的 JPEG 质量。75 在"看得清布局与大块文字"和"体积"之间够用 ——
-/// 这份图不是给人看的，界面显示的是原图。
-const JPEG_QUALITY: u8 = 75;
+/// 重编码的 JPEG 质量。85 在清晰度（尤其是界面小字）和体积之间更平衡 ——
+/// 视口截图在 Retina 屏上压到 115 万像素时，75 容易让中文边缘发虚。
+const JPEG_QUALITY: u8 = 85;
 
 /// 压缩产物。
 pub struct Shrunk {

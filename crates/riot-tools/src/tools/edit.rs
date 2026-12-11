@@ -40,6 +40,20 @@ struct Input {
     /// in the file or the call fails.
     #[serde(default)]
     replace_all: bool,
+    /// Set true to replace `${env:NAME}` in `new_string` with stored secrets
+    /// (saved with `save_as`, or set in Settings → Environment Variables).
+    /// Without it `${env:…}` is written literally. The user confirms, and each
+    /// secret's scope must allow this file.
+    #[serde(default)]
+    expand_secrets: bool,
+}
+
+/// 打开了 `expand_secrets` 时 new_string 里引用的名字。
+fn secret_names(input: &serde_json::Value) -> Vec<String> {
+    if input.get("expand_secrets").and_then(|v| v.as_bool()) != Some(true) {
+        return Vec::new();
+    }
+    crate::secrets::names_in(input.get("new_string").and_then(|v| v.as_str()).unwrap_or(""))
 }
 
 pub struct Edit;
@@ -156,9 +170,25 @@ impl Tool for Edit {
 
     fn check_permissions(
         &self,
-        _input: &serde_json::Value,
-        _ctx: &PermissionContext,
+        input: &serde_json::Value,
+        ctx: &PermissionContext,
     ) -> PermissionResult {
+        let names = secret_names(input);
+        if !names.is_empty() {
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or_default();
+            if let Some(deny) = crate::secrets::path_denied(self.name(), path, ctx) {
+                return deny;
+            }
+            if let Some(ask) = crate::secrets::consent(
+                &names,
+                "file",
+                ui_text!("tools.ask.secret.file", names = names.join(", "), path = path),
+                ctx,
+                true,
+            ) {
+                return ask;
+            }
+        }
         // 交给通用决策链。敏感路径（.git/、.zshrc）的拦截在 safety 层，
         // 这里返回 Allow 会绕过它 —— 见 ARCHITECTURE.md §9.2 关于
         // "第 3 步的 Allow 不是终点"的说明。
@@ -187,6 +217,14 @@ impl Tool for Edit {
         // 唯一性在这里先查一次，让模型在权限弹窗之前就拿到反馈。
         // call() 里还会再查 —— 那次才是决定性的。
         match_count_check(&state.content, &parsed).map_err(ValidationError::rejected)?;
+
+        let names = secret_names(input);
+        if !names.is_empty() {
+            let dest = riot_protocol::secret::Destination::File(resolved.to_string_lossy().into_owned());
+            crate::secrets::precheck(ctx, &names, &dest)
+                .await
+                .map_err(ValidationError::rejected)?;
+        }
 
         Ok(())
     }
@@ -221,14 +259,20 @@ impl Tool for Edit {
             return ToolOutcome::failed(msg);
         }
 
-        let updated = if parsed.replace_all {
-            state
-                .content
-                .replace(&parsed.old_string, &parsed.new_string)
+        let mut used = Vec::new();
+        let new_string = if parsed.expand_secrets {
+            let dest = riot_protocol::secret::Destination::File(resolved.to_string_lossy().into_owned());
+            match crate::secrets::expand(&ctx, &parsed.new_string, Some(&dest), &mut used).await {
+                Ok(s) => s,
+                Err(hint) => return ToolOutcome::failed(hint),
+            }
         } else {
-            state
-                .content
-                .replacen(&parsed.old_string, &parsed.new_string, 1)
+            parsed.new_string.clone()
+        };
+        let updated = if parsed.replace_all {
+            state.content.replace(&parsed.old_string, &new_string)
+        } else {
+            state.content.replacen(&parsed.old_string, &new_string, 1)
         };
 
         // 保持原文件的换行风格和 BOM。

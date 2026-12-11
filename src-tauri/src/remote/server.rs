@@ -101,12 +101,24 @@ async fn widget_frame(ctx: &Ctx, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path().strip_prefix("/__riot_widget").unwrap_or_default();
     let path = if path.is_empty() { "/" } else { path }.to_owned();
-    let host = parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
-    let scheme = parts
+    // 两个头都会原样拼进 CSP（应用界面放开自己的 origin）。不收窄的话，带个
+    // `; sandbox allow-scripts allow-same-origin` 就能改写策略 —— 经过缓存或
+    // 不清洗转发头的代理时，改写过的策略会落到别人头上。只认长得像主机名 / 协议的。
+    let host = parts
+        .headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)))
+        .unwrap_or("localhost");
+    let scheme = match parts
         .headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("http");
+        .map(str::trim)
+    {
+        Some(p) if p.eq_ignore_ascii_case("https") => "https",
+        _ => "http",
+    };
     let Ok(body) = axum::body::to_bytes(body, FRAME_BODY_MAX).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };

@@ -142,4 +142,6 @@ export default {
   "kernel.plugin.mcpServerInvalid": "MCP 服务器「{name}」的配置无效。",
   "kernel.plugin.extInvalid": "dev.riot 扩展字段无效。",
   "kernel.mcp.httpFailed": "连不上 MCP 服务器 {url}。",
+  "kernel.secrets.notFound": "这个会话里没有 {name}（可能已经删了）。",
+  "kernel.secrets.badScope": "范围「{entry}」写得不对。",
 };

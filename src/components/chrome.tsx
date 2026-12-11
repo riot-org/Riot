@@ -426,5 +426,5 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
 }
 
 /** 上下文菜单的估算宽度（clamp 右缘用）。和 .ctx-menu 的 CSS 保持一致。 */
-const CTX_MENU_W = 180;
+export const CTX_MENU_W = 180;
 

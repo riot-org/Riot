@@ -155,8 +155,15 @@ function EnvironmentGroup({ activeRoot }: { activeRoot: string | null }) {
       desc={t("settings.env.check.short")}
       help={t("settings.env.check.desc")}
       action={
-        <button className="btn-compact" disabled={busy} onClick={refresh}>
-          {busy ? t("settings.env.check.running") : t("common.refresh")}
+        <button className="btn-compact btn-refresh" disabled={busy} onClick={refresh}>
+          {busy ? (
+            <>
+              <span className="btn-spinner" aria-hidden />
+              {t("settings.env.check.running")}
+            </>
+          ) : (
+            t("common.refresh")
+          )}
         </button>
       }
     >

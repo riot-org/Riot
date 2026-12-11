@@ -745,7 +745,12 @@ function resolveMdLink(href: string | undefined, label: string, root: string): M
   // 中显示"、`.json` 不该开进浏览器）退回普通链接的默认行为。
   const split = splitLinkIntent(raw);
   if (split) {
-    const inner = resolveMdLink(split.rest, label, root);
+    // 前缀后面那段要重新过一遍协议白名单：`keepFileUrls` 是按前缀整段放行
+    // 的，不过这一道，`browser:javascript:…` 就带着任意协议进了 href 和
+    // openUrl。过不去（清成空串）就当纯文本，不再按链接文字猜路径。
+    const rest = keepFileUrls(split.rest);
+    if (!rest) return null;
+    const inner = resolveMdLink(rest, label, root);
     if (split.intent === "reveal" && inner?.kind === "file") {
       return { ...inner, kind: "reveal" };
     }

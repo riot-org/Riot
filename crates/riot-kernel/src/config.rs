@@ -1056,13 +1056,9 @@ pub fn load_secret(name: &str) -> Option<String> {
 /// `OPENAI_API_KEY` 同时配成环境变量。
 pub const USER_ENV_PREFIX: &str = "env:";
 
-/// 变量名合不合法：字母或下划线开头，后面字母、数字、下划线。
-/// shell 里引用不了的名字（带横杠、空格）存了也用不上。
-pub fn valid_env_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
+/// 变量名规则、`${env:NAME}` 的解析与展开：和工具层（浏览器填表）共用
+/// 一份，见 `riot_protocol::secret`。
+pub use riot_protocol::secret::{env_refs, expand_env_refs, valid_env_name};
 
 /// 读出全部用户环境变量，按名字排序。
 pub fn load_user_env() -> Vec<(String, String)> {
@@ -1093,7 +1089,105 @@ pub fn save_user_env_at(p: &Path, name: &str, value: &str) -> Result<(), ConfigE
             name = name
         )));
     }
-    save_key_at(p, &format!("{USER_ENV_PREFIX}{name}"), value)
+    save_key_at(p, &format!("{USER_ENV_PREFIX}{name}"), value)?;
+    // 变量删了，它的范围也跟着删，免得同名的新变量继承一个旧范围。
+    if value.trim().is_empty() {
+        save_key_at(p, &format!("{USER_ENV_SCOPE_PREFIX}{name}"), "")?;
+        prune_user_env_groups_at(p)?;
+    }
+    Ok(())
+}
+
+/// 一组变量的说明存在 auth.json 的 `env-group:PREFIX` 下，纯文本。和范围同一个
+/// 理由放这里：跟着变量走，组里最后一个变量删掉时一起删（[`prune_user_env_groups_at`]）。
+pub const USER_ENV_GROUP_PREFIX: &str = "env-group:";
+
+/// 说明最长多少字。是一句话的用途，不是文档 —— 每轮都进系统提示词。
+pub const USER_ENV_GROUP_MAX_CHARS: usize = 120;
+
+/// 读出全部组说明，按前缀排序。
+pub fn load_user_env_groups_at(p: &Path) -> Vec<riot_protocol::UserEnvGroup> {
+    let mut out: Vec<riot_protocol::UserEnvGroup> = load_auth(p)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let prefix = k.strip_prefix(USER_ENV_GROUP_PREFIX)?;
+            (valid_env_name(prefix) && !v.trim().is_empty()).then(|| riot_protocol::UserEnvGroup {
+                prefix: prefix.to_owned(),
+                description: v,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.prefix.cmp(&b.prefix));
+    out
+}
+
+/// 设置（或删除，`description` 为空时）一组变量的说明。换行压成空格、
+/// 截到 [`USER_ENV_GROUP_MAX_CHARS`]。
+pub fn save_user_env_group_at(p: &Path, prefix: &str, description: &str) -> Result<(), ConfigError> {
+    if !valid_env_name(prefix) {
+        return Err(ConfigError::Parse(ui_error!(
+            "kernel.config.envName",
+            name = prefix
+        )));
+    }
+    let one_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = one_line.chars().take(USER_ENV_GROUP_MAX_CHARS).collect();
+    save_key_at(p, &format!("{USER_ENV_GROUP_PREFIX}{prefix}"), &clipped)
+}
+
+/// 删掉已经没有变量的组说明。
+fn prune_user_env_groups_at(p: &Path) -> Result<(), ConfigError> {
+    let names: Vec<String> = load_user_env_at(p).into_iter().map(|(n, _)| n).collect();
+    for g in load_user_env_groups_at(p) {
+        let head = format!("{}_", g.prefix);
+        if !names.iter().any(|n| n.starts_with(&head)) {
+            save_key_at(p, &format!("{USER_ENV_GROUP_PREFIX}{}", g.prefix), "")?;
+        }
+    }
+    Ok(())
+}
+
+/// auth.json 里一个变量的范围存在 `env-scope:NAME` 下，值是 JSON 数组字符串。
+/// 范围不是机密，但它跟着变量走、和变量一起删，放在一个文件里最不容易对不上。
+/// 没有这个键 = 「不限」（引入范围之前的行为）。
+pub const USER_ENV_SCOPE_PREFIX: &str = "env-scope:";
+
+/// 读出全部用户环境变量的范围。
+pub fn load_user_env_scopes_at(p: &Path) -> HashMap<String, Vec<String>> {
+    load_auth(p)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let name = k.strip_prefix(USER_ENV_SCOPE_PREFIX)?;
+            let scope: Vec<String> = serde_json::from_str(&v).ok()?;
+            Some((name.to_owned(), scope))
+        })
+        .collect()
+}
+
+/// 设置一个用户环境变量的范围。空、或含 `*` 时删掉这个键（= 不限）。
+pub fn save_user_env_scope_at(p: &Path, name: &str, scope: &[String]) -> Result<(), ConfigError> {
+    if !valid_env_name(name) {
+        return Err(ConfigError::Parse(ui_error!(
+            "kernel.config.envName",
+            name = name
+        )));
+    }
+    if let Some(bad) = scope
+        .iter()
+        .find(|e| !riot_protocol::secret::valid_scope_entry(e))
+    {
+        return Err(ConfigError::Parse(ui_error!(
+            "kernel.secrets.badScope",
+            entry = bad
+        )));
+    }
+    let unbounded = scope.is_empty() || scope.iter().any(|e| e == "*");
+    let raw = if unbounded {
+        String::new()
+    } else {
+        serde_json::to_string(scope).unwrap_or_default()
+    };
+    save_key_at(p, &format!("{USER_ENV_SCOPE_PREFIX}{name}"), &raw)
 }
 
 /// 设置页里的一行：名字和打码后的值。整值只在宿主和内核之间走。
@@ -1106,70 +1200,15 @@ pub struct UserEnvEntry {
     /// `env` 里引用了它的 MCP 服务器 id。删掉它这些服务器就起不来。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub used_by: Vec<String>,
+    /// 允许送到哪儿（见 `riot_protocol::secret`）。空 = 不限。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
 }
 
-/// MCP 服务器 `env` 值里引用用户环境变量的前缀：`${env:NAME}`。
-///
-/// 让 config.json 只存名字：值留在 0600 的 auth.json 里，宿主起进程前
-/// 才展开。没有它，模型配 MCP 时只能写脚本把值抄进 config.json —— 同一
-/// 份秘密多出一份明文，且落在保护更弱的文件里。
-const ENV_REF_OPEN: &str = "${env:";
-
-/// 值里引用到的变量名（去重、按出现顺序）。名字不合法的不算引用，原样留着。
-pub fn env_refs(value: &str) -> Vec<&str> {
-    let mut out: Vec<&str> = Vec::new();
-    let mut rest = value;
-    while let Some(i) = rest.find(ENV_REF_OPEN) {
-        let after = &rest[i + ENV_REF_OPEN.len()..];
-        let Some(end) = after.find('}') else { break };
-        let name = &after[..end];
-        if valid_env_name(name) {
-            if !out.contains(&name) {
-                out.push(name);
-            }
-            rest = &after[end + 1..];
-        } else {
-            rest = after;
-        }
-    }
-    out
-}
-
-/// 把值里的 `${env:NAME}` 换成 `lookup` 给的值。有引用查不到时返回
-/// 缺的名字，一个都不换 —— 半展开的值交给服务器只会换来一个更难懂的
-/// 认证失败。
-pub fn expand_env_refs<'a, F>(value: &str, lookup: F) -> Result<String, Vec<String>>
-where
-    F: Fn(&str) -> Option<&'a str>,
-{
-    let missing: Vec<String> = env_refs(value)
-        .into_iter()
-        .filter(|n| lookup(n).is_none())
-        .map(str::to_owned)
-        .collect();
-    if !missing.is_empty() {
-        return Err(missing);
-    }
-    // 一遍扫完：换进去的值里碰巧也有 `${env:…}` 时不能再展开它。
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(i) = rest.find(ENV_REF_OPEN) {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + ENV_REF_OPEN.len()..];
-        match after.find('}').map(|end| (&after[..end], end)) {
-            Some((name, end)) if valid_env_name(name) => {
-                out.push_str(lookup(name).unwrap_or_default());
-                rest = &after[end + 1..];
-            }
-            _ => {
-                out.push_str(ENV_REF_OPEN);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    Ok(out)
-}
+// MCP 服务器 `env` 值里可以写 `${env:NAME}` 引用用户环境变量：让 config.json
+// 只存名字，值留在 0600 的 auth.json 里，宿主起进程前才展开。没有它，模型配
+// MCP 时只能写脚本把值抄进 config.json —— 同一份秘密多出一份明文，且落在
+// 保护更弱的文件里。展开规则见 `riot_protocol::secret::expand_env_refs`。
 
 impl McpServerConfig {
     /// `env` 里引用到的全部用户环境变量名。
@@ -2228,31 +2267,6 @@ pub fn save_at(p: &Path, c: &AppConfig) -> Result<(), ConfigError> {
 #[allow(clippy::disallowed_methods, clippy::disallowed_types)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn env_引用_展开_缺的报名字_不合法的原样留() {
-        let vars = [("SSH_PROD__PASSWORD", "p@ss"), ("TOKEN", "${env:X}")];
-        let look = |n: &str| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| *v);
-
-        assert_eq!(
-            expand_env_refs("${env:SSH_PROD__PASSWORD}", look).unwrap(),
-            "p@ss"
-        );
-        assert_eq!(
-            expand_env_refs("Bearer ${env:TOKEN} / ${env:TOKEN}", look).unwrap(),
-            "Bearer ${env:X} / ${env:X}",
-            "换进去的值不再展开"
-        );
-        assert_eq!(
-            expand_env_refs("${HOME} ${env:bad-name} ${env:", look).unwrap(),
-            "${HOME} ${env:bad-name} ${env:"
-        );
-        assert_eq!(
-            expand_env_refs("${env:A}${env:TOKEN}${env:B}${env:A}", look).unwrap_err(),
-            ["A", "B"]
-        );
-        assert_eq!(env_refs("x ${env:A} ${env:A} ${env:B}"), ["A", "B"]);
-    }
 
     /// 造一个配好一家服务方的配置。测"配置好之后"的行为用它。
     fn one_provider() -> AppConfig {
@@ -3593,5 +3607,62 @@ mod tests {
             Some("sk-x")
         );
         std::fs::remove_file(&p).ok();
+    }
+
+    /// 设置层变量的范围存在 auth.json 的 `env-scope:` 下；「不限」不占键；删变量
+    /// 连范围一起删；写错的条目拒绝。
+    #[test]
+    fn 环境变量范围的存取() {
+        let dir = std::env::temp_dir().join(format!("riot-env-scope-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("auth.json");
+        let _ = std::fs::remove_file(&p);
+
+        save_user_env_at(&p, "GH", "ghp_x").expect("写变量");
+        save_user_env_scope_at(&p, "GH", &["web:github.com".into(), "process".into()]).expect("写范围");
+        assert_eq!(
+            load_user_env_scopes_at(&p).get("GH").cloned(),
+            Some(vec!["web:github.com".to_owned(), "process".to_owned()])
+        );
+        assert_eq!(load_user_env_at(&p), vec![("GH".to_owned(), "ghp_x".to_owned())], "范围键不算变量");
+
+        save_user_env_scope_at(&p, "GH", &["*".into()]).expect("改成不限");
+        assert!(!load_user_env_scopes_at(&p).contains_key("GH"), "不限不占键");
+
+        save_user_env_scope_at(&p, "GH", &["web:a.test".into()]).expect("写范围");
+        save_user_env_at(&p, "GH", "").expect("删变量");
+        assert!(load_user_env_scopes_at(&p).is_empty(), "删变量连范围一起删");
+
+        assert!(save_user_env_scope_at(&p, "GH", &["ftp:x".into()]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 组说明的存取_最后一个变量删了说明跟着删() {
+        let dir = std::env::temp_dir().join(format!("riot-env-group-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("auth.json");
+        let _ = std::fs::remove_file(&p);
+
+        save_user_env_at(&p, "PERF_SYSTEM_URL", "https://x").expect("写变量");
+        save_user_env_at(&p, "PERF_SYSTEM_USER", "u").expect("写变量");
+        save_user_env_group_at(&p, "PERF_SYSTEM", "性能测试平台\n登录用").expect("写说明");
+        assert_eq!(
+            load_user_env_groups_at(&p),
+            vec![riot_protocol::UserEnvGroup {
+                prefix: "PERF_SYSTEM".into(),
+                description: "性能测试平台 登录用".into(),
+            }],
+            "换行压成空格"
+        );
+        assert_eq!(load_user_env_at(&p).len(), 2, "说明键不算变量");
+
+        save_user_env_at(&p, "PERF_SYSTEM_URL", "").expect("删一个");
+        assert_eq!(load_user_env_groups_at(&p).len(), 1, "组里还有变量，说明留着");
+        save_user_env_at(&p, "PERF_SYSTEM_USER", "").expect("删最后一个");
+        assert!(load_user_env_groups_at(&p).is_empty(), "组空了说明跟着删");
+
+        assert!(save_user_env_group_at(&p, "BAD-NAME", "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -331,6 +331,21 @@ export function TrashIcon() {
   );
 }
 
+/** 允许范围（环境变量行操作）。 */
+export function ShieldIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path
+        d="M8 1.8 13 3.7v3.8c0 3.2-2.1 5.6-5 6.7-2.9-1.1-5-3.5-5-6.7V3.7L8 1.8Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function DotsIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
@@ -387,6 +402,21 @@ export function EyeIcon() {
         strokeLinejoin="round"
       />
       <circle cx="8" cy="8" r="1.9" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+}
+
+/** 复制：两张错开叠放的纸。 */
+export function CopyIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.8" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M10.8 3.4V3.3c0-1-.8-1.8-1.8-1.8H4.3c-1 0-1.8.8-1.8 1.8V8c0 1 .8 1.8 1.8 1.8h.1"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

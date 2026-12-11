@@ -48,7 +48,8 @@ pub trait BrowserAccess: Send + Sync {
     /// 导航到一个地址并等加载完成。
     async fn navigate(&self, url: &str) -> Result<(), BrowserUnavailable>;
 
-    /// 整页截图，返回 **base64 编码**的 JPEG（见 [`SHOT_MEDIA_TYPE`]）。
+    /// 截当前视口（默认，`full_page = false`）或整页（`full_page = true`），
+    /// 返回 **base64 编码**的 JPEG（见 [`SHOT_MEDIA_TYPE`]）。
     ///
     /// 不解码成字节是刻意的:CDP 给的就是 base64，而工具要塞进内容块的
     /// 也是 base64。中间解一次再编一次纯属白做，对一张几百 KB 的图还要
@@ -57,14 +58,22 @@ pub trait BrowserAccess: Send + Sync {
     /// `deterministic` 为真时，截图前把 CSS 动画/过渡按 0 时长收尾、隐藏
     /// 文本光标，截完复原 —— 用于两次截图做像素 diff 的场景（回归、验收），
     /// 否则转圈动画、闪烁光标会让每一帧都不一样。默认为假（如实拍当前一刻）。
-    async fn screenshot(&self, deterministic: bool) -> Result<String, BrowserUnavailable>;
+    async fn screenshot(
+        &self,
+        deterministic: bool,
+        full_page: bool,
+        png: bool,
+    ) -> Result<String, BrowserUnavailable>;
 
     /// 页面的可访问性快照，已经整形成文本。
     ///
     /// 行首的 `[n]` 是元素编号，交互方法（[`Self::click`] 等）用它指名
     /// 目标。编号只对**这一次快照**有效 —— 页面一变（导航、脚本改 DOM），
     /// 旧编号就指不到东西了。
-    async fn snapshot(&self) -> Result<String, BrowserUnavailable>;
+    ///
+    /// 长页面分页给:`page` 从 1 起，`None` 是第 1 页。不止一页时文本结尾
+    /// 说明共几页、怎么翻。编号覆盖整页，哪一页看到的都能直接用。
+    async fn snapshot(&self, page: Option<u32>) -> Result<String, BrowserUnavailable>;
 
     /// 带编号框的视口截图 + 编号清单（Set-of-Marks）。
     ///
@@ -137,7 +146,9 @@ pub trait BrowserAccess: Send + Sync {
     /// 给"并行研究/对比多个页面"用:模型想看另一个标签页的内容，又不该把
     /// 用户的画面抢走（面板是"你和模型看同一页"的约定）。返回纯文本、
     /// **不**产生可交互编号 —— 交互仍只作用于活动页（见 [`Self::click`]）。
-    async fn snapshot_tab(&self, tab: TabId) -> Result<String, InteractError>;
+    ///
+    /// `page` 同 [`Self::snapshot`]。
+    async fn snapshot_tab(&self, tab: TabId, page: Option<u32>) -> Result<String, InteractError>;
 
     /// 给一个文件输入框（`<input type=file>`）设置要上传的本地文件。
     ///
@@ -151,7 +162,10 @@ pub trait BrowserAccess: Send + Sync {
     /// `[约束]` 走 CDP 而不是 `document.cookie`:后者读不到 HttpOnly 的
     /// cookie，而会话令牌恰恰几乎都是 HttpOnly —— 少了它，登录态分析看到的
     /// 是残缺的一半。
-    async fn cookies(&self) -> Result<String, InteractError>;
+    ///
+    /// `name` 为 `None` 时列出全部，值截断显示；给了 `name` 只列同名的那几条，
+    /// 值完整给出 —— 长 JWT 只看前几十个字没法分析。
+    async fn cookies(&self, name: Option<String>) -> Result<String, InteractError>;
 
     /// 写入或删除当前页面的一条 Cookie。见 [`CookieOp`]。
     ///
@@ -195,6 +209,45 @@ pub trait BrowserAccess: Send + Sync {
     /// 请求**等我们放行 —— 有 bug 漏放一个，页面就卡死。所以没规则时保持
     /// 关闭（零风险），事件循环里对不匹配的请求一律 continue。
     async fn intercept(&self, op: InterceptOp) -> Result<String, InteractError>;
+
+    // ── 机密值（见 docs/SECRET_FLOW_DESIGN.md）──────────────────
+
+    /// 取一个机密值。值只进工具层的保险箱，不进模型看到的任何文本。
+    async fn fetch_secret(
+        &self,
+        source: crate::secret::SecretSource,
+    ) -> Result<crate::secret::CapturedSecret, InteractError>;
+
+    /// 同 [`Self::type_text`]，但要填的文本里有机密值：执行前核对目标元素
+    /// **所在 frame** 的 host，必须被 `scopes` 里的每一个范围都允许，否则拒绝、
+    /// 什么都不填。
+    ///
+    /// `[约束]` 由宿主在执行那一刻判定，不由工具层预判：从确认到执行之间页面
+    /// 可能已经跳走；登录框嵌在别家域名的 iframe 里时，顶层页面的 host 也不算数。
+    async fn type_guarded(
+        &self,
+        target: Target,
+        text: &str,
+        submit: bool,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError>;
+
+    /// 同 [`Self::set_cookie`]，但值里有机密值：执行前核对当前页面的 host。
+    async fn set_cookie_guarded(
+        &self,
+        op: CookieOp,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError>;
+
+    /// 在当前页面调用一个函数，把机密值作为参数传进去（不拼进脚本文本）。
+    /// `function` 是函数源码（`(secrets) => …`），`args` 是 `{名字: 值}`。
+    /// 执行前核对当前页面的 host。
+    async fn evaluate_with_secrets(
+        &self,
+        function: &str,
+        args: crate::secret::Secret<serde_json::Value>,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError>;
 }
 
 /// 对当前页面一条 Cookie 的改动。
@@ -417,10 +470,15 @@ impl BrowserAccess for NoBrowser {
     async fn navigate(&self, _url: &str) -> Result<(), BrowserUnavailable> {
         Err(unavailable())
     }
-    async fn screenshot(&self, _deterministic: bool) -> Result<String, BrowserUnavailable> {
+    async fn screenshot(
+        &self,
+        _deterministic: bool,
+        _full_page: bool,
+        _png: bool,
+    ) -> Result<String, BrowserUnavailable> {
         Err(unavailable())
     }
-    async fn snapshot(&self) -> Result<String, BrowserUnavailable> {
+    async fn snapshot(&self, _page: Option<u32>) -> Result<String, BrowserUnavailable> {
         Err(unavailable())
     }
     async fn snapshot_marked(&self) -> Result<MarkedView, BrowserUnavailable> {
@@ -468,13 +526,13 @@ impl BrowserAccess for NoBrowser {
     async fn source_of(&self, _target: Target) -> Result<String, InteractError> {
         Err(unavailable().into())
     }
-    async fn snapshot_tab(&self, _tab: TabId) -> Result<String, InteractError> {
+    async fn snapshot_tab(&self, _tab: TabId, _page: Option<u32>) -> Result<String, InteractError> {
         Err(unavailable().into())
     }
     async fn upload(&self, _target: Target, _paths: Vec<String>) -> Result<String, InteractError> {
         Err(unavailable().into())
     }
-    async fn cookies(&self) -> Result<String, InteractError> {
+    async fn cookies(&self, _name: Option<String>) -> Result<String, InteractError> {
         Err(unavailable().into())
     }
     async fn set_cookie(&self, _op: CookieOp) -> Result<String, InteractError> {
@@ -496,6 +554,36 @@ impl BrowserAccess for NoBrowser {
     async fn intercept(&self, _op: InterceptOp) -> Result<String, InteractError> {
         Err(unavailable().into())
     }
+    async fn fetch_secret(
+        &self,
+        _source: crate::secret::SecretSource,
+    ) -> Result<crate::secret::CapturedSecret, InteractError> {
+        Err(unavailable().into())
+    }
+    async fn type_guarded(
+        &self,
+        _target: Target,
+        _text: &str,
+        _submit: bool,
+        _scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        Err(unavailable().into())
+    }
+    async fn set_cookie_guarded(
+        &self,
+        _op: CookieOp,
+        _scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        Err(unavailable().into())
+    }
+    async fn evaluate_with_secrets(
+        &self,
+        _function: &str,
+        _args: crate::secret::Secret<serde_json::Value>,
+        _scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        Err(unavailable().into())
+    }
 }
 
 fn unavailable() -> BrowserUnavailable {
@@ -508,6 +596,12 @@ fn unavailable() -> BrowserUnavailable {
 /// 标着 PNG 的 JPEG —— 服务方要么直接拒收，要么解出一张坏图，而两种失败都
 /// 不会指向"类型写错了"。
 pub const SHOT_MEDIA_TYPE: &str = "image/jpeg";
+
+/// 快照一页最多给模型多少行（过滤后的行）。宿主分页、工具提示词共用。
+pub const SNAPSHOT_PAGE_LINES: usize = 400;
+
+/// 快照里元素名最多显示多少字，超出的截断并标出原长。宿主、工具提示词共用。
+pub const SNAPSHOT_NAME_CHARS: usize = 80;
 
 /// 一个标签页的编号。
 ///

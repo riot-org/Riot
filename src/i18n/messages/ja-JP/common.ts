@@ -15,6 +15,8 @@ export default {
   "common.back": "戻る",
   "common.retry": "再試行",
   "common.refresh": "更新",
+  "common.refreshing": "更新中…",
+  "common.refreshed": "更新済み",
   "common.copy": "コピー",
   "common.copied": "コピーしました",
   "common.open": "開く",

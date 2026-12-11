@@ -58,6 +58,7 @@ export default {
   "host.apps.coverTooBig": "표지 이미지가 {mb} MB 한도를 넘었습니다.",
   "host.apps.undeclaredDomain": "앱 매니페스트에 {host}이(가) 선언되지 않아 접근할 수 없습니다. Riot에게 app.json의 permissions.network에 추가해 달라고 하세요.",
   "host.apps.untrusted": "이 앱은 아직 이 컴퓨터에서 확인되지 않았습니다.",
+  "host.apps.badDomain": "{host}은(는) 공개 주소가 아니어서 추가할 수 없습니다.",
   "host.apps.permissionOff": "{host} 접근은 이 앱의 권한에서 꺼져 있습니다.",
   "host.apps.noGit": "git을 찾을 수 없어 앱 버전 기능을 쓸 수 없습니다. git을 설치하고 Riot을 다시 시작하세요.",
   "host.apps.git": "git 실행에 실패했습니다.",
@@ -150,4 +151,5 @@ export default {
   "host.plugin.idMismatch": "출처에 있는 플러그인은 “{actual}”이며 “{expected}”이 아닙니다. 업데이트하지 않았습니다.",
   "host.plugin.badMarketplace": "마켓 “{id}”의 ID 또는 출처가 비어 있거나 ID가 중복됩니다.",
   "host.plugin.officialMarketplaceRequired": "공식 마켓 “{id}”은(는) 삭제할 수 없습니다. 보고 싶지 않다면 비활성화하세요.",
+  "host.secrets.remoteReveal": "원격 접속에서는 민감한 값의 실제 내용을 볼 수 없습니다.",
 } satisfies Dict<typeof zh>;

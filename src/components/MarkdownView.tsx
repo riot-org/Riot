@@ -17,7 +17,7 @@ const RENDER_MAX = 1024 * 1024;
 let worker: Worker | null = null;
 let workerBroken = false;
 let nextId = 1;
-const pending = new Map<number, (html: string) => void>();
+const pending = new Map<number, { resolve: (html: string) => void; reject: (e: Error) => void }>();
 
 /** Worker 挂了（脚本加载失败 / 超时）就永久回退主线程，别反复撞墙。 */
 function markWorkerBroken(reason: unknown) {
@@ -26,7 +26,11 @@ function markWorkerBroken(reason: unknown) {
   console.warn("[markdown] Worker unavailable, falling back to main-thread rendering", reason);
   worker?.terminate();
   worker = null;
+  // 在途的每一个都要拒掉：它们的 3 秒兜底一看表里没了就什么都不做，只清表
+  // 的话这些 Promise 永远不结束，预览永远停在"正在渲染"、也走不到主线程回退。
+  const waiting = [...pending.values()];
   pending.clear();
+  for (const p of waiting) p.reject(new Error("worker unavailable"));
 }
 
 /** Worker 常驻单例：md 预览是高频操作，每次开一个 Worker 不值得。 */
@@ -36,7 +40,7 @@ function renderViaWorker(text: string): Promise<string> {
       type: "module",
     });
     worker.onmessage = (e: MessageEvent<{ id: number; html: string }>) => {
-      pending.get(e.data.id)?.(e.data.html);
+      pending.get(e.data.id)?.resolve(e.data.html);
       pending.delete(e.data.id);
     };
     worker.onerror = (e) => markWorkerBroken(e.message || e);
@@ -47,13 +51,19 @@ function renderViaWorker(text: string): Promise<string> {
     // 永远停在"正在渲染"。
     const timer = setTimeout(() => {
       if (pending.delete(id)) {
-        markWorkerBroken("timeout");
         reject(new Error("worker timeout"));
+        markWorkerBroken("timeout");
       }
     }, 3000);
-    pending.set(id, (html) => {
-      clearTimeout(timer);
-      resolve(html);
+    pending.set(id, {
+      resolve: (html) => {
+        clearTimeout(timer);
+        resolve(html);
+      },
+      reject: (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
     });
     worker?.postMessage({ id, text });
   });

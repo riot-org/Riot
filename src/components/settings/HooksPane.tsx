@@ -9,6 +9,7 @@ import {
 } from "../../bridge";
 import { type MessageKey, useT } from "../../i18n";
 import { Card, CardBlock, Group, Row } from "./layout";
+import { RefreshButton } from "./shared";
 
 const HOOK_EVENT_HINT: Record<string, MessageKey> = {
   PreToolUse: "settings.hooks.event.preToolUse",
@@ -25,13 +26,15 @@ export function HooksPane({ status, activeRoot }: { status: ConfigStatus; active
   const [loadError, setLoadError] = useState("");
   const configDir = status.configPath.replace(/\/[^/]*$/, "");
 
-  const refresh = async () => {
+  const refresh = async (): Promise<boolean> => {
     setLoadError("");
     try {
       setHooks(await hooksList(activeRoot));
+      return true;
     } catch (e) {
       setHooks(null);
       setLoadError(String(e));
+      return false;
     }
   };
   useEffect(() => {
@@ -66,11 +69,7 @@ export function HooksPane({ status, activeRoot }: { status: ConfigStatus; active
 
       <Group
         title={t("settings.hooks.registered")}
-        action={
-          <button className="btn-compact" onClick={() => void refresh()}>
-            {t("common.refresh")}
-          </button>
-        }
+        action={<RefreshButton onRefresh={refresh} />}
       >
         {loadError ? (
           <div className="empty-state">

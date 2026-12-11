@@ -43,7 +43,7 @@ import { tildify } from "../../pathDisplay";
 import { useDirectoryPicker } from "../DirPicker";
 import { Modal } from "../Modal";
 import { Card, CardBlock, Group, Row } from "./layout";
-import { type AskConfirm, Switch } from "./shared";
+import { type AskConfirm, RefreshButton, Switch } from "./shared";
 
 type Translate = ReturnType<typeof useT>["t"];
 
@@ -950,9 +950,11 @@ export function PluginsPane({
                     spellCheck={false}
                   />
                 ) : null}
-                <button className="ghost btn-compact" disabled={marketLoading} onClick={() => void loadMarket(true)}>
-                  {t("common.refresh")}
-                </button>
+                <RefreshButton
+                  className="ghost btn-compact"
+                  busy={marketLoading}
+                  onRefresh={() => loadMarket(true)}
+                />
                 <button className="ghost btn-compact" onClick={() => togglePanel("marketplaces")}>
                   {t("settings.plugins.marketplaces.manage")}
                 </button>

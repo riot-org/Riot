@@ -403,6 +403,11 @@ export type AskPreview =
       question: string;
     }
   | {
+      /**
+       * 这些变量所属的组（共同前缀，`PERF_SYSTEM`）。模型没给就没有，表单
+       * 不出组说明那一栏。
+       */
+      group?: EnvGroupAsk | null;
       kind: "env_vars";
       /**
        * 模型给的理由原文（为什么要这些变量），不翻译。
@@ -1004,6 +1009,34 @@ export type RpcRequest =
       };
     }
   | {
+      method: "secrets.list";
+      params: {
+        session_id: string;
+      };
+    }
+  | {
+      method: "secrets.reveal";
+      params: {
+        name: string;
+        session_id: string;
+      };
+    }
+  | {
+      method: "secrets.remove";
+      params: {
+        name: string;
+        session_id: string;
+      };
+    }
+  | {
+      method: "secrets.scope";
+      params: {
+        name: string;
+        scope: string[];
+        session_id: string;
+      };
+    }
+  | {
       method: "mcp.reconcile";
       params: {
         servers: McpServerSpec[];
@@ -1027,6 +1060,10 @@ export type RpcRequest =
   | {
       method: "env.set";
       params: {
+        /**
+         * 组说明的全量。老宿主不发 = 没有说明。
+         */
+        groups?: UserEnvGroup[];
         vars: UserEnvVar[];
       };
     }
@@ -1351,6 +1388,18 @@ export type RpcResponse =
     }
   | {
       data: {
+        items: SessionSecretInfo[];
+      };
+      result: "secrets";
+    }
+  | {
+      data: {
+        value: String;
+      };
+      result: "secret_value";
+    }
+  | {
+      data: {
         tools: ToolInfo[];
       };
       result: "tools_list";
@@ -1378,6 +1427,7 @@ export type RpcResponse =
     };
 export type LineKind = "context" | "add" | "del";
 export type ChangeStatus = ("created" | "modified" | "deleted") | "renamed";
+export type String = string;
 export type RpcErrorCode = ("session_not_found" | "invalid_params" | "internal") | "turn_in_progress";
 /**
  * 运行目标（编辑面板的"运行于"）。
@@ -1591,6 +1641,24 @@ export interface AskChoiceOption {
    * 给用户看的文案。
    */
   label: string;
+}
+/**
+ * 表单上的组说明一栏：用户可以改，提交时由表单直接存（宿主的 `env_group_set`）。
+ */
+export interface EnvGroupAsk {
+  /**
+   * 设置里已经有说明了。
+   */
+  described?: boolean;
+  /**
+   * 预填的说明：设置里已有的优先，没有就用模型写的。空 = 模型也说不准，
+   * 请用户写一句。
+   */
+  description?: string;
+  /**
+   * 组的前缀，`PERF_SYSTEM`。
+   */
+  prefix: string;
 }
 /**
  * 表单里的一个变量。
@@ -1817,6 +1885,11 @@ export interface TurnConfig {
    * （见 riot-tools 的 `user_env`）。每轮带全量：内核重启过也能对上。
    */
   user_env?: UserEnvVar[];
+  /**
+   * 变量组的说明（「性能测试平台登录」）。内核据此给模型列一份变量目录，
+   * 模型才找得到"登录某套环境"该用哪组变量。
+   */
+  user_env_groups?: UserEnvGroup[];
   vision: VisionSetup;
   web: WebSetup;
 }
@@ -1922,10 +1995,25 @@ export interface PermissionRule {
 }
 /**
  * 一个用户环境变量。
+ *
+ * `[约束]` 手写 `Debug`：值是凭证，`TurnConfig` 一旦被 `{:?}` 打进日志就落盘了。
  */
 export interface UserEnvVar {
   name: string;
+  /**
+   * 允许送到哪儿（见 `crate::secret`）。空 = 不限（老宿主不发这个字段）。
+   */
+  scope?: string[];
   value: string;
+}
+/**
+ * 一组用户环境变量的说明。组由名字前缀界定：`PERF_SYSTEM` 管
+ * `PERF_SYSTEM_URL`、`PERF_SYSTEM__USER` 这些（见 [`env_group_of`]）。
+ * 说明不是机密，可以进上下文。
+ */
+export interface UserEnvGroup {
+  description: string;
+  prefix: string;
 }
 /**
  * 视觉能力配置。
@@ -2307,6 +2395,25 @@ export interface McpServerStatus {
    * 对外的完整工具名(`mcp__…`)。
    */
   tools: string[];
+}
+/**
+ * 会话层一个值的样子（会话设置里的「敏感值」列表用），不含值。
+ */
+export interface SessionSecretInfo {
+  createdMs: number;
+  /**
+   * 值的字数。
+   */
+  len: number;
+  name: string;
+  /**
+   * 允许送到哪儿（范围条目，见本模块顶部）。
+   */
+  scope: string[];
+  /**
+   * 从哪儿取的，给人看。
+   */
+  source: string;
 }
 export interface ToolInfo {
   enabled: boolean;

@@ -60,6 +60,7 @@ export default {
   "host.apps.coverTooBig": "封面图片超过了 {mb} MB 上限。",
   "host.apps.undeclaredDomain": "应用的清单里没有声明 {host}，不能访问。让 Riot 把它加进 app.json 的 permissions.network。",
   "host.apps.untrusted": "这个应用还没确认过，不能运行。",
+  "host.apps.badDomain": "这个域名不能加：{host} 不是公网地址。",
   "host.apps.permissionOff": "访问 {host} 的权限已被你关闭。",
   "host.apps.noGit": "没找到 git，应用的版本功能用不了。装上 git 后重启 Riot 即可。",
   "host.apps.git": "git 执行失败。",
@@ -152,4 +153,5 @@ export default {
   "host.plugin.idMismatch": "来源里的插件叫「{actual}」，不是「{expected}」，没有升级。",
   "host.plugin.badMarketplace": "市场「{id}」的标识或来源为空，或标识重复。",
   "host.plugin.officialMarketplaceRequired": "官方市场「{id}」不能移除。不想看它的话可以停用。",
+  "host.secrets.remoteReveal": "远程访问时不能查看敏感值的真值。",
 };

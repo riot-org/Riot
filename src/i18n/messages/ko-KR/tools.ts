@@ -228,4 +228,11 @@ export default {
   "tools.browser.crawl": "{url} 크롤링",
   "tools.browser.handoff": "사용자 조작 요청: {prompt}",
   "tools.browser.handoffAny": "사용자에게 조작 넘기기",
+  "tools.ask.secret.web": "저장된 {names}을(를) 브라우저의 현재 페이지에 입력할까요? 현재 페이지가 로그인하려는 사이트인지 먼저 확인하세요.",
+  "tools.ask.secret.cookie": "저장된 {names}을(를) 현재 페이지의 쿠키에 쓸까요?",
+  "tools.ask.secret.evaluate": "저장된 {names}을(를) 현재 페이지의 스크립트에 넘길까요? 스크립트는 받은 값을 어디로든 보낼 수 있으니 먼저 스크립트를 확인하세요.",
+  "tools.ask.secret.request": "저장된 {names}을(를) {host}(으)로 가는 요청에 넣을까요?",
+  "tools.ask.secret.process": "이 세션에 저장된 {names}을(를) 이 명령에 넘길까요?",
+  "tools.ask.secret.file": "저장된 {names}을(를) 파일 {path}에 쓸까요?",
+  "tools.ask.secret.mcp": "저장된 {names}을(를) 인수로 MCP 서버 \"{server}\"에 넘길까요?",
 } satisfies Dict<typeof zh>;

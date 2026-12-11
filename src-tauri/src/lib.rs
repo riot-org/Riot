@@ -743,16 +743,27 @@ async fn widget_fetch(
     // 应用只能访问：清单里声明了的域名，而且这台电脑信任这个应用、用户没在
     // 权限页把这一项关掉（docs/APPS_PRODUCT.md §10.1）。界面那头也按同样的规则
     // 判断，这里再挡一次 —— 界面的判断错了、或者有人绕过界面直接调，都发不出去。
+    let mut app_hosts: Option<(Vec<String>, Vec<String>)> = None;
     if let Some(id) = &app {
         let (id, root, h) = (id.clone(), state.apps_dir(), host.clone());
-        let (declared, gate) = tokio::task::spawn_blocking(move || {
+        let (declared, gate, allowed, all) = tokio::task::spawn_blocking(move || {
             apps::manifest(&root, &id).map(|m| {
-                let declared = apps::declared_domains(&m.permissions).contains(&h);
-                (declared, app_perms::gate(&apps::consent_of(&root, &id), &format!("network:{h}")))
+                let domains = apps::declared_domains(&m.permissions);
+                let consent = apps::consent_of(&root, &id);
+                let declared = domains.contains(&h);
+                // 跳转也只许落在声明过、而且用户没在权限页关掉的域名上
+                // （见 widget_fetch::fetch）。
+                let allowed: Vec<String> = domains
+                    .iter()
+                    .filter(|d| matches!(app_perms::gate(&consent, &format!("network:{d}")), app_perms::Gate::Ok))
+                    .cloned()
+                    .collect();
+                (declared, app_perms::gate(&consent, &format!("network:{h}")), allowed, domains)
             })
         })
         .await
         .map_err(|e| ui_error!("host.apps.failed"; e))??;
+        app_hosts = Some((allowed, all));
         if !declared {
             return Err(ui_error!("host.apps.undeclaredDomain", host = host).into());
         }
@@ -762,11 +773,13 @@ async fn widget_fetch(
             app_perms::Gate::Off => return Err(ui_error!("host.apps.permissionOff", host = host).into()),
         }
     }
-    let out = widget_fetch::fetch(&url, &headers.unwrap_or_default()).await;
+    let scope = app_hosts.as_ref().map(|(allowed, declared)| widget_fetch::AppHosts { allowed, declared });
+    let out = widget_fetch::fetch(&url, &headers.unwrap_or_default(), scope).await;
     if let Some(app) = app {
         let detail = match &out {
             widget_fetch::FetchOutcome::Ok { code, .. } => code.to_string(),
             widget_fetch::FetchOutcome::Failed { .. } => "failed".to_owned(),
+            widget_fetch::FetchOutcome::NeedsDomain { host } => format!("redirect {host}: asking"),
         };
         let root = state.apps_dir();
         let _ = tokio::task::spawn_blocking(move || app_perms::record(&root, &app, "network", &host, &detail)).await;
@@ -963,6 +976,13 @@ async fn app_permission_set(
         app_perms::of(r, &id)
     })
     .await
+}
+
+/// 应用的请求跳转到了清单没声明的域名，用户点了「允许」：记进清单（见
+/// apps::allow_domain），界面随后重发。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn app_allow_domain(state: State<'_, AppState>, id: String, host: String) -> HostResult<()> {
+    apps_blocking(&state, move |r| apps::allow_domain(r, &id, &host)).await
 }
 
 /// 已信任的应用，权限声明和用户上次知道的不一样了（在对话之外被改的）。
@@ -1747,6 +1767,96 @@ async fn env_var_set(
 ) -> HostResult<Vec<config::UserEnvEntry>> {
     state.set_user_env(name.trim(), &value).await?;
     Ok(state.user_env_names().await)
+}
+
+/// 改一个用户环境变量的范围（设置页），回新的清单。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn env_var_set_scope(
+    state: State<'_, AppState>,
+    name: String,
+    scope: Vec<String>,
+) -> HostResult<Vec<config::UserEnvEntry>> {
+    state.set_user_env_scope(name.trim(), scope).await?;
+    Ok(state.user_env_names().await)
+}
+
+/// 环境变量组的说明清单（按前缀排序）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn env_groups_list(
+    state: State<'_, AppState>,
+) -> HostResult<Vec<riot_protocol::UserEnvGroup>> {
+    Ok(state.user_env_groups().await)
+}
+
+/// 写或删一条环境变量组的说明（空 = 删除），回新的清单。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn env_group_set(
+    state: State<'_, AppState>,
+    prefix: String,
+    description: String,
+) -> HostResult<Vec<riot_protocol::UserEnvGroup>> {
+    state.set_user_env_group(prefix.trim(), &description).await?;
+    Ok(state.user_env_groups().await)
+}
+
+// ── 会话里临时存的机密值（会话设置的「敏感值」）─────────────
+//
+// 模型用 save_as / capture_stdout_as 存下来的值。列表、删除、改范围、存为永久
+// 都是用户在界面上的操作，不经过模型。
+
+/// 会话层机密值列表（不含值）。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn secrets_list(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> HostResult<Vec<riot_protocol::secret::SessionSecretInfo>> {
+    state.secrets_list(&session_id).await
+}
+
+/// 一个会话层机密值的真值（界面上的「显示」「复制」）。
+///
+/// `[约束]` 返回值不许进任何日志。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn secrets_reveal(
+    state: State<'_, AppState>,
+    session_id: String,
+    name: String,
+) -> HostResult<String> {
+    state.secrets_reveal(&session_id, &name).await
+}
+
+/// 删掉一个会话层机密值，回新的列表。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn secrets_remove(
+    state: State<'_, AppState>,
+    session_id: String,
+    name: String,
+) -> HostResult<Vec<riot_protocol::secret::SessionSecretInfo>> {
+    state.secrets_remove(&session_id, &name).await?;
+    state.secrets_list(&session_id).await
+}
+
+/// 改一个会话层机密值的范围，回新的列表。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn secrets_set_scope(
+    state: State<'_, AppState>,
+    session_id: String,
+    name: String,
+    scope: Vec<String>,
+) -> HostResult<Vec<riot_protocol::secret::SessionSecretInfo>> {
+    state.secrets_set_scope(&session_id, &name, scope).await?;
+    state.secrets_list(&session_id).await
+}
+
+/// 存为永久：移到「设置 → 环境变量」，回新的列表。
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn secrets_promote(
+    state: State<'_, AppState>,
+    session_id: String,
+    name: String,
+) -> HostResult<Vec<riot_protocol::secret::SessionSecretInfo>> {
+    state.secrets_promote(&session_id, &name).await?;
+    state.secrets_list(&session_id).await
 }
 
 // ── 内置浏览器面板 ────────────────────────────────────
@@ -2869,6 +2979,7 @@ pub fn run() {
             app_import,
             app_permissions,
             app_permission_set,
+            app_allow_domain,
             app_server_scope,
             app_perm_news,
             app_perm_ack,
@@ -2943,6 +3054,14 @@ pub fn run() {
             set_api_key,
             env_vars_list,
             env_var_set,
+            env_var_set_scope,
+            env_groups_list,
+            env_group_set,
+            secrets_list,
+            secrets_reveal,
+            secrets_remove,
+            secrets_set_scope,
+            secrets_promote,
             mcp_status,
             mcp_restart,
             mcp_export_json,

@@ -227,4 +227,11 @@ export default {
   "tools.browser.crawl": "Crawl {url}",
   "tools.browser.handoff": "Hand over to the user: {prompt}",
   "tools.browser.handoffAny": "Hand over to the user",
+  "tools.ask.secret.web": "Fill the saved {names} into the current browser page? Make sure the page is the site you mean to sign in to.",
+  "tools.ask.secret.cookie": "Write the saved {names} into a cookie of the current page?",
+  "tools.ask.secret.evaluate": "Pass the saved {names} to a script on the current page? Once the script has the value it can send it anywhere, so read the script first.",
+  "tools.ask.secret.request": "Put the saved {names} into a request to {host}?",
+  "tools.ask.secret.process": "Pass {names}, stored in this session, to this command?",
+  "tools.ask.secret.file": "Write the saved {names} into the file {path}?",
+  "tools.ask.secret.mcp": "Pass the saved {names} as arguments to the MCP server \u201c{server}\u201d?",
 } satisfies Dict<typeof zh>;

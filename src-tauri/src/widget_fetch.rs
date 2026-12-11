@@ -49,6 +49,19 @@ pub enum FetchOutcome {
     Failed {
         reason: String,
     },
+    /// 应用的请求跳转到了清单没声明的域名。界面问用户一次（允许就记进清单，
+    /// 见 apps::allow_domain），点了允许再重发。
+    NeedsDomain {
+        host: String,
+    },
+}
+
+/// 应用的请求能落到哪些域名（见 [`fetch`]）。
+pub struct AppHosts<'a> {
+    /// 声明了、用户没关掉的：直接跟过去。
+    pub allowed: &'a [String],
+    /// 声明了的（含被关掉的）。跳到被关掉的照拒 —— 用户亲手关的，不再问。
+    pub declared: &'a [String],
 }
 
 /// 地址能不能给组件访问。不能的话给出原因。
@@ -167,7 +180,7 @@ static CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
         .dns_resolver(Arc::new(PublicOnly))
         // 跳转到哪儿都要再过一遍地址检查：公网地址 302 到 127.0.0.1 也算本机。
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
+            if attempt.previous().len() >= MAX_REDIRECTS {
                 attempt.error("跳转太多")
             } else if check_url(attempt.url().as_str()).is_err() {
                 attempt.error("跳转到了本机或局域网地址")
@@ -181,21 +194,48 @@ static CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
         .map_err(|e| e.to_string())
 });
 
+/// 应用用的客户端：不自动跟跳转，由 [`fetch_inner`] 自己跟 —— 每一跳都要
+/// 再对一遍应用声明的域名，而 reqwest 的跳转策略是全局的，拿不到"这次是
+/// 哪个应用、它声明了什么"。
+static MANUAL_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .dns_resolver(Arc::new(PublicOnly))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Riot-Widget")
+        .build()
+        .map_err(|e| e.to_string())
+});
+
+/// 跳转最多跟几次（两个客户端一致）。
+const MAX_REDIRECTS: usize = 5;
+
 /// 代组件取一次。永远返回 `FetchOutcome`（失败也是），组件那边统一按结果处理。
-pub async fn fetch(raw_url: &str, headers: &serde_json::Map<String, serde_json::Value>) -> FetchOutcome {
-    match fetch_inner(raw_url, headers).await {
+///
+/// `app`：给了就是应用发的请求，**每一跳**的主机都要在它的清单里。只查首跳
+/// 的话，声明域名上的一个开放跳转就能把请求带到任意公网地址，而确认页上
+/// "会访问这些域名"成了假话。跳到没声明的域名不直接报错，回
+/// [`FetchOutcome::NeedsDomain`] 让界面问用户一次 —— API 跳到 CDN 是正常用法。
+pub async fn fetch(
+    raw_url: &str,
+    headers: &serde_json::Map<String, serde_json::Value>,
+    app: Option<AppHosts<'_>>,
+) -> FetchOutcome {
+    match fetch_inner(raw_url, headers, app).await {
         Ok(o) => o,
         Err(reason) => FetchOutcome::Failed { reason },
     }
 }
 
-async fn fetch_inner(
-    raw_url: &str,
+fn host_of(url: &reqwest::Url) -> String {
+    url.host_str().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn build_request(
+    client: &reqwest::Client,
+    url: reqwest::Url,
     headers: &serde_json::Map<String, serde_json::Value>,
-) -> Result<FetchOutcome, String> {
-    let url = check_url(raw_url)?;
-    ensure_public_dns(&url).await?;
-    let client = CLIENT.as_ref().map_err(Clone::clone)?;
+) -> reqwest::RequestBuilder {
     let mut req = client.get(url);
     for (k, v) in headers {
         let Some(v) = v.as_str() else { continue };
@@ -204,7 +244,63 @@ async fn fetch_inner(
         }
         req = req.header(k.as_str(), v);
     }
-    let mut res = req.send().await.map_err(|e| describe_error(&e))?;
+    req
+}
+
+async fn fetch_inner(
+    raw_url: &str,
+    headers: &serde_json::Map<String, serde_json::Value>,
+    app: Option<AppHosts<'_>>,
+) -> Result<FetchOutcome, String> {
+    let url = check_url(raw_url)?;
+    ensure_public_dns(&url).await?;
+    let mut res = match app {
+        None => {
+            let client = CLIENT.as_ref().map_err(Clone::clone)?;
+            build_request(client, url, headers)
+                .send()
+                .await
+                .map_err(|e| describe_error(&e))?
+        }
+        Some(app) => {
+            let client = MANUAL_CLIENT.as_ref().map_err(Clone::clone)?;
+            let mut url = url;
+            let mut hops = 0usize;
+            loop {
+                let host = host_of(&url);
+                if !app.allowed.iter().any(|a| a == &host) {
+                    if app.declared.iter().any(|d| d == &host) {
+                        return Err(format!("跳转到了 {host}，你在权限页关掉了它"));
+                    }
+                    return Ok(FetchOutcome::NeedsDomain { host });
+                }
+                let res = build_request(client, url.clone(), headers)
+                    .send()
+                    .await
+                    .map_err(|e| describe_error(&e))?;
+                if !res.status().is_redirection() {
+                    break res;
+                }
+                let Some(next) = res
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|loc| url.join(loc).ok())
+                else {
+                    // 304 之类没有去处的 3xx：照原样交给应用。
+                    break res;
+                };
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err("跳转被拒绝：跳转太多".into());
+                }
+                let next = check_url(next.as_str())
+                    .map_err(|_| "跳转被拒绝：跳转到了本机或局域网地址".to_owned())?;
+                ensure_public_dns(&next).await?;
+                url = next;
+            }
+        }
+    };
     let code = res.status().as_u16();
     let content_type = res
         .headers()

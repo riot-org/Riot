@@ -6,10 +6,12 @@
 //! 2. **保序**（[`scheduler`]）—— 结果顺序必须可重放，否则黄金回放就废了
 //! 3. **级联**（[`scheduler`]）—— 级联范围搞错会误杀无关工具
 
+pub mod env_catalog;
 pub mod partition;
 pub mod redact;
 pub mod registry;
 pub mod scheduler;
+pub mod secrets;
 pub mod tools;
 pub mod user_env;
 

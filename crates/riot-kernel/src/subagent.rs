@@ -1311,6 +1311,9 @@ impl Tool for TaskTool {
         // 两条路的动静都进登记表；同步路另外转成父卡片的进度行。
         let tasks_for_events = Arc::clone(&self.deps.tasks);
         let id_for_events = agent_id.clone();
+        // 子 agent 共用父会话的会话层机密值：它取的令牌父会话接着要用，父会话
+        // 存的它也要用得上（见 docs/SECRET_FLOW_DESIGN.md §8.1）。
+        riot_tools::user_env::session_alias(agent_id.as_str(), ctx.session_id.as_str());
         let progress = (!background).then(|| ctx.progress.clone());
         let on_event = move |ev: JobEvent| match ev {
             JobEvent::Activity {
@@ -1701,6 +1704,7 @@ mod tests {
             extra: None,
             has_hooks: false,
             digests_dir: None,
+            env_catalog: None,
             flavor: crate::prompt::Flavor::Anthropic,
         });
         for kind in [Kind::Explore, Kind::GeneralPurpose] {

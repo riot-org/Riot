@@ -472,7 +472,25 @@ pub enum AskPreview {
         /// 模型给的理由原文（为什么要这些变量），不翻译。
         reason: String,
         vars: Vec<EnvVarAsk>,
+        /// 这些变量所属的组（共同前缀，`PERF_SYSTEM`）。模型没给就没有，表单
+        /// 不出组说明那一栏。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<EnvGroupAsk>,
     },
+}
+
+/// 表单上的组说明一栏：用户可以改，提交时由表单直接存（宿主的 `env_group_set`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EnvGroupAsk {
+    /// 组的前缀，`PERF_SYSTEM`。
+    pub prefix: String,
+    /// 预填的说明：设置里已有的优先，没有就用模型写的。空 = 模型也说不准，
+    /// 请用户写一句。
+    #[serde(default)]
+    pub description: String,
+    /// 设置里已经有说明了。
+    #[serde(default)]
+    pub described: bool,
 }
 
 /// 表单里的一个变量。

@@ -23,6 +23,7 @@ pub mod provider;
 pub mod rpc;
 pub mod runner;
 pub mod schedule;
+pub mod secret;
 pub mod suspend;
 pub mod task;
 pub mod terminal;
@@ -57,7 +58,7 @@ pub use message::{
     UserContent,
 };
 pub use permission::{
-    AskPreview, DecisionReason, EnvVarAsk, PermissionAsk, PermissionContext, PermissionMode,
+    AskPreview, DecisionReason, EnvGroupAsk, EnvVarAsk, PermissionAsk, PermissionContext, PermissionMode,
     PermissionResponse, PermissionResult, PermissionRule, PermissionUpdate, RuleDecision,
     RuleSource, SafetyKind, UpdateScope,
 };
@@ -80,8 +81,8 @@ pub use tool::{
 };
 pub use turn::{
     ApiProtocol, EndpointSampling, ImageInput, ModelEndpoint, Nudge, OpenaiApi, PluginRef,
-    QueuedSummary, SandboxKind, ScheduledWake, TurnConfig, TurnInput, TurnLimits, UserEnvVar,
-    VisionSetup, WebSetup,
+    QueuedSummary, SandboxKind, ScheduledWake, TurnConfig, TurnInput, TurnLimits, UserEnvGroup,
+    UserEnvVar, VisionSetup, WebSetup, env_group_of,
 };
 pub use vision::{DescribeRequest, NoVision, VisionAccess, VisionError};
 pub use web::{

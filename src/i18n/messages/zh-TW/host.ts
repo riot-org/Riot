@@ -58,6 +58,7 @@ export default {
   "host.apps.coverTooBig": "封面圖片超過了 {mb} MB 上限。",
   "host.apps.undeclaredDomain": "應用的清單裡沒有宣告 {host}，不能存取。讓 Riot 把它加進 app.json 的 permissions.network。",
   "host.apps.untrusted": "這個應用還沒確認過，不能執行。",
+  "host.apps.badDomain": "這個網域不能加：{host} 不是公網位址。",
   "host.apps.permissionOff": "存取 {host} 的權限已被你關閉。",
   "host.apps.noGit": "找不到 git，應用的版本功能無法使用。安裝 git 後重新啟動 Riot 即可。",
   "host.apps.git": "git 執行失敗。",
@@ -150,4 +151,5 @@ export default {
   "host.plugin.idMismatch": "來源裡的外掛叫「{actual}」，不是「{expected}」，沒有升級。",
   "host.plugin.badMarketplace": "市集「{id}」的標識或來源為空，或標識重複。",
   "host.plugin.officialMarketplaceRequired": "官方市集「{id}」不能移除。不想看它的話可以停用。",
+  "host.secrets.remoteReveal": "遠端存取時不能查看敏感值的真值。",
 } satisfies Dict<typeof zh>;

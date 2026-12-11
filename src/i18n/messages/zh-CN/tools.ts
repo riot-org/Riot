@@ -234,4 +234,11 @@ export default {
   "tools.browser.crawl": "爬取 {url}",
   "tools.browser.handoff": "请用户操作：{prompt}",
   "tools.browser.handoffAny": "请用户接管操作",
+  "tools.ask.secret.web": "要把保存的 {names} 填进浏览器当前页面。请先确认当前页面就是你要登录的网站。",
+  "tools.ask.secret.cookie": "要把保存的 {names} 写进当前页面的 Cookie。",
+  "tools.ask.secret.evaluate": "要把保存的 {names} 交给当前页面里的一段脚本。脚本拿到值后能把它发到任何地方，请先看清脚本。",
+  "tools.ask.secret.request": "要把保存的 {names} 放进发往 {host} 的请求。",
+  "tools.ask.secret.process": "要把会话里存的 {names} 交给这条命令。",
+  "tools.ask.secret.file": "要把保存的 {names} 写进文件 {path}。",
+  "tools.ask.secret.mcp": "要把保存的 {names} 作为参数交给 MCP 服务器「{server}」。",
 };

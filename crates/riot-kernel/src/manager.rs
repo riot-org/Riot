@@ -107,6 +107,27 @@ impl SessionManager {
         bridge: Arc<crate::bridge::HostBridge>,
     ) -> Self {
         let transcripts = Arc::new(riot_store::Transcripts::new(&sessions_dir));
+        let group_bridge = Arc::clone(&bridge);
+        riot_tools::user_env::install_group_writer(Arc::new(move |prefix, description| {
+            let b = Arc::clone(&group_bridge);
+            Box::pin(async move {
+                match b
+                    .call(riot_protocol::hostcall::HostRequest::EnvDescribeGroup {
+                        prefix,
+                        description,
+                    })
+                    .await
+                {
+                    Ok(riot_protocol::hostcall::HostResponse::Ok) => Ok(()),
+                    Ok(riot_protocol::hostcall::HostResponse::Error { message, .. }) => {
+                        Err(message)
+                    }
+                    Ok(other) => Err(format!("unexpected host response: {other:?}")),
+                    Err(e) => Err(format!("应用没有响应：{e}")),
+                }
+            })
+        }));
+
         Self {
             sessions: Mutex::new(HashMap::new()),
             digests: Arc::new(crate::digest::DigestWriter::new(
@@ -346,6 +367,8 @@ impl SessionManager {
             self.transcripts.dir(),
             session_id,
         ));
+        // 会话里临时存的机密值和它的名字表一起清掉。
+        riot_tools::user_env::session_drop(session_id);
     }
 
     pub async fn history(&self, session_id: &str) -> Option<(Vec<Message>, Vec<Message>)> {
@@ -417,7 +440,7 @@ impl SessionManager {
         session.set_mode(tier).await;
         session.set_planning(config.planning || legacy_plan).await;
         session.set_python_venv(config.python_venv.clone()).await;
-        crate::set_user_env(config.user_env.clone());
+        crate::set_user_env(config.user_env.clone(), config.user_env_groups.clone());
         session
             .set_system_prompt(config.system_prompt_extra.clone())
             .await;
@@ -683,7 +706,10 @@ impl SessionManager {
         worktree: Option<&riot_protocol::ForkWorktree>,
     ) -> Result<crate::session::Forked, RpcError> {
         let s = self.require(session_id).await?;
-        Ok(s.fork_into(message_id, target, worktree).await?)
+        let forked = s.fork_into(message_id, target, worktree).await?;
+        // 会话里临时存的机密值复制一份给新会话，此后两边各自独立。
+        riot_tools::user_env::session_fork(session_id, target.as_str());
+        Ok(forked)
     }
 
     pub async fn fork_preview(

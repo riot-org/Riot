@@ -9,7 +9,8 @@
 //! 一项权限现在能不能用（[`gate`]）：这台电脑**已信任**这个应用 —— 本机创建的
 //! 创建时就是，导入的要过确认页 —— 而且用户没在权限页把它**关掉**。不再有
 //! 「用到时询问」：信任的边界是"这是谁的代码"，不是"它连哪个域名"。清单里
-//! 没声明的一律用不了。
+//! 没声明的一律用不了 —— 唯一的例外是 riot.fetch 被跳转带到没声明的域名，
+//! 界面问一次、允许就记进清单（apps::allow_domain，docs/APPS_PRODUCT.md §10.1）。
 //!
 //! 开关和告知都按**键**认：
 //!
@@ -709,6 +710,24 @@ mod tests {
         let a = crate::apps::create(&root, "x", "", "<p/>", vec![], "").expect("建");
         assert!(set(&root, &a.id, "network:evil.com", true).is_err());
         assert!(crate::apps::list(&root)[0].domains.is_empty());
+    }
+
+    /// 跳转到没声明的域名、用户点了允许：记进清单，权限页列着、能关，也不再
+    /// 弹"权限变了"。本机 / 内网的名字不收。
+    #[test]
+    fn 跳转域名允许后记进清单() {
+        let (_t, root) = root();
+        let a = crate::apps::create(&root, "x", "", "<p/>", vec!["api.com".into()], "").expect("建");
+        crate::apps::allow_domain(&root, &a.id, "CDN.example.com.").expect("允许");
+        let info = crate::apps::list(&root).remove(0);
+        assert!(info.declared_domains.contains(&"cdn.example.com".to_owned()), "{:?}", info.declared_domains);
+        assert!(info.domains.contains(&"cdn.example.com".to_owned()));
+        assert!(of(&root, &a.id).expect("列").iter().any(|p| p.key == "network:cdn.example.com"));
+        let n = news(&root, &a.id).expect("新");
+        assert!(n.added.is_empty() && n.removed.is_empty(), "用户刚点头加的，不该再告知");
+
+        assert!(crate::apps::allow_domain(&root, &a.id, "localhost").is_err());
+        assert!(crate::apps::allow_domain(&root, &a.id, "192.168.1.1").is_err());
     }
 
     #[test]

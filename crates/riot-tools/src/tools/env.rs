@@ -19,7 +19,9 @@
 //! [`AskPreview::EnvVars`]: riot_protocol::permission::AskPreview::EnvVars
 
 use async_trait::async_trait;
-use riot_protocol::permission::{DecisionReason, EnvVarAsk, PermissionContext, PermissionResult};
+use riot_protocol::permission::{
+    DecisionReason, EnvGroupAsk, EnvVarAsk, PermissionContext, PermissionResult,
+};
 use riot_protocol::text::UiText;
 use riot_protocol::tool::{
     PromptContext, ResultBudget, Tool, ToolContext, ToolOutcome, UiPayload, ValidationError,
@@ -41,6 +43,14 @@ struct Input {
     reason: String,
     /// 要用户提供的变量，1 到 8 个。
     vars: Vec<InputVar>,
+    /// 这些变量属于哪个服务 / 环境：它们共同的名字前缀，不带结尾下划线
+    /// （`PERF_SYSTEM`、`SSH_PROD`、`MOSS`）。每个变量名都要以 `前缀_` 开头。
+    #[serde(default)]
+    group: Option<String>,
+    /// 这组变量是做什么用的，一句话、用用户的语言（"性能测试平台的登录账号"）。
+    /// 存成组说明，以后每轮都在变量目录里。拿不准就留空，表单会请用户填。
+    #[serde(default)]
+    group_description: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -61,22 +71,65 @@ struct InputVar {
 
 pub struct RequestEnv;
 
+/// 组说明怎么处理，回一句给模型的话。
+///
+/// - 出过表单（有 [`CHOSEN_KEY`]）：说明由表单存（用户可能改过），这里只报
+///   现在存着的那句。
+/// - 没出表单（变量都配好了）：模型在补写说明。组还没有说明才存 —— 已有的
+///   可能是用户写的，不能被模型悄悄换掉。
+async fn note_group(
+    input: &serde_json::Value,
+    group: Option<&str>,
+    description: &str,
+) -> Option<String> {
+    let group = group?;
+    let description = description.trim();
+    let current = crate::user_env::group_description(group);
+    if input.get(CHOSEN_KEY).is_some() {
+        return Some(match current {
+            Some(d) => format!("组 {group} 的说明：{d}。"),
+            None => format!("组 {group} 还没有说明（用户没填）。"),
+        });
+    }
+    match current {
+        Some(d) if d == description || description.is_empty() => None,
+        Some(d) => Some(format!(
+            "组 {group} 已经有说明「{d}」，没有改。要改的话请用户在「设置 → 环境变量」里改。"
+        )),
+        None if description.is_empty() => None,
+        None => Some(match crate::user_env::describe_group(group, description).await {
+            Ok(()) => format!("已记下组 {group} 的说明：{description}。"),
+            Err(e) => format!("组说明没存上：{e}。"),
+        }),
+    }
+}
+
 fn parse(input: &serde_json::Value) -> Option<Input> {
     serde_json::from_value(input.clone()).ok()
 }
 
-/// 名字合法：字母或下划线开头，后面字母、数字、下划线 —— shell 里能
-/// 用 `$NAME` 引用的那种。和宿主 `config::valid_env_name` 同一条规则。
+/// 名字合法：shell 里能用 `$NAME` 引用的那种。和宿主、`${env:}` 引用同一条
+/// 规则（`riot_protocol::secret::valid_env_name`）。
 fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    riot_protocol::secret::valid_env_name(name)
 }
 
 /// 拆成表单的样子，供宿主渲染。放在这里而不是宿主里：字段名是这个工具的
 /// 输入契约（理由同 `ask::preview_parts`）。
-pub fn preview_parts(input: &serde_json::Value) -> Option<(String, Vec<EnvVarAsk>)> {
+///
+/// 组说明预填设置里已有的：那是用户确认过的，模型这次写的未必更准。
+pub fn preview_parts(
+    input: &serde_json::Value,
+) -> Option<(String, Vec<EnvVarAsk>, Option<EnvGroupAsk>)> {
     let parsed = parse(input)?;
+    let group = parsed.group.filter(|g| valid_name(g)).map(|prefix| {
+        let current = crate::user_env::group_description(&prefix);
+        EnvGroupAsk {
+            described: current.is_some(),
+            description: current.unwrap_or_else(|| parsed.group_description.trim().to_owned()),
+            prefix,
+        }
+    });
     Some((
         parsed.reason,
         parsed
@@ -92,6 +145,7 @@ pub fn preview_parts(input: &serde_json::Value) -> Option<(String, Vec<EnvVarAsk
                     .filter(|l| l.starts_with("https://") || l.starts_with("http://")),
             })
             .collect(),
+        group,
     ))
 }
 
@@ -136,6 +190,14 @@ impl Tool for RequestEnv {
              When there are several instances of the same kind of service (servers, accounts), \
              prefix the names per instance (`SSH_PROD__HOST`, `SSH_TEST__HOST`) so the user can \
              tell which value belongs to which.\n\n\
+             Set `group` to the shared name prefix (`SSH_PROD`, `PERF_SYSTEM`, `MOSS`) and \
+             `group_description` to one short line, in the user's language, saying what the set \
+             is for (\"性能测试平台的登录账号\", \"MOSS 语音合成接口\"). It is saved and shown to you \
+             in every later turn, which is how you find these variables again when the user says \
+             \"log in to the perf environment\". Only write what you actually know; if you are not \
+             sure what the system is, leave `group_description` empty and the form asks the user. \
+             To describe a group that is already fully configured, call this with its existing \
+             variables plus `group` and `group_description`: it saves without showing a form.\n\n\
              Call it when you are about to need the value, not before. If every variable you ask \
              for is already configured the call returns at once without bothering the user, so \
              you do not need to check first — and do not try to check with `echo $NAME`.\n\n\
@@ -224,6 +286,29 @@ impl Tool for RequestEnv {
             )));
         }
         let mut seen = std::collections::HashSet::new();
+        if let Some(g) = &parsed.group {
+            if !valid_name(g) {
+                return Err(ValidationError::rejected(format!(
+                    "group「{g}」不合法：写变量名共同的前缀，只用字母、数字、下划线，\
+                     不带结尾的下划线。"
+                )));
+            }
+            if let Some(v) = parsed
+                .vars
+                .iter()
+                .find(|v| riot_protocol::env_group_of(&v.name, [g.as_str()]).is_none())
+            {
+                return Err(ValidationError::rejected(format!(
+                    "变量「{}」不是以「{g}_」开头的：group 里的变量都要带这个前缀。\
+                     不是一组的分开调。",
+                    v.name
+                )));
+            }
+        } else if !parsed.group_description.trim().is_empty() {
+            return Err(ValidationError::rejected(
+                "写了 group_description 就要写 group（变量名共同的前缀）。",
+            ));
+        }
         for v in &parsed.vars {
             if !valid_name(&v.name) {
                 return Err(ValidationError::rejected(format!(
@@ -245,6 +330,7 @@ impl Tool for RequestEnv {
         let Some(parsed) = parse(&input) else {
             return ToolOutcome::failed("参数解析不了，重新组织一下 reason 和 vars。");
         };
+        let group_note = note_group(&input, parsed.group.as_deref(), &parsed.group_description).await;
         let asked: Vec<(String, bool)> = parsed
             .vars
             .into_iter()
@@ -302,6 +388,12 @@ impl Tool for RequestEnv {
                  在回复里说明缺什么、去哪里拿，等用户配好。",
                 missing.join("、")
             ));
+        }
+        if let Some(note) = group_note {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&note);
         }
 
         ToolOutcome::Ok {
@@ -380,7 +472,7 @@ mod tests {
                 ..
             }
         ));
-        let (_, vars) = preview_parts(&input()).unwrap();
+        let (_, vars, _) = preview_parts(&input()).unwrap();
         assert_eq!(
             vars.iter()
                 .map(|v| (v.name.as_str(), v.set))
@@ -433,7 +525,7 @@ mod tests {
                 { "name": "SSH_PASSPHRASE", "optional": true },
             ]
         });
-        let (_, vars) = preview_parts(&i).unwrap();
+        let (_, vars, _) = preview_parts(&i).unwrap();
         assert_eq!(
             vars.iter()
                 .map(|v| (v.name.as_str(), v.optional))
@@ -466,5 +558,31 @@ mod tests {
         let dup = json!({ "reason": "x", "vars": [{ "name": "A" }, { "name": "A" }] });
         assert!(RequestEnv.validate_input(&dup, &ctx).await.is_err());
         assert!(RequestEnv.validate_input(&input(), &ctx).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn group_校验前缀匹配() {
+        let ctx = tctx();
+        let ok = json!({
+            "reason": "登录性能测试平台",
+            "group": "PERF_SYSTEM",
+            "group_description": "性能测试平台登录",
+            "vars": [{ "name": "PERF_SYSTEM_URL" }, { "name": "PERF_SYSTEM_USER" }]
+        });
+        assert!(RequestEnv.validate_input(&ok, &ctx).await.is_ok());
+
+        let mismatch = json!({
+            "reason": "x",
+            "group": "PERF",
+            "vars": [{ "name": "OTHER_URL" }]
+        });
+        assert!(RequestEnv.validate_input(&mismatch, &ctx).await.is_err());
+
+        let desc_without_group = json!({
+            "reason": "x",
+            "group_description": "说明",
+            "vars": [{ "name": "PERF_URL" }]
+        });
+        assert!(RequestEnv.validate_input(&desc_without_group, &ctx).await.is_err());
     }
 }

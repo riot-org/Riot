@@ -80,7 +80,9 @@ pub enum BrowserError {
 }
 
 pub struct Browser {
-    child: Box<dyn ChildWrapper>,
+    /// 进程（连同进程组）。上锁是因为句柄被 `Arc` 共享，而收尾要 `&mut`：
+    /// 应用退出、启动超时都得在别人还握着句柄时把它杀掉。
+    child: tokio::sync::Mutex<Box<dyn ChildWrapper>>,
     /// 命令出口。写在单独的任务里 —— 直接持 `ChildStdin` 的话，
     /// 每个调用点都要拿到可变引用，而它们分布在不同的 async 上下文里。
     tx: mpsc::UnboundedSender<Vec<u8>>,
@@ -220,7 +222,7 @@ impl Browser {
         });
 
         Ok(Self {
-            child,
+            child: tokio::sync::Mutex::new(child),
             tx,
             pending,
             next_id: AtomicU64::new(1),
@@ -345,26 +347,35 @@ impl Browser {
     /// `[约束]` 强杀那一步不能省。CEF 的 helper 进程不受父进程退出影响，
     /// 漏掉就会在用户机器上堆积 —— 表现是"用久了越来越卡"，而且和本应用
     /// 完全对不上号。
-    pub async fn shutdown(mut self) {
+    pub async fn shutdown(&self) {
         let _ = self.send(&Command::Shutdown);
 
-        // 让写任务收到通道关闭，从而 drop stdin 制造 EOF。
-        drop(self.tx);
-
+        let mut child = self.child.lock().await;
         let graceful = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            self.child.inner_mut().wait(),
+            child.inner_mut().wait(),
         )
         .await;
         if graceful.is_err() {
             tracing::warn!("浏览器进程未在 5 秒内退出，强杀进程组");
         }
+        Self::kill_group(&mut child).await;
+    }
 
-        if let Err(e) = self.child.start_kill() {
+    /// 不等它自己收尾，直接杀掉整个进程组。启动超时（进程卡住、不会再回
+    /// `Ready`）时用：留着它就一直占着 profile 的单例锁，之后再起的每一个
+    /// 浏览器都拿不到锁、直接退出。
+    pub async fn kill_now(&self) {
+        let mut child = self.child.lock().await;
+        Self::kill_group(&mut child).await;
+    }
+
+    async fn kill_group(child: &mut Box<dyn ChildWrapper>) {
+        if let Err(e) = child.start_kill() {
             // 进程组已空时返回 ESRCH，那是正常路径。
             tracing::debug!(error = %e, "清理浏览器进程组");
         }
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.child.wait()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
     }
 }
 

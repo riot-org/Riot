@@ -29,6 +29,7 @@ import {
   notify,
   openInBrowser,
   widgetFetch,
+  appAllowDomain,
 } from "../bridge";
 import { useT } from "../i18n";
 import { openOnDesktop, readInBrowser, saveFile } from "../lib/appFileIo";
@@ -211,12 +212,23 @@ export function WidgetFrame({
   const consentFor = (host: string): Consent => {
     const a = appRef.current;
     if (!a) return consentOf(host);
-    return a.domains.includes(host) ? "allowed" : "denied";
+    return a.domains.includes(host) || redirectGranted.current.has(host) ? "allowed" : "denied";
   };
   /** 对话里的组件的同意条点了「允许 / 拒绝」。应用没有同意条，走不到这里。 */
   const allowHost = (host: string, allow: boolean) => decideHost(host, allow);
   /** 等用户同意的域名（同意条上显示的是第一个）。 */
   const [asking, setAsking] = useState<string[]>([]);
+  /**
+   * 应用的请求跳转到了清单没声明的域名，等用户点头的（第一个显示在同意条上）。
+   * 应用平时不问（声明即同意），只有这一种例外：API 跳到 CDN、对象存储是
+   * 正常用法，直接拒的话应用莫名其妙就坏了。允许 = 记进清单，权限页能关。
+   */
+  const [redirectAsk, setRedirectAsk] = useState<string[]>([]);
+  const redirectWaiting = useRef(new Map<string, FetchReq[]>());
+  /** 这次运行里拒过的跳转域名：轮询的应用不该每几秒问一遍。 */
+  const redirectDenied = useRef(new Set<string>());
+  /** 这次运行里刚允许的：父级的应用信息刷新之前，直接访问它也要认。 */
+  const redirectGranted = useRef(new Set<string>());
   const consentVersion = useWidgetFetchConsent();
   /** 等同意的请求，按域名分。 */
   const waiting = useRef(new Map<string, FetchReq[]>());
@@ -231,12 +243,48 @@ export function WidgetFrame({
   const post = (msg: Record<string, unknown>) =>
     ref.current?.contentWindow?.postMessage({ riotHost: true, ...msg }, "*");
 
-  const replyFetch = (id: number, r: WidgetFetchOutcome | { status: "failed"; reason: string }) => {
+  const replyFetch = (id: number, r: WidgetFetchOutcome) => {
     if (r.status === "ok") {
       post({ type: "fetch-result", id, code: r.code, contentType: r.contentType, body: r.body, truncated: r.truncated });
-    } else {
+    } else if (r.status === "failed") {
       post({ type: "fetch-result", id, error: r.reason });
+    } else {
+      post({ type: "fetch-result", id, error: t("transcript.widget.fetchDenied", { host: r.host }) });
     }
+  };
+
+  /** 宿主说跳转落到了没声明的域名：拒过的直接回拒，否则排进去等用户。 */
+  const askRedirect = (req: FetchReq, host: string) => {
+    if (redirectDenied.current.has(host)) {
+      replyFetch(req.id, { status: "needsDomain", host });
+      return;
+    }
+    const list = redirectWaiting.current.get(host) ?? [];
+    list.push(req);
+    redirectWaiting.current.set(host, list);
+    setRedirectAsk((prev) => (prev.includes(host) ? prev : [...prev, host]));
+  };
+
+  /** 同意条上点了允许 / 拒绝。允许先记进清单，记上了再把等着的重发。 */
+  const answerRedirect = (host: string, allow: boolean) => {
+    const reqs = redirectWaiting.current.get(host) ?? [];
+    redirectWaiting.current.delete(host);
+    setRedirectAsk((prev) => prev.filter((h) => h !== host));
+    const a = appRef.current;
+    if (!allow || !a) {
+      redirectDenied.current.add(host);
+      for (const req of reqs) replyFetch(req.id, { status: "needsDomain", host });
+      return;
+    }
+    appAllowDomain(a.id, host).then(
+      () => {
+        redirectGranted.current.add(host);
+        for (const req of reqs) sendFetch(req);
+      },
+      (e: unknown) => {
+        for (const req of reqs) replyFetch(req.id, { status: "failed", reason: String(e) });
+      },
+    );
   };
 
   /** 已同意的请求：限频排队，不在屏幕上就压着。 */
@@ -262,7 +310,8 @@ export function WidgetFrame({
       widgetFetch(req.url, req.headers, appRef.current?.id).then(
         (r) => {
           queued.current--;
-          replyFetch(req.id, r);
+          if (r.status === "needsDomain") askRedirect(req, r.host);
+          else replyFetch(req.id, r);
         },
         (e: unknown) => {
           queued.current--;
@@ -287,11 +336,12 @@ export function WidgetFrame({
     // 应用：清单里没声明的直接拒；声明了但被用户在权限页关掉的也拒，并告诉
     // 应用页一声（应用上方提示「已被你关闭」，不然用户只看到应用莫名其妙坏了）。
     const a = appRef.current;
-    if (a && !a.declared.includes(host)) {
+    const granted = redirectGranted.current.has(host);
+    if (a && !granted && !a.declared.includes(host)) {
       replyFetch(req.id, { status: "failed", reason: t("host.apps.undeclaredDomain", { host }) });
       return;
     }
-    if (a && !a.domains.includes(host)) {
+    if (a && !granted && !a.domains.includes(host)) {
       replyFetch(req.id, { status: "failed", reason: t("host.apps.permissionOff", { host }) });
       a.onBlocked?.(host);
       return;
@@ -646,6 +696,19 @@ export function WidgetFrame({
             {t("transcript.widget.fetchDeny")}
           </button>
           <button type="button" className="run-btn primary" onClick={() => allowHost(asking[0] ?? "", true)}>
+            {t("transcript.widget.fetchAllow")}
+          </button>
+        </div>
+      ) : null}
+      {redirectAsk.length && !hidden && app ? (
+        <div className="widget-consent" role="alertdialog">
+          <span className="widget-consent-text">
+            {t("transcript.widget.appRedirectAsk", { host: redirectAsk[0] ?? "" })}
+          </span>
+          <button type="button" className="run-btn" onClick={() => answerRedirect(redirectAsk[0] ?? "", false)}>
+            {t("transcript.widget.fetchDeny")}
+          </button>
+          <button type="button" className="run-btn primary" onClick={() => answerRedirect(redirectAsk[0] ?? "", true)}>
             {t("transcript.widget.fetchAllow")}
           </button>
         </div>

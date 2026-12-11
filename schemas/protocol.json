@@ -644,6 +644,17 @@
         {
           "description": "模型要用户提供几个环境变量（`RequestEnv` 工具）：API key、密码这类\n不该贴进对话的值。界面渲染成对话里的表单。\n\n`[约束]` 值**不走这条通道回来**。表单把值直接存进设置（宿主的\n`env_var_set`，落 auth.json），回答里只有存好的名字\n（[`PermissionResponse::Allow`] 的 `choice`）—— 走通道的话，值会进\n工具输入、进 transcript、进模型上下文，这个功能就白做了。",
           "properties": {
+            "group": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EnvGroupAsk"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "这些变量所属的组（共同前缀，`PERF_SYSTEM`）。模型没给就没有，表单\n不出组说明那一栏。"
+            },
             "kind": {
               "const": "env_vars",
               "type": "string"
@@ -1405,6 +1416,29 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "EnvGroupAsk": {
+      "description": "表单上的组说明一栏：用户可以改，提交时由表单直接存（宿主的 `env_group_set`）。",
+      "properties": {
+        "described": {
+          "default": false,
+          "description": "设置里已经有说明了。",
+          "type": "boolean"
+        },
+        "description": {
+          "default": "",
+          "description": "预填的说明：设置里已有的优先，没有就用模型写的。空 = 模型也说不准，\n请用户写一句。",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "组的前缀，`PERF_SYSTEM`。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prefix"
+      ],
       "type": "object"
     },
     "EnvVarAsk": {
@@ -4124,6 +4158,125 @@
           "type": "object"
         },
         {
+          "description": "会话里临时存的机密值列表（不含值）。",
+          "properties": {
+            "method": {
+              "const": "secrets.list",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "一个会话层机密值的真值。只给界面的「显示」「存为永久」用 —— 用户自己的\n操作，不经过模型。",
+          "properties": {
+            "method": {
+              "const": "secrets.reveal",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "删掉一个会话层机密值。",
+          "properties": {
+            "method": {
+              "const": "secrets.remove",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "改一个会话层机密值的范围。",
+          "properties": {
+            "method": {
+              "const": "secrets.scope",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "scope": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "name",
+                "scope"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "让 MCP 连接对齐给定的服务器清单(宿主从设置里组好传入,内核不读\n配置文件)。启动时和每次保存设置后调用。",
           "properties": {
             "method": {
@@ -4223,6 +4376,13 @@
             },
             "params": {
               "properties": {
+                "groups": {
+                  "description": "组说明的全量。老宿主不发 = 没有说明。",
+                  "items": {
+                    "$ref": "#/$defs/UserEnvGroup"
+                  },
+                  "type": "array"
+                },
                 "vars": {
                   "items": {
                     "$ref": "#/$defs/UserEnvVar"
@@ -5038,6 +5198,59 @@
           "type": "object"
         },
         {
+          "description": "secrets.list。",
+          "properties": {
+            "data": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/$defs/SessionSecretInfo"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            },
+            "result": {
+              "const": "secrets",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "secrets.reveal。值包在 `Secret` 里，`{:?}` 不出值。",
+          "properties": {
+            "data": {
+              "properties": {
+                "value": {
+                  "$ref": "#/$defs/string"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object"
+            },
+            "result": {
+              "const": "secret_value",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "data": {
               "properties": {
@@ -5651,6 +5864,44 @@
         "taskId",
         "name",
         "repeat"
+      ],
+      "type": "object"
+    },
+    "SessionSecretInfo": {
+      "description": "会话层一个值的样子（会话设置里的「敏感值」列表用），不含值。",
+      "properties": {
+        "createdMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "len": {
+          "description": "值的字数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "scope": {
+          "description": "允许送到哪儿（范围条目，见本模块顶部）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "source": {
+          "description": "从哪儿取的，给人看。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "scope",
+        "len",
+        "createdMs"
       ],
       "type": "object"
     },
@@ -6460,6 +6711,13 @@
           },
           "type": "array"
         },
+        "user_env_groups": {
+          "description": "变量组的说明（「性能测试平台登录」）。内核据此给模型列一份变量目录，\n模型才找得到\"登录某套环境\"该用哪组变量。",
+          "items": {
+            "$ref": "#/$defs/UserEnvGroup"
+          },
+          "type": "array"
+        },
         "vision": {
           "$ref": "#/$defs/VisionSetup"
         },
@@ -6736,11 +6994,34 @@
         }
       ]
     },
+    "UserEnvGroup": {
+      "description": "一组用户环境变量的说明。组由名字前缀界定：`PERF_SYSTEM` 管\n`PERF_SYSTEM_URL`、`PERF_SYSTEM__USER` 这些（见 [`env_group_of`]）。\n说明不是机密，可以进上下文。",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "prefix",
+        "description"
+      ],
+      "type": "object"
+    },
     "UserEnvVar": {
-      "description": "一个用户环境变量。",
+      "description": "一个用户环境变量。\n\n`[约束]` 手写 `Debug`：值是凭证，`TurnConfig` 一旦被 `{:?}` 打进日志就落盘了。",
       "properties": {
         "name": {
           "type": "string"
+        },
+        "scope": {
+          "description": "允许送到哪儿（见 `crate::secret`）。空 = 不限（老宿主不发这个字段）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "value": {
           "type": "string"
@@ -6925,6 +7206,9 @@
           "type": "object"
         }
       ]
+    },
+    "string": {
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

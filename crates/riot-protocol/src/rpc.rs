@@ -276,6 +276,24 @@ pub enum RpcRequest {
     #[serde(rename = "scope.revoke")]
     ScopeRevoke { session_id: SessionId, host: String },
 
+    /// 会话里临时存的机密值列表（不含值）。
+    #[serde(rename = "secrets.list")]
+    SecretsList { session_id: SessionId },
+    /// 一个会话层机密值的真值。只给界面的「显示」「存为永久」用 —— 用户自己的
+    /// 操作，不经过模型。
+    #[serde(rename = "secrets.reveal")]
+    SecretsReveal { session_id: SessionId, name: String },
+    /// 删掉一个会话层机密值。
+    #[serde(rename = "secrets.remove")]
+    SecretsRemove { session_id: SessionId, name: String },
+    /// 改一个会话层机密值的范围。
+    #[serde(rename = "secrets.scope")]
+    SecretsScope {
+        session_id: SessionId,
+        name: String,
+        scope: Vec<String>,
+    },
+
     /// 让 MCP 连接对齐给定的服务器清单(宿主从设置里组好传入,内核不读
     /// 配置文件)。启动时和每次保存设置后调用。
     #[serde(rename = "mcp.reconcile")]
@@ -297,7 +315,12 @@ pub enum RpcRequest {
     /// 每轮的 `TurnConfig.user_env` 已经带一份，这条是给**跑轮中**的变化：
     /// 表单填完，模型的下一条命令就要用上，等不到下一轮。
     #[serde(rename = "env.set")]
-    EnvSet { vars: Vec<crate::turn::UserEnvVar> },
+    EnvSet {
+        vars: Vec<crate::turn::UserEnvVar>,
+        /// 组说明的全量。老宿主不发 = 没有说明。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<crate::turn::UserEnvGroup>,
+    },
 
     #[serde(rename = "permission.respond")]
     PermissionRespond {
@@ -449,6 +472,14 @@ pub enum RpcResponse {
     },
     McpStatuses {
         servers: Vec<McpServerStatus>,
+    },
+    /// secrets.list。
+    Secrets {
+        items: Vec<crate::secret::SessionSecretInfo>,
+    },
+    /// secrets.reveal。值包在 `Secret` 里，`{:?}` 不出值。
+    SecretValue {
+        value: crate::secret::Secret<String>,
     },
     ToolsList {
         tools: Vec<ToolInfo>,

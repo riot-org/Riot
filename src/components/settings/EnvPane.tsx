@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 
-import { envVarSet, envVarsList, type UserEnvEntry } from "../../bridge";
+import {
+  envGroupSet,
+  envGroupsList,
+  envVarSet,
+  envVarSetScope,
+  envVarsList,
+  type UserEnvEntry,
+  type UserEnvGroup,
+} from "../../bridge";
+import { ScopeEditor } from "../ScopeEditor";
 import { useT } from "../../i18n";
 import { EnvGroupList } from "./EnvGroupList";
 import { Card, CardBlock, Group, Row } from "./layout";
@@ -28,6 +37,7 @@ export function EnvPane({
 }) {
   const { t, tx } = useT();
   const [vars, setVars] = useState<UserEnvEntry[] | null>(null);
+  const [groups, setGroups] = useState<UserEnvGroup[]>([]);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
@@ -36,10 +46,38 @@ export function EnvPane({
   const [draft, setDraft] = useState("");
   /** 刚添加的变量，列表里展开它所在的组。 */
   const [revealed, setRevealed] = useState<string | null>(null);
+  /** 正在改范围的那个变量。 */
+  const [scoping, setScoping] = useState<string | null>(null);
+
+  const saveScope = async (n: string, scope: string[]) => {
+    setError("");
+    try {
+      setVars(await envVarSetScope(n, scope));
+      onSaved();
+      setScoping(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const saveGroupDesc = async (prefix: string, description: string): Promise<boolean> => {
+    setError("");
+    try {
+      setGroups(await envGroupSet(prefix, description));
+      onSaved();
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    }
+  };
 
   useEffect(() => {
-    envVarsList()
-      .then(setVars)
+    Promise.all([envVarsList(), envGroupsList()])
+      .then(([v, g]) => {
+        setVars(v);
+        setGroups(g);
+      })
       .catch((e) => setError(String(e)));
   }, []);
 
@@ -47,6 +85,7 @@ export function EnvPane({
     setError("");
     try {
       setVars(await envVarSet(n, v));
+      if (!v.trim()) setGroups(await envGroupsList());
       onSaved();
       return true;
     } catch (e) {
@@ -141,16 +180,33 @@ export function EnvPane({
         ) : (
           <EnvGroupList
             vars={vars}
+            groups={groups}
             reveal={revealed}
             actions={{
               editing,
               editor,
               onEdit: (n) => {
+                setScoping(null);
                 setEditing(n);
                 setDraft("");
               },
               onRemove: (v) => remove(v.name, v.usedBy ?? []),
               onAddToGroup: addToGroup,
+              onDescribeGroup: saveGroupDesc,
+              scoping,
+              scopeEditor: scoping ? (
+                <ScopeEditor
+                  key={scoping}
+                  scope={vars.find((v) => v.name === scoping)?.scope}
+                  allowAny
+                  onSave={(scope) => saveScope(scoping, scope)}
+                  onCancel={() => setScoping(null)}
+                />
+              ) : null,
+              onScope: (n) => {
+                setEditing(null);
+                setScoping(n);
+              },
             }}
           />
         )}

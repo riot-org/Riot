@@ -140,4 +140,6 @@ export default {
   "kernel.plugin.mcpServerInvalid": "MCP サーバー「{name}」の設定が無効です。",
   "kernel.plugin.extInvalid": "dev.riot 拡張データが無効です。",
   "kernel.mcp.httpFailed": "MCP サーバー {url} に接続できません。",
+  "kernel.secrets.notFound": "このセッションに {name} はありません（削除された可能性があります）。",
+  "kernel.secrets.badScope": "範囲「{entry}」の書き方が正しくありません。",
 } satisfies Dict<typeof zh>;

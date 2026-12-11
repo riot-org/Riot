@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-env-var-set-scope"
+description = "Enables the env_var_set_scope command without any pre-configured scope."
+commands.allow = ["env_var_set_scope"]
+
+[[permission]]
+identifier = "deny-env-var-set-scope"
+description = "Denies the env_var_set_scope command without any pre-configured scope."
+commands.deny = ["env_var_set_scope"]

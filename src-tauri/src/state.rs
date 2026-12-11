@@ -2975,6 +2975,7 @@ impl AppState {
             multitask,
             plugins: config.plugin_refs(&self.0.config_path),
             user_env: self.user_env_vars().await,
+            user_env_groups: self.user_env_groups().await,
             next_step: config.next_step,
         })
     }
@@ -2990,11 +2991,20 @@ impl AppState {
     /// 设置页拿的是 [`Self::user_env_names`]。
     async fn user_env_vars(&self) -> Vec<riot_protocol::UserEnvVar> {
         let path = self.auth_path();
-        tokio::task::spawn_blocking(move || crate::config::load_user_env_at(&path))
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| riot_protocol::UserEnvVar { name, value })
+        let (vars, mut scopes) = tokio::task::spawn_blocking(move || {
+            (
+                crate::config::load_user_env_at(&path),
+                crate::config::load_user_env_scopes_at(&path),
+            )
+        })
+        .await
+        .unwrap_or_default();
+        vars.into_iter()
+            .map(|(name, value)| riot_protocol::UserEnvVar {
+                scope: scopes.remove(&name).unwrap_or_default(),
+                name,
+                value,
+            })
             .collect()
     }
 
@@ -3006,6 +3016,7 @@ impl AppState {
             .into_iter()
             .map(|v| crate::config::UserEnvEntry {
                 masked: crate::config::mask_env_value(&v.value),
+                scope: v.scope.clone(),
                 used_by: config
                     .mcp_servers
                     .iter()
@@ -3045,10 +3056,131 @@ impl AppState {
         Ok(())
     }
 
+    /// 全部变量组说明（按前缀排序）。不是机密，前后端与内核共用。
+    pub async fn user_env_groups(&self) -> Vec<riot_protocol::UserEnvGroup> {
+        let path = self.auth_path();
+        tokio::task::spawn_blocking(move || crate::config::load_user_env_groups_at(&path))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// 改一个用户环境变量的范围（设置页），并推给内核。
+    pub async fn set_user_env_scope(&self, name: &str, scope: Vec<String>) -> HostResult<()> {
+        let path = self.auth_path();
+        let name_owned = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::config::save_user_env_scope_at(&path, &name_owned, &scope)
+        })
+        .await
+        .map_err(|e| ui_error!("host.env.saveFailed"; e))??;
+        self.push_user_env().await;
+        Ok(())
+    }
+
+    /// 写或删一条变量组说明（空 = 删除），并推给内核。
+    pub async fn set_user_env_group(&self, prefix: &str, description: &str) -> HostResult<()> {
+        let path = self.auth_path();
+        let (prefix_owned, desc_owned) = (prefix.to_owned(), description.to_owned());
+        tokio::task::spawn_blocking(move || {
+            crate::config::save_user_env_group_at(&path, &prefix_owned, &desc_owned)
+        })
+        .await
+        .map_err(|e| ui_error!("host.env.saveFailed"; e))??;
+        self.push_user_env().await;
+        Ok(())
+    }
+
+    // ── 会话里临时存的机密值（会话设置的「敏感值」）──────────
+    //
+    // 值活在内核进程里（`riot_tools::user_env` 的会话层），宿主只是转一手。
+    // `[约束]` 这几个函数体内不许有带值的 tracing。
+
+    pub async fn secrets_list(
+        &self,
+        session_id: &str,
+    ) -> HostResult<Vec<riot_protocol::secret::SessionSecretInfo>> {
+        match self
+            .kernel_call(RpcRequest::SecretsList {
+                session_id: sid(session_id),
+            })
+            .await?
+        {
+            RpcResponse::Secrets { items } => Ok(items),
+            _ => Err(HostError::Kernel(crate::kernel::KernelError::Rpc(
+                riot_protocol::ui_error!("host.kernel.unexpectedReply", method = "secrets.list"),
+            ))),
+        }
+    }
+
+    pub async fn secrets_reveal(&self, session_id: &str, name: &str) -> HostResult<String> {
+        match self
+            .kernel_call(RpcRequest::SecretsReveal {
+                session_id: sid(session_id),
+                name: name.to_owned(),
+            })
+            .await?
+        {
+            RpcResponse::SecretValue { value } => Ok(value.into_inner()),
+            _ => Err(HostError::Kernel(crate::kernel::KernelError::Rpc(
+                riot_protocol::ui_error!("host.kernel.unexpectedReply", method = "secrets.reveal"),
+            ))),
+        }
+    }
+
+    pub async fn secrets_remove(&self, session_id: &str, name: &str) -> HostResult<()> {
+        self.kernel_call(RpcRequest::SecretsRemove {
+            session_id: sid(session_id),
+            name: name.to_owned(),
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn secrets_set_scope(
+        &self,
+        session_id: &str,
+        name: &str,
+        scope: Vec<String>,
+    ) -> HostResult<()> {
+        self.kernel_call(RpcRequest::SecretsScope {
+            session_id: sid(session_id),
+            name: name.to_owned(),
+            scope,
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// 存为永久：值和范围写进「设置 → 环境变量」，再从会话层删掉。同名的设置层
+    /// 变量会被覆盖（界面上先确认过）。
+    ///
+    /// 顺序是先写设置、再删会话层：中途失败时值至少还在一处。
+    pub async fn secrets_promote(&self, session_id: &str, name: &str) -> HostResult<()> {
+        let scope = self
+            .secrets_list(session_id)
+            .await?
+            .into_iter()
+            .find(|v| v.name == name)
+            .map(|v| v.scope)
+            .unwrap_or_default();
+        let value = self.secrets_reveal(session_id, name).await?;
+        let path = self.auth_path();
+        let name_owned = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::config::save_user_env_at(&path, &name_owned, &value)?;
+            crate::config::save_user_env_scope_at(&path, &name_owned, &scope)
+        })
+        .await
+        .map_err(|e| ui_error!("host.env.saveFailed"; e))??;
+        self.push_user_env().await;
+        self.secrets_remove(session_id, name).await
+    }
+
     /// 把用户环境变量的全量推给内核。启动时、改了之后调用。
     pub async fn push_user_env(&self) {
         let vars = self.user_env_vars().await;
-        if let Err(e) = self.kernel_call(RpcRequest::EnvSet { vars }).await {
+        let groups = self.user_env_groups().await;
+        if let Err(e) = self.kernel_call(RpcRequest::EnvSet { vars, groups }).await {
             tracing::warn!(error = %e, "用户环境变量没送到内核");
         }
     }
@@ -4107,6 +4239,10 @@ impl AppState {
         // 应用的服务端是宿主起的，不在内核的进程组里，得自己停。
         self.0.app_host.stop_all().await;
         self.0.kernel.shutdown().await;
+        // 共享浏览器也是宿主起的（不在内核的进程组里），一样得自己停。
+        if let Some(hub) = &self.0.browser_hub {
+            hub.shutdown().await;
+        }
     }
 
     // ────────────────────────────────────────────────────────
@@ -4863,11 +4999,15 @@ async fn browser_call(
             Ok(()) => R::Ok,
             Err(e) => host_unavailable(e.0),
         },
-        C::Screenshot { deterministic } => match b.screenshot(deterministic).await {
+        C::Screenshot {
+            deterministic,
+            full_page,
+            png,
+        } => match b.screenshot(deterministic, full_page, png).await {
             Ok(text) => R::Text { text },
             Err(e) => host_unavailable(e.0),
         },
-        C::Snapshot => match b.snapshot().await {
+        C::Snapshot { page } => match b.snapshot(page).await {
             Ok(text) => R::Text { text },
             Err(e) => host_unavailable(e.0),
         },
@@ -4890,7 +5030,7 @@ async fn browser_call(
             target,
             text: t,
             submit,
-        } => text(b.type_text(target, &t, submit).await),
+        } => text(b.type_text(target, t.expose(), submit).await),
         C::PressKey { key } => text(b.press_key(&key).await),
         C::Scroll { delta_y } => text(b.scroll(delta_y).await),
         C::WaitFor { cond, timeout_ms } => text(b.wait_for(cond, timeout_ms).await),
@@ -4898,9 +5038,9 @@ async fn browser_call(
         C::Browse { nav } => text(b.browse(nav).await),
         C::Evaluate { expr } => text(b.evaluate(&expr).await),
         C::SourceOf { target } => text(b.source_of(target).await),
-        C::SnapshotTab { tab } => text(b.snapshot_tab(tab).await),
+        C::SnapshotTab { tab, page } => text(b.snapshot_tab(tab, page).await),
         C::Upload { target, paths } => text(b.upload(target, paths).await),
-        C::Cookies => text(b.cookies().await),
+        C::Cookies { name } => text(b.cookies(name).await),
         C::SetCookie { op } => text(b.set_cookie(op).await),
         C::Network { query } => text(b.network(query).await),
         C::Replay {
@@ -4909,8 +5049,33 @@ async fn browser_call(
             headers,
             body,
             full,
-        } => text(b.replay(&url, &method, headers, body, full).await),
+        } => text(
+            b.replay(
+                &url,
+                &method,
+                headers.into_inner(),
+                body.map(riot_protocol::secret::Secret::into_inner),
+                full,
+            )
+            .await,
+        ),
         C::Intercept { op } => text(b.intercept(op).await),
+        C::FetchSecret { source } => match b.fetch_secret(source).await {
+            Ok(secret) => R::Secret { secret },
+            Err(e) => interact_resp(e),
+        },
+        C::TypeGuarded {
+            target,
+            text: t,
+            submit,
+            scopes,
+        } => text(b.type_guarded(target, t.expose(), submit, scopes).await),
+        C::SetCookieGuarded { op, scopes } => text(b.set_cookie_guarded(op, scopes).await),
+        C::EvaluateWithSecrets {
+            function,
+            args,
+            scopes,
+        } => text(b.evaluate_with_secrets(&function, args, scopes).await),
     }
 }
 
@@ -5043,6 +5208,17 @@ impl crate::kernel::HostCallHandler for HostCalls {
                      改好文件再调一次 ReloadConfig。文件留着坏的话，下次启动应用会把它\
                      挪成 config.json.bak、用默认值启动。"
                 )),
+            },
+            Req::EnvDescribeGroup {
+                prefix,
+                description,
+            } => match self
+                .0
+                .set_user_env_group(prefix.trim(), &description)
+                .await
+            {
+                Ok(()) => R::Ok,
+                Err(e) => host_unavailable(e.to_string()),
             },
         }
     }

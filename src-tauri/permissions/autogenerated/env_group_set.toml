@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-env-group-set"
+description = "Enables the env_group_set command without any pre-configured scope."
+commands.allow = ["env_group_set"]
+
+[[permission]]
+identifier = "deny-env-group-set"
+description = "Denies the env_group_set command without any pre-configured scope."
+commands.deny = ["env_group_set"]

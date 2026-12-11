@@ -15,6 +15,8 @@ export default {
   "common.back": "返回",
   "common.retry": "重試",
   "common.refresh": "重新整理",
+  "common.refreshing": "重新整理中…",
+  "common.refreshed": "已重新整理",
   "common.copy": "複製",
   "common.copied": "已複製",
   "common.open": "開啟",

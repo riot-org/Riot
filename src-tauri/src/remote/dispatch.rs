@@ -259,6 +259,7 @@ pub async fn dispatch(
         "widget_fetch" => ok(crate::widget_fetch(st, a.take("url")?, a.take("headers")?, a.take("app")?).await),
         "app_permissions" => ok(crate::app_permissions(st, a.take("id")?).await),
         "app_permission_set" => ok(crate::app_permission_set(st, a.take("id")?, a.take("key")?, a.take("on")?).await),
+        "app_allow_domain" => ok(crate::app_allow_domain(st, a.take("id")?, a.take("host")?).await),
         "app_server_scope" => ok(crate::app_server_scope(st).await),
         "app_perm_news" => ok(crate::app_perm_news(st, a.take("id")?).await),
         "app_perm_ack" => ok(crate::app_perm_ack(st, a.take("id")?).await),
@@ -434,6 +435,24 @@ pub async fn dispatch(
         "set_api_key" => ok(crate::set_api_key(st, a.take("providerId")?, a.take("key")?).await),
         "env_vars_list" => ok(crate::env_vars_list(st).await),
         "env_var_set" => ok(crate::env_var_set(st, a.take("name")?, a.take("value")?).await),
+        "env_var_set_scope" => ok(crate::env_var_set_scope(st, a.take("name")?, a.take("scope")?).await),
+        "env_groups_list" => ok(crate::env_groups_list(st).await),
+        "env_group_set" => {
+            ok(crate::env_group_set(st, a.take("prefix")?, a.take("description")?).await)
+        }
+        "secrets_list" => ok(crate::secrets_list(st, a.take("sessionId")?).await),
+        // 远端不给看真值：值一旦出了这台机器，去向就不归范围管了。存为永久、
+        // 删除、改范围都不会把值送出去，照常可用。
+        "secrets_reveal" => Err(ui_error!("host.secrets.remoteReveal")),
+        "secrets_remove" => ok(crate::secrets_remove(st, a.take("sessionId")?, a.take("name")?).await),
+        "secrets_set_scope" => ok(crate::secrets_set_scope(
+            st,
+            a.take("sessionId")?,
+            a.take("name")?,
+            a.take("scope")?,
+        )
+        .await),
+        "secrets_promote" => ok(crate::secrets_promote(st, a.take("sessionId")?, a.take("name")?).await),
         "app_version" => val(host.version.clone()),
         // 桌面窗口的外观和远端用户无关（见模块说明）。网页那头的 transport
         // 本来就不会发这条，这里兜住的是手写的调用。形状和桌面那条

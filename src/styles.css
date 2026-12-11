@@ -8177,6 +8177,31 @@ button.chip-ref.clickable:hover,
   font-size: 12px;
 }
 
+.btn-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-refresh.done {
+  color: var(--ok);
+}
+
+.btn-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: tool-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-spinner {
+    animation: none;
+  }
+}
+
 .set-row-ctl {
   flex-shrink: 0;
   display: flex;
@@ -8253,7 +8278,7 @@ button.chip-ref.clickable:hover,
   font-family: var(--mono);
   font-size: 12px;
   color: var(--text-dim);
-  word-break: break-all;
+  overflow-wrap: break-word;
 }
 
 /* 卡片里的列表和空态自带外边距，装进 Group 时把它们收掉。 */
@@ -8772,6 +8797,18 @@ button.ta-resize-grip:hover:not(:disabled),
   font-weight: 600;
 }
 
+.env-folder-prefix {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.env-group-desc-editor {
+  padding: 10px 14px 10px 36px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-hover) 45%, transparent);
+}
+
 .env-count {
   flex-shrink: 0;
   display: inline-flex;
@@ -8833,6 +8870,10 @@ button.ta-resize-grip:hover:not(:disabled),
 
 .env-item-actions button.danger:hover {
   color: var(--danger);
+}
+
+.env-item-actions button.on {
+  color: var(--accent-text);
 }
 
 .env-folder-body {
@@ -10080,19 +10121,62 @@ button.pl-hit:hover:not(:disabled) {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-card);
+  overflow: hidden;
 }
 
 .skill-item {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--lift-1);
+  padding: 11px 16px;
 }
 
-/* 原先写死的是 Apple 系统红 #ff453a 的 RGB，同 .plugin-badge.on 的理由换成
-   --danger 打透明。 */
+.skill-item + .skill-item {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.skill-item:has(> .skill-item-btn) {
+  padding: 0;
+}
+
+.skill-item-btn {
+  display: block;
+  width: 100%;
+  padding: 11px 16px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-2);
+}
+
+.skill-item-btn:hover {
+  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
+}
+
+.skill-item-btn:focus-visible {
+  outline-offset: -2px;
+}
+
 .skill-item.bad {
-  outline: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+}
+
+.skill-desc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.skill-desc.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .skill-item-head {
@@ -10242,52 +10326,66 @@ button.pl-hit:hover:not(:disabled) {
 .mode-cards {
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
-.mode-card {
+.mode-cards .mode-card {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 3px;
+  width: 100%;
   text-align: left;
   /* 左边留出单选圆点的位置。 */
-  padding: 10px 12px 10px 36px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  padding: 12px 16px 12px 38px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  transition: background var(--dur-2);
 }
 
-/* 单选圆点：六张卡长得一样，光靠描边变亮看不出选的是哪一个 —— 而这里
-   选错就是"全部放行"。和标题行对齐（10px 内边距 + 13px 字的行高居中）。 */
-.mode-card::before {
+.mode-cards .mode-card + .mode-card {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+/* 单选圆点：和标题行对齐（12px 内边距 + 13px 字的行高居中）。 */
+.mode-cards .mode-card::before {
   content: '';
   position: absolute;
-  left: 12px;
-  top: 12px;
+  left: 14px;
+  top: 14px;
   width: 14px;
   height: 14px;
   box-sizing: border-box;
   border: 1.5px solid var(--border-strong);
   border-radius: 50%;
+  transition: border-color var(--dur-2), background var(--dur-2);
 }
 
-.mode-card:hover {
-  border-color: var(--border-strong);
+.mode-cards .mode-card:hover {
+  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
 }
 
-.mode-card.active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+.mode-cards .mode-card:focus-visible {
+  outline-offset: -2px;
 }
 
-/* 选中：描边换强调色，里面一个实心点（inset 阴影画内圈留白）。 */
-.mode-card.active::before {
+/* 选中：克制的微亮底色 + 左侧实心圆点，不用整圈亮蓝框。 */
+.mode-cards .mode-card.active {
+  background: var(--bg-hover);
+}
+
+.mode-cards .mode-card.active::before {
   border-color: var(--accent);
   background: var(--accent);
-  /* 内圈留白和选中卡的底色同色，不然圆点里套着一圈更深的环。 */
-  box-shadow: inset 0 0 0 2.5px color-mix(in srgb, var(--accent) 8%, var(--bg));
+  /* 内圈留白和选中行的底色同色，不然圆点里套着一圈更深的环。 */
+  box-shadow: inset 0 0 0 2.5px var(--bg-hover);
+}
+
+/* 高风险项选中时圆点切到琥珀色，和「高风险」徽章呼应。 */
+.mode-cards .mode-card.active.danger::before {
+  border-color: var(--warn);
+  background: var(--warn);
 }
 
 .mode-card-name {
@@ -10613,7 +10711,7 @@ button.pl-hit:hover:not(:disabled) {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--text-dim);
-  word-break: break-all;
+  overflow-wrap: break-word;
 }
 
 /* 模型编辑弹窗。比设置页那个窄一些 —— 它只有一列字段。 */
@@ -16841,10 +16939,45 @@ button.app-editable:hover:not(:disabled) {
   gap: 6px;
 }
 
+.sp-missed-head {
+  display: flex;
+  /* 顶对齐：标题在窄窗口里折成几行时，× 留在右上角，不跟着滑到中间。 */
+  align-items: flex-start;
+  gap: 10px;
+}
+
 .sp-missed-title {
+  flex: 1;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--warn-soft);
+}
+
+/* 右上角的 ×：关掉提示，等于这几个都不补跑。
+   它属于整个框，不属于标题那一行 —— 所以贴着框的右上角摆（离上、右两条
+   边各 5px），不去对标题的中线，也不去对下面「补跑一次」的右缘：试过对齐
+   那两条线，× 看着像标题行里的一个操作，而且离角太远。
+   负外边距就是把它从框的内边距（10px 12px）里往角上推；上下合计收掉 6px，
+   22px 的键不把标题行撑高。 */
+.sp-missed-close {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin: -5px -7px -1px 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--warn-soft);
+  opacity: 0.7;
+}
+
+.sp-missed-close:hover:not(:disabled) {
+  opacity: 1;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
 }
 
 .sp-missed-row {
@@ -16876,11 +17009,6 @@ button.app-editable:hover:not(:disabled) {
 .sp-missed-btn:hover:not(:disabled) {
   color: var(--text);
   border-color: var(--accent-border);
-}
-
-.sp-missed-foot {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .sp-list {

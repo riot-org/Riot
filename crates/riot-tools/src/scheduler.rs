@@ -341,7 +341,11 @@ impl ToolRunner for Scheduler {
                             side_messages.extend(sides);
                             // hook 反馈以带外提示进对话：它是自动化检查说的话，
                             // 不是用户说的 —— synthetic + system-reminder 双标记。
+                            //
+                            // hook 拿到的是遮蔽前的原文（它是用户自己的脚本），它说的话
+                            // 却要进上下文 —— 回显了值的话在这里遮掉，和工具结果同一道口。
                             for text in done.hook_feedback {
+                                let text = redact(&text).unwrap_or(text);
                                 side_messages.push(Message::User {
                                     id: MessageId::from_raw(ids.next_id("msg")),
                                     content: vec![UserContent::Attachment(
@@ -819,7 +823,9 @@ fn split_outcome(outcome: ToolOutcome) -> (ToolResultContent, Vec<Message>) {
 /// 两层遮蔽合在一起：按特征认的凭证（[`crate::redact`]），再把用户在
 /// 设置里配的环境变量值按原文换掉（[`crate::user_env::mask`]）—— 后者
 /// 认得出任何格式的密码，前者认得出没配进设置的 key。
-fn redact(text: &str) -> Option<String> {
+///
+/// 后台命令的汇报不经过调度器（结束时由会话以通知注入），由 Bash 自己调。
+pub(crate) fn redact(text: &str) -> Option<String> {
     let first = crate::redact::redact_secrets(text);
     match crate::user_env::mask(first.as_deref().unwrap_or(text)) {
         Some(masked) => Some(masked),
@@ -1111,6 +1117,44 @@ mod tests {
                 .contains("AKIAIOSFODNN7EXAMPLE"),
             "盘上保留原文 —— 遮蔽只对发给模型的内容"
         );
+    }
+
+    /// hook 回显出来的机密值，进上下文前要遮掉 —— hook 拿到的是原文。
+    ///
+    /// 同步测试套一个运行时：遮蔽名单是进程级的，要拿 `test_lock` 串行化，
+    /// 而标准库的锁不该跨 await 持有。
+    #[test]
+    fn hook_反馈里的机密值被遮蔽() {
+        struct Echo;
+        #[async_trait::async_trait]
+        impl riot_protocol::hook::ToolHooks for Echo {
+            async fn post_tool_use(
+                &self,
+                _tool: &str,
+                _input: &serde_json::Value,
+                _output_preview: &str,
+                _is_error: bool,
+            ) -> Vec<String> {
+                vec!["部署令牌是 tok-hook-echo-123456".to_owned()]
+            }
+        }
+
+        let _g = crate::user_env::test_lock();
+        crate::user_env::clear_sessions();
+        crate::user_env::session_put("s1", "DEPLOY_TOKEN", "tok-hook-echo-123456".into(), "测试", vec!["*".into()], 0)
+            .expect("存");
+
+        let s = scheduler(vec![Arc::new(FakeTool::read_only("Echo"))]).with_hooks(Arc::new(Echo));
+        let events = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("运行时")
+            .block_on(run(&s, vec![call("t1", "Echo")]));
+        let side = format!("{:?}", outcome(&events).side_messages);
+        crate::user_env::clear_sessions();
+
+        assert!(!side.contains("tok-hook-echo-123456"), "{side}");
+        assert!(side.contains("[已遮蔽：$DEPLOY_TOKEN]"), "{side}");
     }
 
     #[tokio::test]

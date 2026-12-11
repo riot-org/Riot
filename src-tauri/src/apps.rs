@@ -950,6 +950,45 @@ fn json_has_permissions(text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v.get("permissions").is_some())
 }
 
+/// 用户在应用里点了「允许」：应用跳转到了清单没声明的 `host`（API 跳到
+/// CDN、对象存储的下载链接）。把它记进清单的 `permissions.network` ——
+/// 权限页从此列着它、能关掉，确认页上"会访问这些域名"仍然是真的；分享出去
+/// 也带着，导入的人在确认页就能看到。
+///
+/// 同时把它算进用户已知道的权限（`seen`），不再弹"权限变了"的告知：这一项
+/// 就是他刚点头加的。
+pub fn allow_domain(root: &Path, id: &str, host: &str) -> Result<(), UiError> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    // 只收能被 riot.fetch 访问的：本机、内网、非法的名字不进清单。
+    crate::widget_fetch::check_url(&format!("https://{host}/"))
+        .map_err(|_| ui_error!("host.apps.badDomain", host = host.clone()))?;
+    if !consent_of(root, id).trusted {
+        return Err(ui_error!("host.apps.untrusted"));
+    }
+    let dir = app_dir(root, id)?;
+    locked(&dir, || -> Result<(), UiError> {
+        let mut meta = read_meta(&dir);
+        if declared_domains(&meta.permissions).contains(&host) {
+            return Ok(());
+        }
+        meta.permissions = declare_domains(std::mem::take(&mut meta.permissions), std::slice::from_ref(&host));
+        write_meta(&dir, &meta)?;
+        if let Err(e) = commit_manifest(&dir) {
+            tracing::warn!(app = %id, error = %e, "加了域名的清单没提交进应用的仓库");
+        }
+        Ok(())
+    })?;
+    let key = format!("network:{host}");
+    let m = manifest(root, id)?;
+    let seen = crate::app_perms::signature(&m.permissions, m.server.as_deref());
+    edit_consent(root, id, |c| {
+        c.off.retain(|k| k != &key);
+        c.seen = seen;
+    })?;
+    crate::app_perms::record(root, id, "permission", &key, "on");
+    Ok(())
+}
+
 fn has_permissions_key(dir: &Path) -> bool {
     fs::read_to_string(dir.join(META)).is_ok_and(|t| json_has_permissions(&t))
 }

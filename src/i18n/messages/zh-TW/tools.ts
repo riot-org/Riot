@@ -229,4 +229,11 @@ export default {
   "tools.browser.crawl": "爬取 {url}",
   "tools.browser.handoff": "請使用者操作：{prompt}",
   "tools.browser.handoffAny": "請使用者接管操作",
+  "tools.ask.secret.web": "要把保存的 {names} 填進瀏覽器目前頁面。請先確認目前頁面就是你要登入的網站。",
+  "tools.ask.secret.cookie": "要把保存的 {names} 寫進目前頁面的 Cookie。",
+  "tools.ask.secret.evaluate": "要把保存的 {names} 交給目前頁面裡的一段腳本。腳本拿到值後能把它送到任何地方，請先看清腳本。",
+  "tools.ask.secret.request": "要把保存的 {names} 放進送往 {host} 的請求。",
+  "tools.ask.secret.process": "要把工作階段裡存的 {names} 交給這條命令。",
+  "tools.ask.secret.file": "要把保存的 {names} 寫進檔案 {path}。",
+  "tools.ask.secret.mcp": "要把保存的 {names} 作為參數交給 MCP 伺服器「{server}」。",
 } satisfies Dict<typeof zh>;

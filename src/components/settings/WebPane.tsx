@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import {
   type ConfigStatus,
   type WebConfig,
-  setConfig,
+  updateConfig,
   testSearchBackend,
 } from "../../bridge";
 import { useT } from "../../i18n";
@@ -41,7 +41,7 @@ export function WebPane({
   const patch = async (p: Partial<WebConfig>) => {
     setError("");
     try {
-      onStatus(await setConfig({ ...status.config, web: { ...web, ...p } }));
+      onStatus(await updateConfig((c) => ({ ...c, web: { ...c.web, ...p } })));
       onSaved();
       return true;
     } catch (e) {

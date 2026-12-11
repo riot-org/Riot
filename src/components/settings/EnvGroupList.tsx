@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
-import type { UserEnvEntry } from "../../bridge";
+import type { UserEnvEntry, UserEnvGroup } from "../../bridge";
 import { useT } from "../../i18n";
+import { isUnbounded } from "../../lib/secretScope";
+import { ScopeSummary } from "../ScopeEditor";
 import { Chevron } from "../Chevron";
-import { PencilIcon, PlusIcon, TrashIcon } from "../icons";
+import { PencilIcon, PlusIcon, ShieldIcon, TrashIcon } from "../icons";
 import { SmoothFold } from "../SmoothFold";
 import { envFieldName, groupEnvVars, type EnvGroup } from "./envGroups";
 
@@ -44,6 +46,12 @@ export interface EnvRowActions {
   onEdit: (name: string) => void;
   onRemove: (v: UserEnvEntry) => void;
   onAddToGroup: (stem: string) => void;
+  onDescribeGroup: (prefix: string, description: string) => Promise<boolean>;
+  /** 正在改范围的那个变量。 */
+  scoping: string | null;
+  /** 改范围的编辑器，由外面管值和提交。 */
+  scopeEditor: ReactNode;
+  onScope: (name: string) => void;
 }
 
 /**
@@ -55,10 +63,12 @@ export interface EnvRowActions {
  */
 export function EnvGroupList({
   vars,
+  groups: groupNotes,
   reveal,
   actions,
 }: {
   vars: UserEnvEntry[];
+  groups: UserEnvGroup[];
   /** 刚加的变量：它所在的组自动展开，不然加完看不见。 */
   reveal: string | null;
   actions: EnvRowActions;
@@ -66,18 +76,33 @@ export function EnvGroupList({
   const { t } = useT();
   const [open, setOpen] = useState(loadOpen);
   const [query, setQuery] = useState("");
+  const [editingDesc, setEditingDesc] = useState<string | null>(null);
+  const [descDraft, setDescDraft] = useState("");
 
-  const groups = useMemo(() => groupEnvVars(vars), [vars]);
+  const groups = useMemo(() => groupEnvVars(vars, groupNotes), [vars, groupNotes]);
   const q = query.trim().toUpperCase();
   const shown = useMemo(
     () =>
       q
         ? groups
-            .map((g) => ({ ...g, items: g.items.filter((v) => matches(v, q)) }))
+            .map((g) => {
+              const descHit = (g.description ?? "").toUpperCase().includes(q);
+              return descHit
+                ? g
+                : { ...g, items: g.items.filter((v) => matches(v, q)) };
+            })
             .filter((g) => g.items.length > 0)
         : groups,
     [groups, q],
   );
+
+  const commitDesc = async () => {
+    if (!editingDesc) return;
+    if (await actions.onDescribeGroup(editingDesc, descDraft.trim())) {
+      setEditingDesc(null);
+      setDescDraft("");
+    }
+  };
 
   const update = (next: Set<string>) => {
     setOpen(next);
@@ -105,10 +130,12 @@ export function EnvGroupList({
   const row = (v: UserEnvEntry, prefix: string | null) => {
     const field = envFieldName(v.name, prefix);
     const editingThis = actions.editing === v.name;
+    const scopingThis = actions.scoping === v.name;
+    const scoped = !isUnbounded(v.scope);
     return (
       <div
         key={v.name}
-        className={editingThis ? "env-item editing" : "env-item"}
+        className={editingThis || scopingThis ? "env-item editing" : "env-item"}
       >
         <div className="env-item-main">
           <div className="env-item-name">
@@ -129,13 +156,29 @@ export function EnvGroupList({
                   MCP · {id}
                 </span>
               ))}
+              {scoped ? (
+                <span className="env-pill scope" title={t("secrets.scope.title")}>
+                  <ScopeSummary scope={v.scope} />
+                </span>
+              ) : null}
             </div>
           )}
         </div>
         {editingThis ? (
           <div className="env-item-editor">{actions.editor}</div>
+        ) : scopingThis ? (
+          <div className="env-item-editor">{actions.scopeEditor}</div>
         ) : (
           <div className="env-item-actions">
+            <button
+              type="button"
+              className={scoped ? "on" : undefined}
+              title={t("secrets.scope.title")}
+              aria-label={`${t("secrets.scope.edit")} ${v.name}`}
+              onClick={() => actions.onScope(v.name)}
+            >
+              <ShieldIcon />
+            </button>
             <button
               type="button"
               title={t("settings.env.change")}
@@ -223,13 +266,22 @@ export function EnvGroupList({
                   onClick={() => toggle(key)}
                 >
                   <Chevron open={isOpen} />
-                  <span className="env-folder-title">
-                    {g.prefix ? (
-                      <code>{g.prefix}</code>
+                  {g.prefix ? (
+                    g.description ? (
+                      <>
+                        <span className="env-folder-title">{g.description}</span>
+                        <code className="env-folder-prefix">{g.prefix}</code>
+                      </>
                     ) : (
-                      t("settings.env.group.other")
-                    )}
-                  </span>
+                      <span className="env-folder-title">
+                        <code>{g.prefix}</code>
+                      </span>
+                    )
+                  ) : (
+                    <span className="env-folder-title">
+                      {t("settings.env.group.other")}
+                    </span>
+                  )}
                   <span className="env-count">{g.items.length}</span>
                   {isOpen ? null : (
                     <span className="env-folder-peek">
@@ -245,17 +297,60 @@ export function EnvGroupList({
                   </span>
                 ))}
                 {g.prefix ? (
-                  <button
-                    type="button"
-                    className="env-folder-add"
-                    title={t("settings.env.group.add")}
-                    aria-label={t("settings.env.group.add")}
-                    onClick={() => actions.onAddToGroup(g.stem)}
-                  >
-                    <PlusIcon />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="env-folder-add"
+                      title={t("settings.env.group.editDesc")}
+                      aria-label={`${t("settings.env.group.editDesc")} ${g.prefix}`}
+                      onClick={() => {
+                        setEditingDesc(g.prefix);
+                        setDescDraft(g.description ?? "");
+                      }}
+                    >
+                      <PencilIcon />
+                    </button>
+                    <button
+                      type="button"
+                      className="env-folder-add"
+                      title={t("settings.env.group.add")}
+                      aria-label={t("settings.env.group.add")}
+                      onClick={() => actions.onAddToGroup(g.stem)}
+                    >
+                      <PlusIcon />
+                    </button>
+                  </>
                 ) : null}
               </div>
+              {g.prefix && editingDesc === g.prefix ? (
+                <div className="env-group-desc-editor">
+                  <div className="key-row">
+                    <input
+                      type="text"
+                      value={descDraft}
+                      onChange={(e) => setDescDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void commitDesc();
+                        if (e.key === "Escape") setEditingDesc(null);
+                      }}
+                      placeholder={t("settings.env.group.descPlaceholder")}
+                      maxLength={120}
+                      autoFocus
+                      aria-label={t("settings.env.group.editDesc")}
+                    />
+                    <button type="button" onClick={() => setEditingDesc(null)}>
+                      {t("common.cancel")}
+                    </button>
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => void commitDesc()}
+                    >
+                      {t("common.save")}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               <SmoothFold open={isOpen}>
                 <div className="env-folder-body">
                   {g.items.map((v) => row(v, g.prefix))}

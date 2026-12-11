@@ -226,7 +226,20 @@ export function SchedulesPage({
 
           {missed.length > 0 ? (
             <div className="sp-missed" role="status">
-              <div className="sp-missed-title">{tn("schedules.missed.title", missed.length)}</div>
+              <div className="sp-missed-head">
+                <div className="sp-missed-title">{tn("schedules.missed.title", missed.length)}</div>
+                {/* 关掉提示 = 这几个都不补跑了（宿主那边清掉记录，不再弹）。
+                    原先是底下单占一行的文字按钮「都不用跑」；悬停提示沿用那句话，
+                    让人知道这个 × 不只是把框藏起来。 */}
+                <button
+                  className="sp-missed-close"
+                  onClick={onDismissMissed}
+                  title={t("schedules.missed.dismiss")}
+                  aria-label={t("schedules.missed.dismiss")}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
               {missed.map((m) => (
                 <div className="sp-missed-row" key={m.taskId}>
                   <span className="sp-missed-name">
@@ -237,11 +250,6 @@ export function SchedulesPage({
                   </button>
                 </div>
               ))}
-              <div className="sp-missed-foot">
-                <button className="ghost" onClick={onDismissMissed}>
-                  {t("schedules.missed.dismiss")}
-                </button>
-              </div>
             </div>
           ) : null}
 

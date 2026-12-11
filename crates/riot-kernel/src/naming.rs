@@ -176,6 +176,9 @@ async fn ask(
     system: &str,
     material: String,
 ) -> Option<String> {
+    // 起名的材料不走工具结果的出口，得自己过一遍遮蔽：应用的改动里可能有用
+    // `expand_secrets` 写进文件的真值（见 docs/SECRET_FLOW_DESIGN.md §7.3）。
+    let material = riot_tools::user_env::mask(&material).unwrap_or(material);
     let request = ProviderRequest {
         model: model.to_owned(),
         messages: vec![Message::User {

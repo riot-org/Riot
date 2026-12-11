@@ -226,6 +226,8 @@ export default {
   "transcript.env.note": "값은 이 기기에만 저장되며(설정 → 환경 변수) 이후 모든 명령에 전달됩니다. 모델은 볼 수 없습니다.",
   "transcript.env.save": "저장하고 계속",
   "transcript.env.saving": "저장 중…",
+  "transcript.env.groupDesc": "그룹 설명",
+  "transcript.env.groupDescPlaceholder": "이 그룹의 용도를 한 줄로 입력하면 모델이 다음에 바로 찾을 수 있습니다",
 
   // 계획 카드와 계획 패널 (오른쪽 서랍)
   "transcript.plan.badge": "계획",
@@ -355,6 +357,7 @@ export default {
   "transcript.patch.fileSep": ", ",
   "transcript.widget.title": "답변 속 위젯",
   "transcript.widget.fetchAsk": "이 위젯이 {host}에서 데이터를 가져오려고 합니다. 공개 데이터만 가져오며 로그인 정보는 보내지 않습니다.",
+  "transcript.widget.appRedirectAsk": "이 앱이 선언되지 않은 도메인 {host}(으)로 리디렉션하려고 합니다. 허용하면 앱 권한에 추가되며 권한 페이지에서 끌 수 있습니다.",
   "transcript.widget.fetchAllow": "허용",
   "transcript.widget.fetchDeny": "거부",
   "transcript.widget.fetchDenied": "{host} 접근을 거부했습니다",

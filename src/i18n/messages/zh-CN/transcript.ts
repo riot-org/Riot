@@ -228,6 +228,8 @@ export default {
   "transcript.env.note": "值只存在本机（设置 → 环境变量），注入之后的每条命令；模型看不到它。",
   "transcript.env.save": "保存并继续",
   "transcript.env.saving": "保存中…",
+  "transcript.env.groupDesc": "用途说明",
+  "transcript.env.groupDescPlaceholder": "一句话说明这组变量干嘛用，方便模型下次找到",
 
   // 计划卡与计划面板（右侧抽屉）
   "transcript.plan.badge": "计划",
@@ -357,6 +359,7 @@ export default {
   "transcript.patch.fileSep": "、",
   "transcript.widget.title": "回答里的组件",
   "transcript.widget.fetchAsk": "这个组件想从 {host} 获取数据。只会取公开数据，不带你的登录信息。",
+  "transcript.widget.appRedirectAsk": "这个应用要跳转到 {host} 取数据，它的清单里没有这个域名。允许后会记进它的权限，可以在权限页关掉。",
   "transcript.widget.fetchAllow": "允许",
   "transcript.widget.fetchDeny": "拒绝",
   "transcript.widget.fetchDenied": "你拒绝了访问 {host}",

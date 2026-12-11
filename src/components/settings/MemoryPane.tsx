@@ -16,7 +16,7 @@ import { revealInFileManagerLabel } from "../../lib/platform";
 import { FieldSelect } from "../FieldSelect";
 import { ResizableTextarea } from "../ResizableTextarea";
 import { Card, CardBlock, Group, Row } from "./layout";
-import { type AskConfirm, FormError } from "./shared";
+import { type AskConfirm, FormError, RefreshButton } from "./shared";
 
 /** 记忆的四种类型，顺序即列表里的分组顺序（和内核 scan 的排序一致）。 */
 const KINDS = ["feedback", "user", "project", "reference"] as const;
@@ -134,7 +134,7 @@ function ProjectMemory({
   const [selName, setSelName] = useState("");
   const [creating, setCreating] = useState(false);
 
-  const refresh = async (keep?: { key?: string; name?: string }) => {
+  const refresh = async (keep?: { key?: string; name?: string }): Promise<boolean> => {
     setLoadError("");
     try {
       const d = await memoryList(activeRoot);
@@ -150,9 +150,11 @@ function ProjectMemory({
           ? keep.name
           : (proj?.notes[0]?.name ?? "");
       setSelName(name);
+      return true;
     } catch (e) {
       setData(null);
       setLoadError(String(e));
+      return false;
     }
   };
   useEffect(() => {
@@ -258,9 +260,7 @@ function ProjectMemory({
         title={t("settings.memory.notes", { count: project?.notes.length ?? 0 })}
         action={
           <div className="set-group-actions">
-            <button className="btn-compact" onClick={() => void refresh({ key: projectKey, name: selName })}>
-              {t("common.refresh")}
-            </button>
+            <RefreshButton onRefresh={() => refresh({ key: projectKey, name: selName })} />
             <button
               className="btn-compact"
               onClick={() => {

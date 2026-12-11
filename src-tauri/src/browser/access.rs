@@ -39,6 +39,7 @@ use riot_protocol::browser::{
     Action, BLANK_PAGE, BrowserAccess, BrowserUnavailable, Command, CookieOp, InteractError,
     InterceptOp, MarkedView, Nav, NetQuery, TabId, Target, WaitCondition,
 };
+use riot_protocol::secret::{CapturedSecret, Secret, SecretSource};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::Instant;
@@ -309,6 +310,15 @@ impl Scrolling {
 /// 令牌（判断页面之后有没有重载）、以及编号 → 元素的映射。
 type SnapRefs = (TabId, Option<f64>, HashMap<u32, ops::SnapRef>);
 
+/// RAII 守卫：截图期间暂停把 screencast 帧画到面板上，离开作用域自动恢复。
+struct PaintFreeze<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for PaintFreeze<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct HostBrowser {
     /// 指回自己。
     ///
@@ -338,6 +348,9 @@ pub struct HostBrowser {
     /// 中间旧页还会再来几帧 —— 不过滤的话，那几帧会画在新标签上，看起来
     /// 像切换失灵或者切错了页。
     streaming: Arc<Mutex<Option<TabId>>>,
+    /// 截图期间暂停向面板推帧（`Resize` 截整页或 `screenshot_marked` 叠红框时
+    /// 避免面板闪烁）。用计数而不是 bool，允许嵌套保护。
+    paint_frozen: std::sync::atomic::AtomicUsize,
     /// 面板最近一次报的视口。新开的标签页直接按它来。
     ///
     /// `[约束]` 必须记住。前端只在尺寸**变化**时才发 resize，而开新标签页
@@ -437,6 +450,7 @@ impl HostBrowser {
             tabs: Mutex::default(),
             opening: Arc::default(),
             streaming: Arc::default(),
+            paint_frozen: std::sync::atomic::AtomicUsize::new(0),
             view: Mutex::default(),
             cast: Mutex::default(),
             cast_low: Mutex::default(),
@@ -1521,11 +1535,20 @@ impl HostBrowser {
         self.paint(browser, tab, &payload["params"]).await;
     }
 
+    /// 截图期间冻住面板推帧；离开作用域（含提前返回或出错）自动解除。
+    fn freeze_paint(&self) -> PaintFreeze<'_> {
+        self.paint_frozen.fetch_add(1, Ordering::AcqRel);
+        PaintFreeze(&self.paint_frozen)
+    }
+
     /// 把一帧画到面板上。
     ///
     /// 帧的 ack 已经由 hub 发过了 —— 那一步和这里不同，是无条件的：这一帧
     /// 可能属于已经切走的标签页，而那一页之后还会被切回来。
     async fn paint(&self, browser: &Arc<Browser>, tab: TabId, params: &Value) {
+        if self.paint_frozen.load(Ordering::Acquire) > 0 {
+            return;
+        }
         // 不是正在显示的那一页就丢掉。切标签是"停旧的、开新的"两条命令，
         // 中间旧页还会来几帧 —— 画上去的话，新标签会先闪一下旧页面的内容。
         if *self.streaming.lock().await != Some(tab) {
@@ -1591,17 +1614,23 @@ impl BrowserAccess for HostBrowser {
             .map_err(|e| BrowserUnavailable(e.to_string()))
     }
 
-    async fn screenshot(&self, deterministic: bool) -> Result<String, BrowserUnavailable> {
+    async fn screenshot(
+        &self,
+        deterministic: bool,
+        full_page: bool,
+        png: bool,
+    ) -> Result<String, BrowserUnavailable> {
         let (b, id) = self.active().await?;
-        ops::screenshot(Tab { browser: &b, id }, deterministic)
+        let _freeze = (full_page || deterministic).then(|| self.freeze_paint());
+        ops::screenshot(Tab { browser: &b, id }, deterministic, full_page, png)
             .await
             .map_err(|e| BrowserUnavailable(e.to_string()))
     }
 
-    async fn snapshot(&self) -> Result<String, BrowserUnavailable> {
+    async fn snapshot(&self, page: Option<u32>) -> Result<String, BrowserUnavailable> {
         let (b, id) = self.active().await?;
         let tab = Tab { browser: &b, id };
-        let (text, refs) = ops::snapshot(tab)
+        let (lines, refs) = ops::snapshot(tab)
             .await
             .map_err(|e| BrowserUnavailable(e.to_string()))?;
         // 编号跟着最新一次快照走。旧的整份换掉而不是合并 —— 两份快照的
@@ -1609,13 +1638,13 @@ impl BrowserAccess for HostBrowser {
         // 一并记下文档令牌:之后交互时用来判断页面重载过没有。
         let token = ops::document_token(tab).await;
         *self.snap_refs.lock().await = Some((id, token, refs));
-        Ok(text)
+        Ok(ops::snapshot_page(&lines, page))
     }
 
     async fn snapshot_marked(&self) -> Result<MarkedView, BrowserUnavailable> {
         let (b, id) = self.active().await?;
         let tab = Tab { browser: &b, id };
-        let (listing, refs) = ops::snapshot(tab)
+        let (lines, refs) = ops::snapshot(tab)
             .await
             .map_err(|e| BrowserUnavailable(e.to_string()))?;
 
@@ -1634,11 +1663,27 @@ impl BrowserAccess for HostBrowser {
             .collect();
         marks.sort_by_key(|(n, _)| *n);
 
+        // 清单给第 1 页。图上框出来、却在后面几页的元素补在后面 —— 不然
+        // 页面滚下去以后，图上的号在清单里查不到是什么。
+        let mut listing = ops::snapshot_page(&lines, None);
+        let shown = ops::first_page_max_ref(&lines).unwrap_or(0);
+        let beyond: Vec<String> = marks
+            .iter()
+            .filter(|(n, _)| *n > shown)
+            .filter_map(|(n, _)| refs.get(n).map(|r| format!("[{n}] {}", r.label)))
+            .collect();
+        if !beyond.is_empty() {
+            listing.push_str("\n图上框出、在后面几页的元素:\n");
+            listing.push_str(&beyond.join("\n"));
+            listing.push('\n');
+        }
+
         // 编号跟最新快照走（和 snapshot 一致）——交互方法用的就是这套号。
         // 同样记下文档令牌，重载检测两条快照路径一致。
         let token = ops::document_token(tab).await;
         *self.snap_refs.lock().await = Some((id, token, refs));
 
+        let _freeze = self.freeze_paint();
         let screenshot = ops::screenshot_marked(tab, &marks)
             .await
             .map_err(|e| BrowserUnavailable(e.to_string()))?;
@@ -1687,39 +1732,106 @@ impl BrowserAccess for HostBrowser {
         text: &str,
         submit: bool,
     ) -> Result<String, InteractError> {
-        let (b, id, oid, label) = self.resolve(target).await?;
+        let resolved = self.resolve(target).await?;
+        self.type_resolved(resolved, text, submit).await
+    }
+
+    async fn fetch_secret(
+        &self,
+        source: SecretSource,
+    ) -> Result<CapturedSecret, InteractError> {
+        let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
         let tab = Tab { browser: &b, id };
-
-        // 点一下拿焦点。比 DOM.focus 多一步，但和真人操作一致 ——
-        // 不少输入框在 click 上才初始化（日期选择器、代码编辑器）。
-        let (x, y) = ops::locate(tab, &oid).await.map_err(stale_target)?;
-        self.flash_if_watched(tab, &oid).await;
-        ops::click_at(tab, x, y).await.map_err(stale_target)?;
-
-        if !ops::focused_editable(tab).await.map_err(stale_target)? {
-            return Err(InteractError::Target(format!(
-                "{label} 不是文本输入框（点击后焦点不在可编辑元素上）。\
-                 只是想点它的话用 BrowserClick。"
-            )));
+        match source {
+            SecretSource::Cookie { name, domain, path } => {
+                ops::cookie_secret(tab, &name, domain.as_deref(), path.as_deref())
+                    .await
+                    .map_err(eval_err)
+            }
+            SecretSource::Header {
+                request_id,
+                side,
+                header,
+            } => {
+                self.tap_enable("Network")
+                    .await
+                    .map_err(InteractError::Unavailable)?;
+                let events = self.tap_read("Network").await;
+                let Some((value, url)) =
+                    super::netlog::header_of(&events, &request_id, &side, &header)
+                else {
+                    return Err(InteractError::Target(format!(
+                        "请求 #{request_id} 没有{} {header}（或者这条请求没抓到）。先用 BrowserNetwork \
+                         的 detail 看看它有哪些头。",
+                        side_label(&side)
+                    )));
+                };
+                let host = riot_protocol::secret::url_host(&url).unwrap_or_default();
+                Ok(CapturedSecret {
+                    value: Secret::new(value),
+                    scope: host_scope(&host),
+                    describe: format!("{host} 的请求 #{request_id} 的{} {header}", side_label(&side)),
+                })
+            }
+            SecretSource::Evaluate { expression } => {
+                let host = ops::page_host(tab).await;
+                let value = ops::evaluate_string(tab, &expression)
+                    .await
+                    .map_err(eval_err)?;
+                Ok(CapturedSecret {
+                    value: Secret::new(value),
+                    scope: host_scope(&host),
+                    describe: format!("{host} 上脚本的返回值"),
+                })
+            }
         }
+    }
 
-        // 全选 + 插入 = 替换原值。insertText 走 IME 提交路径，会把选区
-        // 整个换掉；框本来是空的时全选就是空操作。
-        ops::select_all(tab).await.map_err(stale_target)?;
-        ops::insert_text(tab, text).await.map_err(stale_target)?;
+    async fn type_guarded(
+        &self,
+        target: Target,
+        text: &str,
+        submit: bool,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        let resolved = self.resolve(target).await?;
+        // 核对的是目标元素**所在 frame** 的 host，紧挨着输入、用同一个元素句柄：
+        // 确认之后页面跳走了、登录框在别家域名的 iframe 里，都在这一步拦下。
+        let host = ops::frame_host(
+            Tab {
+                browser: &resolved.0,
+                id: resolved.1,
+            },
+            &resolved.2,
+        )
+        .await;
+        check_scopes(&scopes, &host)?;
+        self.type_resolved(resolved, text, submit).await
+    }
 
-        let mut msg = format!("已在 {label} 输入 {text:?}");
-        if submit {
-            let before = ops::url_of(tab).await;
-            ops::press(tab, "Enter").await.map_err(stale_target)?;
-            ops::settle(tab).await;
-            msg = after_action(
-                format!("{msg} 并按了回车"),
-                &before,
-                &ops::url_of(tab).await,
-            );
-        }
-        Ok(msg)
+    async fn set_cookie_guarded(
+        &self,
+        op: CookieOp,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
+        let tab = Tab { browser: &b, id };
+        check_scopes(&scopes, &ops::page_host(tab).await)?;
+        ops::set_cookie(tab, op).await.map_err(eval_err)
+    }
+
+    async fn evaluate_with_secrets(
+        &self,
+        function: &str,
+        args: Secret<Value>,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, InteractError> {
+        let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
+        let tab = Tab { browser: &b, id };
+        check_scopes(&scopes, &ops::page_host(tab).await)?;
+        ops::call_with_args(tab, function, args.expose())
+            .await
+            .map_err(eval_err)
     }
 
     async fn press_key(&self, key: &str) -> Result<String, InteractError> {
@@ -1953,7 +2065,7 @@ impl BrowserAccess for HostBrowser {
         Ok(format!("{label}\n{found}"))
     }
 
-    async fn snapshot_tab(&self, tab: TabId) -> Result<String, InteractError> {
+    async fn snapshot_tab(&self, tab: TabId, page: Option<u32>) -> Result<String, InteractError> {
         let b = self.get().await.map_err(InteractError::Unavailable)?;
         // 先校验号存在:对一个不存在的标签页发 CDP 会一路等到超时，
         // 而这本该是"号给错了"的即时反馈。归 Target，让模型重新列一下。
@@ -1962,7 +2074,7 @@ impl BrowserAccess for HostBrowser {
                 "没有标签页 [{tab}]。用 BrowserTabs 的 list 看现在有哪些页。"
             )));
         }
-        let (text, _refs) = ops::snapshot(Tab {
+        let (lines, _refs) = ops::snapshot(Tab {
             browser: &b,
             id: tab,
         })
@@ -1971,7 +2083,7 @@ impl BrowserAccess for HostBrowser {
         // `[约束]` 不写 snap_refs。那套编号是给**活动页交互**用的:旁观另一页
         // 时把它的编号写进去，下一次对活动页的点击就会拿错页的编号去解析。
         // 所以旁观快照只回文本，不留可交互状态。
-        Ok(text)
+        Ok(ops::snapshot_page(&lines, page))
     }
 
     async fn evaluate(&self, expr: &str) -> Result<String, InteractError> {
@@ -1996,9 +2108,9 @@ impl BrowserAccess for HostBrowser {
         Ok(format!("已给 {label} 设置 {count} 个待上传文件。"))
     }
 
-    async fn cookies(&self) -> Result<String, InteractError> {
+    async fn cookies(&self, name: Option<String>) -> Result<String, InteractError> {
         let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
-        ops::cookies(Tab { browser: &b, id })
+        ops::cookies(Tab { browser: &b, id }, name.as_deref())
             .await
             .map_err(eval_err)
     }
@@ -2153,6 +2265,47 @@ impl HostBrowser {
         if self.frames.lock().await.is_some() {
             ops::flash_target(tab, object_id).await;
         }
+    }
+
+    /// 已经定位好的元素里输入文字（`type_text` / `type_guarded` 共用）。
+    async fn type_resolved(
+        &self,
+        (b, id, oid, label): (Arc<Browser>, TabId, String, String),
+        text: &str,
+        submit: bool,
+    ) -> Result<String, InteractError> {
+        let tab = Tab { browser: &b, id };
+
+        // 点一下拿焦点。比 DOM.focus 多一步，但和真人操作一致 ——
+        // 不少输入框在 click 上才初始化（日期选择器、代码编辑器）。
+        let (x, y) = ops::locate(tab, &oid).await.map_err(stale_target)?;
+        self.flash_if_watched(tab, &oid).await;
+        ops::click_at(tab, x, y).await.map_err(stale_target)?;
+
+        if !ops::focused_editable(tab).await.map_err(stale_target)? {
+            return Err(InteractError::Target(format!(
+                "{label} 不是文本输入框（点击后焦点不在可编辑元素上）。\
+                 只是想点它的话用 BrowserClick。"
+            )));
+        }
+
+        // 全选 + 插入 = 替换原值。insertText 走 IME 提交路径，会把选区
+        // 整个换掉；框本来是空的时全选就是空操作。
+        ops::select_all(tab).await.map_err(stale_target)?;
+        ops::insert_text(tab, text).await.map_err(stale_target)?;
+
+        let mut msg = format!("已在 {label} 输入 {text:?}");
+        if submit {
+            let before = ops::url_of(tab).await;
+            ops::press(tab, "Enter").await.map_err(stale_target)?;
+            ops::settle(tab).await;
+            msg = after_action(
+                format!("{msg} 并按了回车"),
+                &before,
+                &ops::url_of(tab).await,
+            );
+        }
+        Ok(msg)
     }
 
     async fn resolve(
@@ -2444,6 +2597,36 @@ fn after_action(done: String, before: &str, after: &str) -> String {
 ///
 /// 和 [`stale_target`] 分开:脚本抛异常是"模型的脚本错了"，指引它改脚本，
 /// 而不是"重新快照"（那条对 evaluate 毫无意义，只会把模型带偏）。
+/// 请求头 / 响应头的中文叫法。
+fn side_label(side: &str) -> &'static str {
+    if side == "request" { "请求头" } else { "响应头" }
+}
+
+/// 从这个 host 取到的值默认能送回哪儿。不是网页（host 为空）的什么都不许。
+fn host_scope(host: &str) -> Vec<String> {
+    if host.is_empty() {
+        Vec::new()
+    } else {
+        riot_protocol::secret::web_scope_for(host)
+    }
+}
+
+/// 机密值要送到 `host`：每一个用到的值的范围都得允许，否则拒绝，什么都不做。
+fn check_scopes(scopes: &[Vec<String>], host: &str) -> Result<(), InteractError> {
+    let dest = riot_protocol::secret::Destination::Web(host.to_owned());
+    if scopes
+        .iter()
+        .all(|s| riot_protocol::secret::scope_allows(s, &dest))
+    {
+        return Ok(());
+    }
+    let shown = if host.is_empty() { "（不是网页）" } else { host };
+    Err(InteractError::Target(format!(
+        "目标在 {shown}，不在要用的机密值允许的范围内，什么都没做。要送到这里，请用户在\
+         会话设置的「敏感值」里把 {shown} 加进这个值的范围；不要换别的方式绕过去。"
+    )))
+}
+
 fn eval_err(e: super::BrowserError) -> InteractError {
     match e {
         super::BrowserError::Cdp { message, .. } => InteractError::Target(message),
@@ -3080,5 +3263,18 @@ mod tests {
                 ..TabInfo::default()
             }
         );
+    }
+
+    /// 机密值送到某个 host：每个用到的值的范围都得允许；有一个不允许就拒，
+    /// 拒绝信息里只有 host，没有值。
+    #[test]
+    fn 范围复核要每个值都允许() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert!(check_scopes(&[s(&["web:app.test"]), s(&["*"])], "app.test").is_ok());
+        assert!(check_scopes(&[s(&["web:*.app.test"])], "login.app.test").is_ok());
+        let err = check_scopes(&[s(&["web:app.test"]), s(&["web:other.test"])], "app.test")
+            .expect_err("第二个值不许去 app.test");
+        assert!(matches!(&err, InteractError::Target(m) if m.contains("app.test")), "{err:?}");
+        assert!(check_scopes(&[s(&["web:app.test"])], "").is_err(), "不是网页的不许");
     }
 }

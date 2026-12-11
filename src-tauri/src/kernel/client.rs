@@ -201,7 +201,8 @@ impl KernelClient {
         if guard.is_some() && !self.dead.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let restarting = guard.is_some();
+        // 上一次重启起进程失败时槽位是空的，但那仍然是一次重启（dead 置着）。
+        let restarting = guard.is_some() || self.dead.load(Ordering::SeqCst);
         if let Some(old) = guard.take() {
             // 崩溃路径:进程已经没了,但进程组里可能还有它 spawn 的子进程,
             // 无条件清一遍(kill_now 对空组是无害的 ESRCH)。
@@ -213,7 +214,8 @@ impl KernelClient {
                 Some(d) => {
                     tracing::warn!(delay = ?d, "内核死了,退避后重启");
                     tokio::time::sleep(d).await;
-                    self.dead.store(false, Ordering::SeqCst);
+                    // 不在这里清 dead:起进程失败的话,下一次调用要照样
+                    // 走退避和次数上限。起成功了再清(见下)。
                 }
                 None => {
                     // 不清 dead:之后每次调用都走到这里、立刻报错,
@@ -224,7 +226,7 @@ impl KernelClient {
             }
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        let kernel = Kernel::spawn(
+        let kernel = match Kernel::spawn(
             self.exe.clone(),
             &[(
                 "RIOT_SESSIONS_DIR".to_owned(),
@@ -232,7 +234,19 @@ impl KernelClient {
             )],
             tx,
         )
-        .await?;
+        .await
+        {
+            Ok(k) => k,
+            Err(e) => {
+                // 起不来也算一次失败:置上 dead,下次进来先退避、计数,
+                // 到上限报 RestartExhausted,而不是每次调用都立刻重试。
+                self.dead.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+        };
+        // 在派发任务接手之前清:它一看到进程退出就会重新置位,清晚了会把
+        // 那次置位盖掉。
+        self.dead.store(false, Ordering::SeqCst);
         spawn_dispatch(
             rx,
             Arc::clone(&self.sinks),

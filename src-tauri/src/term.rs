@@ -560,13 +560,46 @@ impl Terminals {
     }
 
     /// 关一个终端。幂等 —— shell 自己先退了、用户又点关闭，第二下不该报错。
+    ///
+    /// 杀的是**进程组**，不只是 shell：shell 里跑着的命令（前台进程组）、
+    /// `bash -c` 拉起的子进程都继承了 PTY 从端。只杀 shell 的话它们活下来、
+    /// 握着从端，读线程永远等不到 EOF，线程、fd 和这些进程一起泄漏。
+    ///
+    /// 收尸（`wait`）放到独立线程：这里由 async 命令调用，阻塞等待会占住
+    /// tokio 的工作线程。
     pub fn close(&self, id: u32) {
-        if let Some(t) = self.0.map.lock().expect("terminal table lock").remove(&id) {
+        let Some(t) = self.0.map.lock().expect("terminal table lock").remove(&id) else {
+            return;
+        };
+        #[cfg(unix)]
+        {
+            let fg = t
+                .master
+                .lock()
+                .expect("master lock")
+                .as_ref()
+                .and_then(|m| m.process_group_leader());
+            let shell = t.child.lock().expect("child lock").process_id().map(|p| p as i32);
+            // SAFETY: getpgrp / killpg 只读写进程表，不碰本进程内存。
+            let own = unsafe { libc::getpgrp() };
+            for pg in [fg, shell].into_iter().flatten() {
+                // 0 / 1 / 自己的组：killpg 会打到不该打的地方，跳过。
+                if pg > 1 && pg != own {
+                    // SAFETY: 同上。组已空时返回 ESRCH，无害。
+                    unsafe {
+                        libc::killpg(pg, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+        // 放掉主端：组外还握着从端的（shell 里放到后台的作业）收到挂断。
+        t.master.lock().expect("master lock").take();
+        std::thread::spawn(move || {
             let mut child = t.child.lock().expect("child lock");
             let _ = child.kill();
             // kill 之后立刻 wait，不留僵尸。读线程那边拿不到表项，不会重复收尸。
             let _ = child.wait();
-        }
+        });
     }
 
     fn get(&self, id: u32) -> Result<Arc<Term>, UiError> {

@@ -1256,3 +1256,82 @@ fn 行号形状检测() {
     assert!(!looks_like_line_numbered("a\tb"), "普通的 tab 分隔不算");
     assert!(!looks_like_line_numbered(""));
 }
+
+// ── expand_secrets（docs/SECRET_FLOW_DESIGN.md）─────────────────────────
+
+/// 清干净保险箱、上锁。保险箱是进程级的表，测试之间要串行。
+fn vault() -> std::sync::MutexGuard<'static, ()> {
+    let g = crate::user_env::test_lock();
+    crate::user_env::clear_sessions();
+    crate::user_env::set(Vec::new());
+    g
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("运行时")
+        .block_on(f)
+}
+
+/// 打开 expand_secrets 才展开：盘上是真值，回给模型的结果里没有；不打开时
+/// `${env:…}` 原样写（VS Code 的 launch.json 本来就这么写）。
+#[test]
+fn write_打开开关才展开机密值() {
+    let _g = vault();
+    crate::user_env::session_put("s1", "DB_PASS", "pw-db-556677".into(), "测试", vec!["file:/work".into()], 0)
+        .expect("存");
+    let h = harness(base_fs());
+
+    let out = block_on(write(
+        &h,
+        serde_json::json!({ "path": ".env", "content": "DB_PASS=${env:DB_PASS}\n", "expand_secrets": true }),
+    ));
+    assert!(is_ok(&out), "{}", text_of(&out));
+    assert_eq!(h.fs.text("/work/.env").as_deref(), Some("DB_PASS=pw-db-556677\n"));
+    assert!(!text_of(&out).contains("pw-db"), "{}", text_of(&out));
+
+    let out = block_on(write(
+        &h,
+        serde_json::json!({ "path": "launch.json", "content": "\"${env:HOME}\"" }),
+    ));
+    assert!(is_ok(&out), "{}", text_of(&out));
+    assert_eq!(h.fs.text("/work/launch.json").as_deref(), Some("\"${env:HOME}\""));
+    crate::user_env::clear_sessions();
+}
+
+/// 文件不在值的范围里：校验时就拒，什么都不写。
+#[test]
+fn write_文件不在范围里就拒绝() {
+    let _g = vault();
+    crate::user_env::session_put("s1", "DB_PASS", "pw-db-556677".into(), "测试", vec!["web:a.test".into()], 0)
+        .expect("存");
+    let h = harness(base_fs());
+    let out = block_on(write(
+        &h,
+        serde_json::json!({ "path": ".env", "content": "${env:DB_PASS}", "expand_secrets": true }),
+    ));
+    assert!(text_of(&out).contains("不在范围内"), "{}", text_of(&out));
+    assert!(h.fs.text("/work/.env").is_none());
+    crate::user_env::clear_sessions();
+}
+
+/// Edit 的 new_string 同样按开关展开。
+#[test]
+fn edit_打开开关才展开机密值() {
+    let _g = vault();
+    crate::user_env::set(vec![("API_KEY".into(), "sk-edit-112233".into())]);
+    let h = harness(base_fs().with_file("/work/.env", "API_KEY=\n"));
+    let _ = block_on(read(&h, serde_json::json!({ "path": ".env" })));
+    let out = block_on(edit(
+        &h,
+        serde_json::json!({
+            "path": ".env", "old_string": "API_KEY=\n", "new_string": "API_KEY=${env:API_KEY}\n",
+            "expand_secrets": true
+        }),
+    ));
+    assert!(is_ok(&out), "{}", text_of(&out));
+    assert_eq!(h.fs.text("/work/.env").as_deref(), Some("API_KEY=sk-edit-112233\n"));
+    crate::user_env::set(Vec::new());
+}

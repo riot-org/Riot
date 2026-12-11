@@ -1496,6 +1496,12 @@ impl Session {
         if let Some(p) = &self.persist {
             p.log.append_suspend(&suspension);
         }
+        // `[约束]` 先拿住 `suspended` 再从待答表摘询问，一直持到写回。摘掉之后、
+        // 写回之前到的答案：`PendingAsks::resolve` 已经找不到它，转去
+        // `answer_suspended` —— 那边要等这把锁，等到时挂起记录已经在了。
+        // 先摘后锁的话，这段空窗里的答案两边都落空，界面收了卡片、会话却
+        // 永远停在等用户。
+        let mut slot = self.suspended.lock().await;
         let early = self.pending_asks.take_suspended(&ids).await;
         let mut st = riot_protocol::suspend::SuspendState::new(suspension);
         for (id, response) in early {
@@ -1510,7 +1516,7 @@ impl Session {
             answered = st.answers.len(),
             "回合停在等用户决定"
         );
-        *self.suspended.lock().await = st;
+        *slot = st;
     }
 
     /// 用户回答了一张挂起的卡片。`None` = 不是这个会话的；`Some(true)` =
@@ -4447,6 +4453,7 @@ impl Session {
             extra,
             has_hooks: hooks.has_pre_tool_use() || hooks.has_post_tool_use() || hooks.has_stop(),
             digests_dir,
+            env_catalog: riot_tools::env_catalog::render(),
             flavor,
         }
     }

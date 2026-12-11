@@ -81,6 +81,11 @@ struct Input {
     /// Omit to run inside the sandbox as usual.
     #[serde(default)]
     sandbox: Option<bool>,
+    /// Store the command's stdout as a secret for this session instead of
+    /// showing it to you; refer to it later as `${env:NAME}` (or `$NAME` in a
+    /// command). Letters, digits and underscores only. Not with background modes.
+    #[serde(default)]
+    capture_stdout_as: Option<String>,
 }
 
 pub struct Bash;
@@ -203,6 +208,12 @@ impl Tool for Bash {
              command itself block until the condition is met and exit non-zero on failure.\n\
              - Long output keeps the head and the tail and elides the middle. Do not \
              re-run a command just to see the part that was elided; narrow the command.\n\
+             - Secrets. Variables the user saved in Settings are already in the \
+             environment as `$NAME`. A command that PRINTS a credential you need later \
+             (`gh auth token`, `aws sts get-session-token --query ...`) sets \
+             `capture_stdout_as: \"NAME\"`: the output is stored for this session without \
+             being shown to you. A value stored this way is only passed to a command \
+             that names it (`$NAME`), and the user confirms that.\n\
              - Quote paths that contain spaces: `cd \"/a/My Documents\"`, not \
              `cd /a/My Documents`.\n\
              \n\
@@ -302,14 +313,39 @@ impl Tool for Bash {
         input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        let verdict = command_verdict(input, ctx);
-        // 规划模式的规矩套在**最终**结论上：按字面要改项目文件的拒掉，没人表态
-        // 的改成例行询问交给权限档。套早了，下面"出沙箱要问"那一步就认不出
-        // 规划中的命令了 —— 见 `bash::in_planning` 的 `[约束]`。
-        match input.get("command").and_then(|v| v.as_str()) {
-            Some(cmd) if ctx.is_planning() => bash::in_planning(cmd, verdict),
-            _ => verdict,
+        let cmd = input.get("command").and_then(|v| v.as_str());
+        let mut verdict = command_verdict(input, ctx);
+        // 规划模式的规矩套在命令本身的**最终**结论上：按字面要改项目文件的
+        // 拒掉，没人表态的改成例行询问交给权限档。套早了，"出沙箱要问"那一步
+        // 就认不出规划中的命令了 —— 见 `bash::in_planning` 的 `[约束]`。
+        //
+        // 套在下面的凭证确认**之前**：规划要拒的命令不该先弹一张凭证卡，
+        // 而凭证卡的 `SafetyCheck` 又不能被规划的例行询问盖掉。
+        if let Some(cmd) = cmd
+            && ctx.is_planning()
+        {
+            verdict = bash::in_planning(cmd, verdict);
         }
+        // 命令显式引用了会话里临时存的值：值要进这条命令的环境，凭证类确认。
+        // 拿不到会话 id，按"任何会话里有这个名字"保守地问。
+        if !matches!(verdict, PermissionResult::Deny { .. })
+            && let Some(cmd) = cmd
+        {
+            let names: Vec<String> = crate::secrets::shell_refs(cmd)
+                .into_iter()
+                .filter(|n| crate::user_env::any_session_has(n) && !crate::user_env::is_set(n))
+                .collect();
+            if let Some(ask) = crate::secrets::consent(
+                &names,
+                "process",
+                riot_protocol::ui_text!("tools.ask.secret.process", names = names.join(", ")),
+                ctx,
+                true,
+            ) {
+                return ask;
+            }
+        }
+        verdict
     }
 
     async fn validate_input(
@@ -324,6 +360,37 @@ impl Tool for Bash {
             return Err(ValidationError::rejected(
                 "`command` 不能为空。请提供要执行的命令。",
             ));
+        }
+        let session_refs = session_layer_refs(&parsed.command, _ctx);
+        if let Some(name) = parsed.capture_stdout_as.as_deref() {
+            if !riot_protocol::secret::valid_env_name(name) {
+                return Err(ValidationError::rejected(format!(
+                    "capture_stdout_as 的名字 {name} 不合法：只能用字母、数字、下划线，且不能以数字开头。"
+                )));
+            }
+            if parsed.background || parsed.run_in_background {
+                return Err(ValidationError::rejected(
+                    "capture_stdout_as 只能用在前台命令上：后台命令的输出不会回到这里。",
+                ));
+            }
+        }
+        if !session_refs.is_empty() && (parsed.background || parsed.run_in_background) {
+            return Err(ValidationError::rejected(format!(
+                "{} 是会话里临时存的值，只能交给前台命令。",
+                session_refs.join("、")
+            )));
+        }
+        for name in &session_refs {
+            if let crate::user_env::Lookup::Found { scope, .. } =
+                crate::user_env::lookup(_ctx.session_id.as_str(), name)
+                && !riot_protocol::secret::scope_allows(&scope, &riot_protocol::secret::Destination::Process)
+            {
+                return Err(ValidationError::rejected(crate::secrets::out_of_scope_hint(
+                    name,
+                    &scope,
+                    &riot_protocol::secret::Destination::Process,
+                )));
+            }
         }
         if parsed.background && parsed.run_in_background {
             return Err(ValidationError::rejected(
@@ -373,6 +440,24 @@ impl Tool for Bash {
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .min(MAX_TIMEOUT_MS);
 
+        // 会话层的值只注入**显式引用了它**的命令（设置层的值由进程执行器统一
+        // 注入，见 riot-kernel 的 UserEnvRunner）。
+        let mut env = non_interactive_env();
+        let mut used = Vec::new();
+        for name in session_layer_refs(&parsed.command, &ctx) {
+            match crate::secrets::expand(
+                &ctx,
+                &format!("${{env:{name}}}"),
+                Some(&riot_protocol::secret::Destination::Process),
+                &mut used,
+            )
+            .await
+            {
+                Ok(v) => env.push((name, v)),
+                Err(hint) => return ToolOutcome::failed(hint),
+            }
+        }
+
         let spec = ProcessSpec {
             program: shell_program(),
             // -c 之后不加 -l / -i。登录 shell 会读用户的 rc 文件,
@@ -380,7 +465,7 @@ impl Tool for Bash {
             // 表现不同 —— 而模型看不到那些配置。
             args: vec!["-c".to_owned(), parsed.command.clone()],
             cwd: ctx.cwd.clone(),
-            env: non_interactive_env(),
+            env,
             timeout_ms: Some(timeout_ms),
             // 和 `check_permissions` 里抹 sandboxed 的判定同源。走到这里
             // 说明那条路已经放行过了 —— 要么用户点了头，要么命令是只读的。
@@ -402,6 +487,14 @@ impl Tool for Bash {
             super::bash_effects::settle(pre, &ctx).await;
         }
 
+        // 会话层的值交给了这条命令：它打印出来的那份要在进模型之前换掉。
+        // 调度器那层统一的遮蔽（`user_env::mask`）只换 6 个字符以上的值，
+        // 短值只有这里知道。
+        if let Some(name) = parsed.capture_stdout_as.as_deref() {
+            let outcome = capture_stdout(&ctx, name, &parsed.command, out, timeout_ms).await;
+            return crate::secrets::scrub_outcome(outcome, &used);
+        }
+
         let stdout = clamp_stream(&out.stdout);
         let stderr = clamp_stream(&out.stderr);
         let body = render(&stdout, &stderr, out.exit_code, out.timed_out, timeout_ms);
@@ -418,18 +511,92 @@ impl Tool for Bash {
         // 措辞保持中性:`grep` 没匹配到返回 1、`diff` 有差异返回 1,
         // 这些都是正常结果。说成"命令执行失败"会诱导模型去"修"一个
         // 根本没坏的东西。
-        if out.timed_out || out.exit_code != 0 {
-            return ToolOutcome::Failed {
+        let outcome = if out.timed_out || out.exit_code != 0 {
+            ToolOutcome::Failed {
                 error_for_model: body,
                 ui_payload: ui,
-            };
-        }
+            }
+        } else {
+            ToolOutcome::Ok {
+                model_content: riot_protocol::message::ToolResultContent::text(body),
+                ui_payload: ui,
+                side_messages: Vec::new(),
+            }
+        };
+        crate::secrets::scrub_outcome(outcome, &used)
+    }
+}
 
-        ToolOutcome::Ok {
-            model_content: riot_protocol::message::ToolResultContent::text(body),
+/// 命令里显式引用的、在**这个会话**的会话层里的名字（设置层同名的不算 ——
+/// 那由进程执行器统一注入）。
+fn session_layer_refs(command: &str, ctx: &ToolContext) -> Vec<String> {
+    crate::secrets::shell_refs(command)
+        .into_iter()
+        .filter(|n| {
+            matches!(
+                crate::user_env::lookup(ctx.session_id.as_str(), n),
+                crate::user_env::Lookup::Found {
+                    layer: crate::user_env::Layer::Session,
+                    ..
+                }
+            )
+        })
+        .collect()
+}
+
+/// `capture_stdout_as`：命令成功时把标准输出存进会话层，不给模型看。失败时
+/// 什么都不存，照常给出错误输出（标准输出也不给 —— 里面可能已经是半个令牌）。
+async fn capture_stdout(
+    ctx: &ToolContext,
+    name: &str,
+    command: &str,
+    out: riot_protocol::tool::ProcessOutput,
+    timeout_ms: u64,
+) -> ToolOutcome {
+    let hidden = Clamped {
+        text: format!("（标准输出要存为 ${name}，不显示）"),
+        total_lines: 1,
+        truncated: false,
+    };
+    let stderr = clamp_stream(&out.stderr);
+    let ui = Some(UiPayload::BashOutput {
+        stdout: hidden.text.clone(),
+        stderr: stderr.text.clone(),
+        exit_code: out.exit_code,
+        duration_ms: out.duration_ms,
+    });
+    if out.timed_out || out.exit_code != 0 {
+        return ToolOutcome::Failed {
+            error_for_model: format!(
+                "{}\n没有存：命令没有成功结束。",
+                render(&hidden, &stderr, out.exit_code, out.timed_out, timeout_ms)
+            ),
             ui_payload: ui,
-            side_messages: Vec::new(),
+        };
+    }
+    let value = out.stdout.trim_end_matches(['\n', '\r']).to_owned();
+    let short: String = command.chars().take(60).collect();
+    let source = if command.chars().count() > 60 {
+        format!("命令 `{short}…` 的输出")
+    } else {
+        format!("命令 `{short}` 的输出")
+    };
+    match crate::secrets::capture(ctx, name, value, &source, vec!["process".to_owned()]).await {
+        Ok(text) => {
+            let mut body = text;
+            if !stderr.text.trim().is_empty() {
+                body.push_str(&format!("\n\nstderr:\n{}", stderr.text));
+            }
+            ToolOutcome::Ok {
+                model_content: riot_protocol::message::ToolResultContent::text(body),
+                ui_payload: ui,
+                side_messages: Vec::new(),
+            }
         }
+        Err(e) => ToolOutcome::Failed {
+            error_for_model: e,
+            ui_payload: ui,
+        },
     }
 }
 
@@ -777,7 +944,17 @@ fn command_verdict(input: &serde_json::Value, ctx: &PermissionContext) -> Permis
     // background 不进这一档:它历来就在宿主上跑,而且跑在用户看得见的
     // 终端面板里,退出边界是副作用不是目的。给 dev server 每次弹窗只会
     // 让人把沙箱关掉。
-    if escapes && matches!(verdict, PermissionResult::Passthrough) {
+    //
+    // 「能被「自动」压过的询问」（看不懂的 `$VAR` / `>` / `$(...)`、例行同意）
+    // 也要升级：它们在决策链里会让步给「自动」，而那一步看的是会话的
+    // `ctx.sandboxed`（开着）—— 不升级的话，`sandbox: false` 加一个 `$X`
+    // 就能不问一声出沙箱。
+    let yields = match &verdict {
+        PermissionResult::Passthrough => true,
+        PermissionResult::Ask { reason, .. } => reason.yields_to_bypass(),
+        _ => false,
+    };
+    if escapes && yields {
         return PermissionResult::Ask {
             message: ui_text!("tools.ask.sandboxEscape", command = cmd),
             suggestions: vec![PermissionUpdate::AddRule {
@@ -873,6 +1050,9 @@ fn spawn_job(parsed: Input, ctx: ToolContext) -> ToolOutcome {
                 out.timed_out,
                 timeout_ms,
             );
+            // 汇报不走调度器（会话在它结束时以通知注入），那层统一的凭证遮蔽
+            // 在这里补上 —— 否则 `env`、`printenv` 之类的输出明文进上下文。
+            let report = crate::scheduler::redact(&report).unwrap_or(report);
             riot_protocol::jobs::JobReport { status, report }
         })
     });
@@ -938,7 +1118,7 @@ fn schema_hint(e: &serde_json::Error) -> String {
     if raw.contains("unknown field") {
         return format!(
             "Bash 只接受 `command`、`description`、`timeout_ms`、`background`、\
-             `run_in_background`、`sandbox` 这几个参数。（{raw}）"
+             `run_in_background`、`sandbox`、`capture_stdout_as` 这几个参数。（{raw}）"
         );
     }
     format!("参数格式不对：{raw}。请检查参数类型。")

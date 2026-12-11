@@ -302,8 +302,14 @@ impl PermissionGate for HostGate {
 
         // 每次都从共享状态取最新规则和模式，不用构建时的快照 —— 快照
         // 意味着"总是允许"和"批准计划切模式"都要到下一轮才生效。
-        let rules = RuleSet::new(self.rules_live.lock().await.clone());
+        //
+        // `ctx.rules` 也要换：Bash（前缀规则）、WebFetch / BrowserNavigate（域名）、
+        // 机密确认（`SecretUse`）在工具自己的 check_permissions 里读的是它，
+        // 不换的话这一轮里点的"总是允许"对它们不生效，同一张卡反复弹。
+        let live_rules = self.rules_live.lock().await.clone();
+        let rules = RuleSet::new(live_rules.clone());
         let mut ctx = self.ctx.clone();
+        ctx.rules = live_rules;
         ctx.mode = PermissionModeState(Some(*self.mode_live.lock().await));
         ctx.planning = *self.planning_live.lock().await;
 
@@ -915,7 +921,7 @@ pub(crate) async fn preview_of(
                 || AskPreview::Plain {
                     text: tool.describe(input),
                 },
-                |(reason, vars)| AskPreview::EnvVars { reason, vars },
+                |(reason, vars, group)| AskPreview::EnvVars { reason, vars, group },
             )
         }
         // 切模式的卡片显示模型给的**理由原文**（"改动面大，先定方案"）——

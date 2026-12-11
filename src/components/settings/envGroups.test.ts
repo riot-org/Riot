@@ -60,6 +60,18 @@ describe("groupEnvVars", () => {
       [null, "", ["A_E"]],
     ]);
   });
+
+  it("有说明的组先认领，单个变量也成组", () => {
+    const out = groupEnvVars(v("MOSS_API_KEY", "FUYAO_API_KEY", "SSH_A_HOST", "SSH_A_USER"), [
+      { prefix: "MOSS", description: "语音合成" },
+      { prefix: "SSH", description: "跳板机" },
+    ]);
+    expect(out.map((g) => [g.prefix, g.description, g.items.map((i) => i.name)])).toEqual([
+      ["MOSS", "语音合成", ["MOSS_API_KEY"]],
+      ["SSH", "跳板机", ["SSH_A_HOST", "SSH_A_USER"]],
+      [null, undefined, ["FUYAO_API_KEY"]],
+    ]);
+  });
 });
 
 describe("envFieldName", () => {

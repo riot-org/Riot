@@ -228,4 +228,11 @@ export default {
   "tools.browser.crawl": "{url} をクロール",
   "tools.browser.handoff": "ユーザーに操作を依頼：{prompt}",
   "tools.browser.handoffAny": "ユーザーに操作の引き継ぎを依頼",
+  "tools.ask.secret.web": "保存した {names} をブラウザの現在のページに入力しますか？ そのページがログインしたいサイトであることを確認してください。",
+  "tools.ask.secret.cookie": "保存した {names} を現在のページの Cookie に書き込みますか？",
+  "tools.ask.secret.evaluate": "保存した {names} を現在のページのスクリプトに渡しますか？ スクリプトは受け取った値をどこへでも送れるので、先に内容を確認してください。",
+  "tools.ask.secret.request": "保存した {names} を {host} へのリクエストに入れますか？",
+  "tools.ask.secret.process": "このセッションで保存した {names} をこのコマンドに渡しますか？",
+  "tools.ask.secret.file": "保存した {names} をファイル {path} に書き込みますか？",
+  "tools.ask.secret.mcp": "保存した {names} を引数として MCP サーバー「{server}」に渡しますか？",
 } satisfies Dict<typeof zh>;

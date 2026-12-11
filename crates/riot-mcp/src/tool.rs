@@ -251,7 +251,7 @@ impl Tool for McpTool {
     /// 前面。用不惯的用户还可以把规则写进配置或直接开「自动」档。
     /// 代价是每会话每工具一次点击，换的是"第三方进程不能自己给自己
     /// 发通行证"。
-    fn check_permissions(&self, _input: &Value, ctx: &PermissionContext) -> PermissionResult {
+    fn check_permissions(&self, input: &Value, ctx: &PermissionContext) -> PermissionResult {
         // 规划模式：没自称只读的一律拒，和内置写工具在这个模式下的待遇
         // 一致。这里不能只发询问 —— 用户进规划模式就是不想让它动手，
         // 而询问是可以被点"允许"的。
@@ -269,6 +269,22 @@ impl Tool for McpTool {
                     mode: PermissionMode::Plan,
                 },
             };
+        }
+
+        // 参数里引用了保险箱里的值：凭证类确认，压过下面那个可"总是允许"的同意。
+        let names = secret_names(input);
+        if let Some(ask) = riot_tools::secrets::consent(
+            &names,
+            &format!("mcp:{}", self.server_id),
+            ui_text!(
+                "tools.ask.secret.mcp",
+                names = names.join(", "),
+                server = &self.server_id
+            ),
+            ctx,
+            true,
+        ) {
+            return ask;
         }
 
         PermissionResult::Ask {
@@ -298,7 +314,68 @@ impl Tool for McpTool {
         true
     }
 
-    async fn call(&self, input: Value, ctx: ToolContext) -> ToolOutcome {
+    async fn call(&self, mut input: Value, ctx: ToolContext) -> ToolOutcome {
+        // 参数里保险箱认识的 `${env:NAME}` 换成真值（范围要允许这个服务器）；不认识
+        // 的原样留着 —— 参数由服务器定义，本来就可能有这样的字面量。
+        let dest = riot_protocol::secret::Destination::Mcp(self.server_id.clone());
+        let mut used = Vec::new();
+        if let Err(hint) = expand_value(&mut input, ctx.session_id.as_str(), &dest, &mut used) {
+            return ToolOutcome::failed(hint);
+        }
+        let outcome = self.call_inner(input, &ctx).await;
+        riot_tools::secrets::scrub_outcome(outcome, &used)
+    }
+}
+
+/// 参数（任意 JSON）里所有字符串中引用到、且保险箱认识的名字。
+fn secret_names(input: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    walk_strings(input, &mut |s| {
+        for n in riot_tools::secrets::names_in(s) {
+            if riot_tools::secrets::known_anywhere(&n) && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    });
+    out
+}
+
+fn walk_strings(v: &Value, f: &mut dyn FnMut(&str)) {
+    match v {
+        Value::String(s) => f(s),
+        Value::Array(a) => a.iter().for_each(|x| walk_strings(x, f)),
+        Value::Object(o) => o.values().for_each(|x| walk_strings(x, f)),
+        _ => {}
+    }
+}
+
+fn expand_value(
+    v: &mut Value,
+    session: &str,
+    dest: &riot_protocol::secret::Destination,
+    used: &mut Vec<riot_tools::secrets::Used>,
+) -> Result<(), String> {
+    match v {
+        Value::String(s) => {
+            *s = riot_tools::secrets::expand_known(session, s, dest, used)?;
+        }
+        Value::Array(a) => {
+            for x in a {
+                expand_value(x, session, dest, used)?;
+            }
+        }
+        Value::Object(o) => {
+            for x in o.values_mut() {
+                expand_value(x, session, dest, used)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+impl McpTool {
+    async fn call_inner(&self, input: Value, ctx: &ToolContext) -> ToolOutcome {
         let result = self
             .client
             .call_tool(&self.remote_name, input, &ctx.cancel)
@@ -346,7 +423,7 @@ impl Tool for McpTool {
         }
 
         let prepared = match rendered.image {
-            Some((media_type, data)) => match prepare_image(media_type, data, &ctx).await {
+            Some((media_type, data)) => match prepare_image(media_type, data, ctx).await {
                 ImagePrep::Ready {
                     media_type,
                     data,

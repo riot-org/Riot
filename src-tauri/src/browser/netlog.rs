@@ -164,6 +164,55 @@ pub fn detail_headers(events: &[Value], request_id: &str) -> Option<String> {
     Some(out)
 }
 
+/// 某条请求的一个请求头（`side == "request"`）或响应头的原值，连同请求的 URL。
+/// 头名不分大小写。没抓到这条请求、或没有这个头时返回 `None`。
+///
+/// 给取值用：值进保险箱，不经过 [`detail_headers`] 那种给人看的整形文本。
+pub fn header_of(
+    events: &[Value],
+    request_id: &str,
+    side: &str,
+    header: &str,
+) -> Option<(String, String)> {
+    let want = header.to_ascii_lowercase();
+    let mut url = String::new();
+    let mut found = None;
+    for e in events {
+        if e["params"]["requestId"].as_str() != Some(request_id) {
+            continue;
+        }
+        let (headers, this_url) = match (e["method"].as_str().unwrap_or_default(), side) {
+            ("Network.requestWillBeSent", _) => {
+                let req = &e["params"]["request"];
+                (&req["headers"], req["url"].as_str())
+            }
+            ("Network.responseReceived", _) => {
+                let resp = &e["params"]["response"];
+                (&resp["headers"], resp["url"].as_str())
+            }
+            _ => continue,
+        };
+        if url.is_empty()
+            && let Some(u) = this_url
+        {
+            url = u.to_owned();
+        }
+        let is_side = matches!(
+            (e["method"].as_str().unwrap_or_default(), side),
+            ("Network.requestWillBeSent", "request") | ("Network.responseReceived", "response")
+        );
+        if !is_side {
+            continue;
+        }
+        if let Some(obj) = headers.as_object()
+            && let Some((_, v)) = obj.iter().find(|(k, _)| k.to_ascii_lowercase() == want)
+        {
+            found = v.as_str().map(ToOwned::to_owned);
+        }
+    }
+    found.map(|v| (v, url))
+}
+
 /// CDP 的 headers 是一个 `{name: value}` 对象。排序输出，稳定好读。
 fn fmt_headers(headers: &Value) -> String {
     let Some(obj) = headers.as_object() else {
@@ -565,5 +614,28 @@ mod tests {
         let events = vec![recv("1", 200, "text/html", "https://x.test/", headers)];
         let out = audit(&events, "https://x.test/");
         assert!(out.contains("没发现明显问题"), "{out}");
+    }
+
+    /// 取值用的原始头：按请求 / 响应分开找，头名不分大小写，连同请求 URL。
+    #[test]
+    fn 取请求头和响应头的原值() {
+        let events = vec![
+            json!({ "method": "Network.requestWillBeSent", "params": { "requestId": "7",
+                "request": { "method": "GET", "url": "https://api.test/me",
+                             "headers": { "Authorization": "Bearer tok-1" } } } }),
+            json!({ "method": "Network.responseReceived", "params": { "requestId": "7",
+                "response": { "url": "https://api.test/me", "status": 200,
+                              "headers": { "set-cookie": "sid=abc; HttpOnly" } } } }),
+        ];
+        assert_eq!(
+            header_of(&events, "7", "request", "authorization"),
+            Some(("Bearer tok-1".to_owned(), "https://api.test/me".to_owned()))
+        );
+        assert_eq!(
+            header_of(&events, "7", "response", "Set-Cookie").map(|(v, _)| v),
+            Some("sid=abc; HttpOnly".to_owned())
+        );
+        assert_eq!(header_of(&events, "7", "response", "authorization"), None, "不跨边找");
+        assert_eq!(header_of(&events, "8", "request", "authorization"), None);
     }
 }

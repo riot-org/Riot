@@ -10,7 +10,7 @@ import {
   remoteSetToken,
   remoteStatus,
   renderUiError,
-  setConfig,
+  updateConfig,
 } from "../../bridge";
 import { useT } from "../../i18n";
 import { FieldNumber } from "../FieldNumber";
@@ -70,7 +70,7 @@ export function RemotePane({
   const patch = async (p: Partial<RemoteConfig>) => {
     setError("");
     try {
-      onStatus(await setConfig({ ...status.config, remote: { ...remote, ...p } }));
+      onStatus(await updateConfig((c) => ({ ...c, remote: { ...(c.remote ?? DEFAULT_REMOTE), ...p } })));
       onSaved();
       refresh();
       return true;

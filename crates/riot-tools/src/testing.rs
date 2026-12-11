@@ -550,6 +550,10 @@ pub struct FakeBrowser {
     /// 交互调用的记录，如 `click 3`、`type 3 "你好" submit=true`。
     /// 用例拿它断言参数原样到达了宿主。
     pub calls: std::sync::Mutex<Vec<String>>,
+    /// `fetch_secret` 给出的值。`None` 用一个固定的替身值。
+    pub secret_value: Option<String>,
+    /// 每次 replay 收到的请求头（断言 `${env:}` 换成了真值）。
+    pub replay_headers: std::sync::Mutex<Vec<serde_json::Value>>,
 }
 
 impl FakeBrowser {
@@ -579,10 +583,15 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
     async fn screenshot(
         &self,
         _deterministic: bool,
+        _full_page: bool,
+        _png: bool,
     ) -> Result<String, riot_protocol::browser::BrowserUnavailable> {
         Ok(self.shot.clone())
     }
-    async fn snapshot(&self) -> Result<String, riot_protocol::browser::BrowserUnavailable> {
+    async fn snapshot(
+        &self,
+        _page: Option<u32>,
+    ) -> Result<String, riot_protocol::browser::BrowserUnavailable> {
         Err(riot_protocol::browser::BrowserUnavailable(
             "替身没有快照".into(),
         ))
@@ -663,8 +672,12 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
     async fn snapshot_tab(
         &self,
         tab: riot_protocol::browser::TabId,
+        page: Option<u32>,
     ) -> Result<String, riot_protocol::browser::InteractError> {
-        self.interaction(format!("snapshot_tab {tab}"))
+        self.interaction(match page {
+            Some(p) => format!("snapshot_tab {tab} page={p}"),
+            None => format!("snapshot_tab {tab}"),
+        })
     }
     async fn upload(
         &self,
@@ -677,8 +690,14 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
             paths.join(",")
         ))
     }
-    async fn cookies(&self) -> Result<String, riot_protocol::browser::InteractError> {
-        self.interaction("cookies".to_owned())
+    async fn cookies(
+        &self,
+        name: Option<String>,
+    ) -> Result<String, riot_protocol::browser::InteractError> {
+        self.interaction(match name {
+            Some(n) => format!("cookies {n}"),
+            None => "cookies".to_owned(),
+        })
     }
     async fn set_cookie(
         &self,
@@ -696,10 +715,14 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
         &self,
         url: &str,
         method: &str,
-        _headers: serde_json::Value,
+        headers: serde_json::Value,
         body: Option<String>,
         full: bool,
     ) -> Result<String, riot_protocol::browser::InteractError> {
+        self.replay_headers
+            .lock()
+            .expect("replay_headers poisoned")
+            .push(headers);
         self.interaction(format!("replay {method} {url} body={} full={full}", body.is_some()))
     }
     async fn intercept(
@@ -707,6 +730,55 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
         op: riot_protocol::browser::InterceptOp,
     ) -> Result<String, riot_protocol::browser::InteractError> {
         self.interaction(format!("intercept {op:?}"))
+    }
+    /// 替身取值：`secret_value` 设了就按它给，来源描述固定。
+    async fn fetch_secret(
+        &self,
+        source: riot_protocol::secret::SecretSource,
+    ) -> Result<riot_protocol::secret::CapturedSecret, riot_protocol::browser::InteractError>
+    {
+        self.interaction(format!("fetch_secret {source:?}"))?;
+        Ok(riot_protocol::secret::CapturedSecret {
+            value: riot_protocol::secret::Secret::new(
+                self.secret_value.clone().unwrap_or_else(|| "fake-secret-value".to_owned()),
+            ),
+            scope: riot_protocol::secret::web_scope_for("app.test"),
+            describe: "app.test 的替身来源".to_owned(),
+        })
+    }
+    async fn type_guarded(
+        &self,
+        target: riot_protocol::browser::Target,
+        text: &str,
+        submit: bool,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, riot_protocol::browser::InteractError> {
+        self.interaction(format!(
+            "type_guarded {} {text:?} submit={submit} scopes={scopes:?}",
+            fake_target(&target)
+        ))
+    }
+    async fn set_cookie_guarded(
+        &self,
+        op: riot_protocol::browser::CookieOp,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, riot_protocol::browser::InteractError> {
+        let value = match &op {
+            riot_protocol::browser::CookieOp::Set { value, .. } => value.clone(),
+            riot_protocol::browser::CookieOp::Delete { .. } => String::new(),
+        };
+        self.interaction(format!("set_cookie_guarded value={value:?} scopes={scopes:?}"))
+    }
+    async fn evaluate_with_secrets(
+        &self,
+        function: &str,
+        args: riot_protocol::secret::Secret<serde_json::Value>,
+        scopes: Vec<Vec<String>>,
+    ) -> Result<String, riot_protocol::browser::InteractError> {
+        self.interaction(format!(
+            "evaluate_with_secrets {function} args={} scopes={scopes:?}",
+            args.expose()
+        ))
     }
 }
 

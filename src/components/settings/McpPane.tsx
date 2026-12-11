@@ -468,8 +468,15 @@ function McpServerEditor({
             <span className={`mcp-dot ${state}`} />
             <span className="mcp-status-text">{stateText[state]}</span>
             {server.enabled !== false ? (
-              <button className="ghost" onClick={() => void doRestart()} disabled={restarting}>
-                {restarting ? t("settings.mcp.reconnecting") : t("settings.mcp.reconnect")}
+              <button className="ghost btn-refresh" onClick={() => void doRestart()} disabled={restarting}>
+                {restarting ? (
+                  <>
+                    <span className="btn-spinner" aria-hidden />
+                    {t("settings.mcp.reconnecting")}
+                  </>
+                ) : (
+                  t("settings.mcp.reconnect")
+                )}
               </button>
             ) : null}
           </div>

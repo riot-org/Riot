@@ -58,6 +58,7 @@ export default {
   "host.apps.coverTooBig": "The cover image exceeds the {mb} MB limit.",
   "host.apps.undeclaredDomain": "The app’s manifest doesn’t declare {host}, so it can’t be accessed. Ask Riot to add it to permissions.network in app.json.",
   "host.apps.untrusted": "This app hasn’t been confirmed on this computer yet.",
+  "host.apps.badDomain": "Can’t add {host}: it isn’t a public address.",
   "host.apps.permissionOff": "Access to {host} is turned off in this app’s permissions.",
   "host.apps.noGit": "git wasn’t found, so app versions are unavailable. Install git and restart Riot.",
   "host.apps.git": "git failed.",
@@ -150,4 +151,5 @@ export default {
   "host.plugin.idMismatch": "The source contains plugin “{actual}”, not “{expected}”; nothing was updated.",
   "host.plugin.badMarketplace": "Marketplace “{id}” has an empty ID or source, or a duplicate ID.",
   "host.plugin.officialMarketplaceRequired": "The official marketplace “{id}” cannot be removed. Disable it if you don't want to see it.",
+  "host.secrets.remoteReveal": "Secret values cannot be revealed over remote access.",
 } satisfies Dict<typeof zh>;

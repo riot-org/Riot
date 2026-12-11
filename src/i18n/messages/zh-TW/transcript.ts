@@ -212,6 +212,8 @@ export default {
   "transcript.env.note": "值只存在本機（設定 → 環境變數），注入之後的每條命令；模型看不到它。",
   "transcript.env.save": "儲存並繼續",
   "transcript.env.saving": "儲存中…",
+  "transcript.env.groupDesc": "用途說明",
+  "transcript.env.groupDescPlaceholder": "一句話說明這組變數用途，方便模型下次找到",
 
   "transcript.plan.badge": "計畫",
   "transcript.plan.drafting": "正在撰寫計畫",
@@ -335,6 +337,7 @@ export default {
   "transcript.patch.fileSep": "、",
   "transcript.widget.title": "回答裡的元件",
   "transcript.widget.fetchAsk": "這個組件想從 {host} 取得資料。只會取公開資料，不帶你的登入資訊。",
+  "transcript.widget.appRedirectAsk": "這個應用要跳轉到 {host} 取資料，它的清單裡沒有這個網域。允許後會記進它的權限，可以在權限頁關掉。",
   "transcript.widget.fetchAllow": "允許",
   "transcript.widget.fetchDeny": "拒絕",
   "transcript.widget.fetchDenied": "你拒絕了存取 {host}",

@@ -140,4 +140,6 @@ export default {
   "kernel.plugin.mcpServerInvalid": "MCP 伺服器「{name}」的設定無效。",
   "kernel.plugin.extInvalid": "dev.riot 擴充欄位無效。",
   "kernel.mcp.httpFailed": "連不上 MCP 伺服器 {url}。",
+  "kernel.secrets.notFound": "這個工作階段裡沒有 {name}（可能已經刪了）。",
+  "kernel.secrets.badScope": "範圍「{entry}」寫得不對。",
 } satisfies Dict<typeof zh>;

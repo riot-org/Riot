@@ -1221,8 +1221,10 @@ export function useSession(
         setState((s) => ({
           ...s,
           // 排队发送失败时上一轮还在跑，不能把它标成空闲 ——
-          // 否则停止键消失了，输出却还在滚。
-          busy: wasBusy,
+          // 否则停止键消失了，输出却还在滚。但看的是**此刻**：上一轮可能在
+          // sendTurn 往返期间结束了（busyRef 已被轮末事件清掉），照抄发送
+          // 前的 wasBusy 会把界面永久卡在转圈。
+          busy: wasBusy && busyRef.current,
           items: [
             ...s.items.filter((it) => it.id !== localId),
             sendFailureItem(e),

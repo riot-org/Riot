@@ -2,9 +2,9 @@
  * 环境变量按名字前缀归组，给设置页分块显示用。存储和注入仍是扁平的：
  * shell 只认 `$NAME`，组只是看的时候的结构。
  *
- * 两条规则，先显式后推断：
- * - 名字里有 `__`：前面那段就是组（`SSH_PROD__HOST` → `SSH_PROD`）。用户
- *   这么起名就是想分组，只有一个变量也成组。
+ * 三条规则，和内核变量目录（`crates/riot-tools/src/env_catalog.rs`）一致：
+ * - 有说明的组先认领：名字以 `前缀_` 开头的归它，最长的赢；一个变量也成组。
+ * - 名字里有 `__`：前面那段就是组（`SSH_PROD__HOST` → `SSH_PROD`）。
  * - 否则取至少两个变量共有的最长 `_` 前缀（`PERF_SYSTEM_URL`、
  *   `PERF_SYSTEM_USER` → `PERF_SYSTEM`）。凑不出两个的不成组。
  */
@@ -14,12 +14,21 @@ export interface EnvGroup<T> {
   prefix: string | null;
   /** 组内新加变量时名字的前缀（`SSH_PROD__` / `PERF_SYSTEM_`）。 */
   stem: string;
+  /** 组说明（设置里存的一句话用途）。 */
+  description?: string;
   items: T[];
 }
 
 export function groupEnvVars<T extends { name: string }>(
   vars: T[],
+  described: { prefix: string; description: string }[] = [],
 ): EnvGroup<T>[] {
+  const descMap = new Map(
+    described
+      .filter((g) => g.prefix && g.description.trim())
+      .map((g) => [g.prefix, g.description]),
+  );
+  const noted = [...descMap.keys()];
   const groups = new Map<string, { stem: string; items: T[] }>();
   const loose: T[] = [];
   const add = (key: string, stem: string, v: T) => {
@@ -30,6 +39,12 @@ export function groupEnvVars<T extends { name: string }>(
 
   const implicit: T[] = [];
   for (const v of vars) {
+    const claimed = envGroupOf(v.name, noted);
+    if (claimed) {
+      const stem = v.name.startsWith(`${claimed}__`) ? `${claimed}__` : `${claimed}_`;
+      add(claimed, stem, v);
+      continue;
+    }
     const i = v.name.indexOf("__");
     if (i > 0) add(v.name.slice(0, i), `${v.name.slice(0, i)}__`, v);
     else implicit.push(v);
@@ -54,12 +69,28 @@ export function groupEnvVars<T extends { name: string }>(
 
   const out: EnvGroup<T>[] = [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([prefix, g]) => ({ prefix, stem: g.stem, items: g.items }));
+    .map(([prefix, g]) => {
+      const description = descMap.get(prefix);
+      return description
+        ? { prefix, stem: g.stem, description, items: g.items }
+        : { prefix, stem: g.stem, items: g.items };
+    });
   if (loose.length > 0) {
     loose.sort((a, b) => a.name.localeCompare(b.name));
     out.push({ prefix: null, stem: "", items: loose });
   }
   return out;
+}
+
+/** 名字归哪个有说明的组：以 `前缀_` 开头的里面最长的那个。 */
+function envGroupOf(name: string, prefixes: string[]): string | null {
+  let best: string | null = null;
+  for (const p of prefixes) {
+    if (name.length > p.length + 1 && name.startsWith(`${p}_`)) {
+      if (!best || p.length > best.length) best = p;
+    }
+  }
+  return best;
 }
 
 /** `name` 和 `pool` 里至少另一个变量共有的最长 `_` 前缀。 */

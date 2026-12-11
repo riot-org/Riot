@@ -1,6 +1,8 @@
-import { type KeyboardEvent, useEffect, useRef } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 
+import { useT } from "../../i18n";
 import type { ConfirmRequest } from "../ConfirmDialog";
+import { CopiedCheck } from "../icons";
 
 /**
  * 设置各分区共用的小件。只放「两个以上分区都要」的东西 ——
@@ -73,6 +75,82 @@ export function Switch({
       <span className={on ? "toggle-track on" : "toggle-track"}>
         <span className="toggle-knob" />
       </span>
+    </button>
+  );
+}
+
+/**
+ * 设置页各分区的「刷新」键：
+ * - 跑着的时候显示旋转小圈 +「刷新中…」；
+ * - 手动点完成功后亮 1.2 秒绿勾「已刷新」，再退回「刷新」—— 读本地文件的
+ *   刷新几毫秒就完了，没有完成态用户分不清点没点上。
+ */
+export function RefreshButton({
+  onRefresh,
+  busy = false,
+  className = "btn-compact",
+}: {
+  /** 返回 false 表示这次失败了（外面已经报了错），不亮「已刷新」。 */
+  onRefresh: () => Promise<boolean | void> | boolean | void;
+  busy?: boolean;
+  className?: string;
+}) {
+  const { t } = useT();
+  const [running, setRunning] = useState(false);
+  const [done, setDone] = useState(false);
+  const timer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const active = busy || running;
+
+  const click = async () => {
+    if (active) return;
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setDone(false);
+    setRunning(true);
+    try {
+      const ok = await onRefresh();
+      if (ok !== false) {
+        setDone(true);
+        timer.current = window.setTimeout(() => {
+          setDone(false);
+          timer.current = null;
+        }, 1200);
+      }
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className={`${className} btn-refresh${done ? " done" : ""}`}
+      disabled={active}
+      onClick={() => void click()}
+    >
+      {active ? (
+        <>
+          <span className="btn-spinner" aria-hidden />
+          {t("common.refreshing")}
+        </>
+      ) : done ? (
+        <>
+          <CopiedCheck />
+          {t("common.refreshed")}
+        </>
+      ) : (
+        t("common.refresh")
+      )}
     </button>
   );
 }

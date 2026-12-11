@@ -619,6 +619,33 @@ async fn 申请出沙箱要用户点头且对自动档免疫() {
 }
 
 #[tokio::test]
+async fn 看不懂的命令申请出沙箱也对自动档免疫() {
+    // `$X`、重定向、命令替换让分析器给出"看不懂"（Unverifiable），那一档
+    // 本来能被「自动」压过 —— 出沙箱时不能让它压过，否则加个 `$X` 就绕开了
+    // 出沙箱的确认。
+    for cmd in ["echo $HOME > /tmp/x", "touch $(pwd)/probe"] {
+        let input = serde_json::json!({ "command": cmd, "sandbox": false });
+        let mut ctx = sandboxed_ctx();
+        ctx.mode = PermissionModeState(Some(
+            riot_protocol::permission::PermissionMode::BypassPermissions,
+        ));
+        let got = Bash.check_permissions(&input, &ctx);
+        match got {
+            PermissionResult::Ask { reason, .. } => assert!(
+                matches!(
+                    reason,
+                    DecisionReason::SafetyCheck {
+                        safety: riot_protocol::permission::SafetyKind::SandboxEscape
+                    }
+                ),
+                "`{cmd}` 的理由要指向出沙箱：{reason:?}"
+            ),
+            other => panic!("`{cmd}` 该问而不是 {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn 没有沙箱时申请出沙箱不额外打扰() {
     // 没开沙箱的会话里，`sandbox: false` 什么都没改变 —— 命令本来就在宿主
     // 上跑。这时候还弹一次"你要出沙箱吗"是纯噪音，而噪音会训练用户
@@ -965,4 +992,84 @@ async fn 没装配后台就明说_不在前台偷偷跑() {
         text_of(&out)
     );
     assert_eq!(h.proc.call_count(), 0);
+}
+
+// ── 机密值（docs/SECRET_FLOW_DESIGN.md）──────────────────────────────
+
+fn vault() -> std::sync::MutexGuard<'static, ()> {
+    let g = crate::user_env::test_lock();
+    crate::user_env::clear_sessions();
+    crate::user_env::set(Vec::new());
+    g
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("运行时")
+        .block_on(f)
+}
+
+/// capture_stdout_as：成功时输出进保险箱（只许交给命令行），模型和界面都看不到。
+#[test]
+fn capture_stdout_as_输出存进保险箱() {
+    let _g = vault();
+    let h = harness(FakeProc::new().on("gh auth token", Script::ok("gho_tok_778899\n")));
+    let out = block_on(Bash.call(
+        serde_json::json!({ "command": "gh auth token", "capture_stdout_as": "GH_TOKEN" }),
+        h.ctx.clone(),
+    ));
+    let ToolOutcome::Ok { model_content, ui_payload, .. } = &out else {
+        panic!("{out:?}");
+    };
+    let text = format!("{model_content:?} {ui_payload:?}");
+    assert!(text.contains("已存为 ${env:GH_TOKEN}"), "{text}");
+    assert!(!text.contains("gho_tok"), "值不能出现在结果和界面里：{text}");
+    match crate::user_env::lookup("s1", "GH_TOKEN") {
+        crate::user_env::Lookup::Found { value, scope, .. } => {
+            assert_eq!(value.expose(), "gho_tok_778899", "去掉末尾换行");
+            assert_eq!(scope, ["process"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    crate::user_env::clear_sessions();
+}
+
+/// 命令失败时什么都不存。
+#[test]
+fn capture_stdout_as_失败不存() {
+    let _g = vault();
+    let h = harness(FakeProc::new().on("gh auth token", Script::fail(1, "not logged in")));
+    let out = block_on(Bash.call(
+        serde_json::json!({ "command": "gh auth token", "capture_stdout_as": "GH_TOKEN" }),
+        h.ctx.clone(),
+    ));
+    assert!(matches!(out, ToolOutcome::Failed { .. }), "{out:?}");
+    assert_eq!(crate::user_env::lookup("s1", "GH_TOKEN"), crate::user_env::Lookup::Missing);
+}
+
+/// 会话层的值只注入显式引用了它的命令，而且要确认；没引用的命令里没有它。
+#[test]
+fn 会话层的值只注入引用了它的命令() {
+    let _g = vault();
+    crate::user_env::session_put("s1", "GH_TOKEN", "gho_tok_778899".into(), "测试", vec!["process".into()], 0)
+        .expect("存");
+    let h = harness(FakeProc::new().default_script(Script::ok("ok")));
+
+    let _ = block_on(Bash.call(serde_json::json!({ "command": "echo hi" }), h.ctx.clone()));
+    let spec = h.proc.last_spec().expect("跑过");
+    assert!(spec.env.iter().all(|(k, _)| k != "GH_TOKEN"), "没引用的不注入");
+
+    let cmd = "curl -H \"Authorization: token $GH_TOKEN\" https://api.github.com/user";
+    let _ = block_on(Bash.call(serde_json::json!({ "command": cmd }), h.ctx.clone()));
+    let spec = h.proc.last_spec().expect("跑过");
+    assert!(spec.env.iter().any(|(k, v)| k == "GH_TOKEN" && v == "gho_tok_778899"));
+
+    let r = Bash.check_permissions(&serde_json::json!({ "command": cmd }), &PermissionContext::default());
+    assert!(
+        matches!(&r, PermissionResult::Ask { reason: DecisionReason::SafetyCheck { .. }, .. }),
+        "引用了会话层的值要凭证类确认：{r:?}"
+    );
+    crate::user_env::clear_sessions();
 }

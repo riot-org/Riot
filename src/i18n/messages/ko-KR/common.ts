@@ -15,6 +15,8 @@ export default {
   "common.back": "뒤로",
   "common.retry": "다시 시도",
   "common.refresh": "새로 고침",
+  "common.refreshing": "새로 고치는 중…",
+  "common.refreshed": "새로 고침됨",
   "common.copy": "복사",
   "common.copied": "복사됨",
   "common.open": "열기",

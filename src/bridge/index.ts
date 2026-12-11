@@ -73,8 +73,10 @@ import type {
   ScheduledTask,
   SkipWindow,
   ThinkingEffort,
+  UserEnvGroup,
   ThinkingPolicy as GeneratedThinkingPolicy,
   WhenSpec,
+  SessionSecretInfo,
 } from "./generated";
 
 export type {
@@ -583,6 +585,7 @@ export function subscribeSession(
   return {
     unsubscribe() {
       active = false;
+      channel.dispose?.();
     },
     ready,
   };
@@ -1235,6 +1238,11 @@ export function appPermissions(id: string): Promise<AppPermission[]> {
 }
 
 /** 权限页上开 / 关一项。返回改完的列表。 */
+/** 应用跳转到了没声明的域名，用户点了「允许」：记进它的清单，之后照常访问。 */
+export function appAllowDomain(id: string, host: string): Promise<void> {
+  return invoke("app_allow_domain", { id, host });
+}
+
 export function appPermissionSet(id: string, key: string, on: boolean): Promise<AppPermission[]> {
   return invoke<AppPermission[]>("app_permission_set", { id, key, on });
 }
@@ -1576,7 +1584,9 @@ export async function pickSavePath(defaultName: string): Promise<string | null> 
 /** 组件 `riot.fetch` 的结果（宿主 widget_fetch::FetchOutcome）。 */
 export type WidgetFetchOutcome =
   | { status: "ok"; code: number; contentType: string; body: string; truncated: boolean }
-  | { status: "failed"; reason: string };
+  | { status: "failed"; reason: string }
+  /** 应用的请求跳转到了清单没声明的域名：问用户一次（见 appAllowDomain）。 */
+  | { status: "needsDomain"; host: string };
 
 /**
  * 代回答里的组件 GET 一个公网地址（宿主拒绝本机 / 内网地址、不带 cookie、
@@ -1746,7 +1756,9 @@ export function updateDownload(
   const channel: HostChannel<UpdateDownloadProgress> = transport.channel<UpdateDownloadProgress>();
   channel.onmessage = onProgress;
   // 不设期限：一百多 MB，慢网上要很久。卡没卡看进度。
-  return invoke<string>("update_download", { onProgress: channel }, NO_DEADLINE);
+  return invoke<string>("update_download", { onProgress: channel }, NO_DEADLINE).finally(() =>
+    channel.dispose?.(),
+  );
 }
 
 /**
@@ -1767,12 +1779,29 @@ export function setConfig(config: AppConfig): Promise<ConfigStatus> {
   return invoke<ConfigStatus>("set_config", { config }, T_SLOW);
 }
 
+let configChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * 只改配置里的几项：现取最新的整份配置、套上 `patch`、整份存回。
+ *
+ * 各设置页原来用渲染时手里那份 `status.config` 拼整份去存 —— 连点两个开关，
+ * 第二次存的那份里第一个开关还是旧值，前一次改动被悄悄盖掉。这里排成一条
+ * 队，每次都在上一次存完之后现取，拼出来的永远是最新的。
+ */
+export function updateConfig(patch: (config: AppConfig) => AppConfig): Promise<ConfigStatus> {
+  const run = configChain.then(async () => setConfig(patch((await getConfig()).config)));
+  configChain = run.catch(() => {});
+  return run;
+}
+
 /** 设置 → 环境变量里的一行：名字和打码后的值。整值从不到前端来。 */
 export interface UserEnvEntry {
   name: string;
   masked: string;
   /** `env` 里用 `${env:NAME}` 引用了它的 MCP 服务器 id。 */
   usedBy?: string[];
+  /** 允许送到哪儿（见 lib/secretScope）。没有 = 不限。 */
+  scope?: string[];
 }
 
 /** 用户配的环境变量（名字 + 打码值）。 */
@@ -1786,6 +1815,52 @@ export function envVarsList(): Promise<UserEnvEntry[]> {
  */
 export function envVarSet(name: string, value: string): Promise<UserEnvEntry[]> {
   return invoke<UserEnvEntry[]>("env_var_set", { name, value });
+}
+
+/** 改一个环境变量的范围，回新的清单。范围含 `*` 或为空 = 不限。 */
+export function envVarSetScope(name: string, scope: string[]): Promise<UserEnvEntry[]> {
+  return invoke<UserEnvEntry[]>("env_var_set_scope", { name, scope });
+}
+
+export type { UserEnvGroup };
+
+/** 环境变量组的说明清单（按前缀排序）。 */
+export function envGroupsList(): Promise<UserEnvGroup[]> {
+  return invoke<UserEnvGroup[]>("env_groups_list");
+}
+
+/** 写或删一条环境变量组的说明（空 = 删除），回新的清单。 */
+export function envGroupSet(prefix: string, description: string): Promise<UserEnvGroup[]> {
+  return invoke<UserEnvGroup[]>("env_group_set", { prefix, description });
+}
+
+export type { SessionSecretInfo };
+
+/** 会话里临时存的机密值（模型用 save_as 存的），不含值。 */
+export function secretsList(sessionId: string): Promise<SessionSecretInfo[]> {
+  return invoke<SessionSecretInfo[]>("secrets_list", { sessionId });
+}
+
+/** 一个会话层机密值的真值。只给「显示」「复制」用，用完别留在状态里。 */
+export function secretsReveal(sessionId: string, name: string): Promise<string> {
+  return invoke<string>("secrets_reveal", { sessionId, name });
+}
+
+export function secretsRemove(sessionId: string, name: string): Promise<SessionSecretInfo[]> {
+  return invoke<SessionSecretInfo[]>("secrets_remove", { sessionId, name });
+}
+
+export function secretsSetScope(
+  sessionId: string,
+  name: string,
+  scope: string[],
+): Promise<SessionSecretInfo[]> {
+  return invoke<SessionSecretInfo[]>("secrets_set_scope", { sessionId, name, scope });
+}
+
+/** 存为永久：移到「设置 → 环境变量」（同名覆盖），回新的会话列表。 */
+export function secretsPromote(sessionId: string, name: string): Promise<SessionSecretInfo[]> {
+  return invoke<SessionSecretInfo[]>("secrets_promote", { sessionId, name });
 }
 
 /** 保存某个 provider 的 API key（宿主写进 0600 的 auth.json）。空字符串删除。 */
@@ -2055,7 +2130,9 @@ export function pluginsCommit(token: string, onProgress: (p: PluginProgress) => 
   channel.onmessage = onProgress;
   // 不设期限：几十上百兆的下载 + 解压 + 自检，慢网上十几分钟都可能。
   // 进度有自己的通道，卡没卡从进度条上看得出来，不需要期限来兜。
-  return invoke("plugins_commit", { token, onProgress: channel }, NO_DEADLINE);
+  return invoke<void>("plugins_commit", { token, onProgress: channel }, NO_DEADLINE).finally(() =>
+    channel.dispose?.(),
+  );
 }
 
 /** 放弃一次准备好的安装（确认页点了取消）。 */
@@ -2078,7 +2155,9 @@ export function pluginsUninstall(id: string): Promise<void> {
 export function pluginsUpdate(id: string, onProgress: (p: PluginProgress) => void): Promise<void> {
   const channel: HostChannel<PluginProgress> = transport.channel<PluginProgress>();
   channel.onmessage = onProgress;
-  return invoke("plugins_update", { id, onProgress: channel }, NO_DEADLINE);
+  return invoke<void>("plugins_update", { id, onProgress: channel }, NO_DEADLINE).finally(() =>
+    channel.dispose?.(),
+  );
 }
 
 /** 整体替换市场列表。回保存后的配置，调用方拿它刷新 `ConfigStatus`。 */
@@ -2300,6 +2379,7 @@ export function openBrowser(
   return {
     unsubscribe() {
       active = false;
+      channel.dispose?.();
     },
     ready,
     close() {
@@ -2361,6 +2441,7 @@ export function watchBrowserTabs(sessionId: string, onChange: () => void): () =>
   });
   return () => {
     live = false;
+    channel.dispose?.();
   };
 }
 

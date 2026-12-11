@@ -13,16 +13,20 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use riot_protocol::browser::{Command, CookieOp};
+use riot_protocol::browser::{Command, CookieOp, SNAPSHOT_NAME_CHARS, SNAPSHOT_PAGE_LINES};
 use serde_json::{Value, json};
 
 use super::{BrowserError, Tab};
 
-/// 可访问性树的节点数上限。
-///
-/// 一个中等复杂的页面能有几千个节点。全给模型意味着几万 token，而它真正
-/// 需要的通常是"页面上有哪些可交互的东西"。超出就截断并说明。
-const MAX_A11Y_NODES: usize = 400;
+// 快照分页（[`SNAPSHOT_PAGE_LINES`]）:一个中等复杂的页面过滤后也能有上千
+// 行，全给模型是几万 token，所以默认给第一页，模型要后面的再翻。
+//
+// `[约束]` 按**过滤后的行**计数，不按原始节点。原始 a11y 树里大半是
+// generic / StaticText 这类会被滤掉的节点，按它计数的话，页面后半截的
+// 按钮和链接还没轮到就被截掉了，而且没有任何办法看到。
+
+/// 快照的一行：编号（能定位的元素才有）和这一行的文本。
+pub type SnapLine = (Option<u32>, String);
 
 /// console 一次最多回多少条。
 const MAX_CONSOLE: usize = 100;
@@ -106,15 +110,20 @@ const MAX_SHOT_HEIGHT: f64 = 8000.0;
 ///
 /// `deterministic` 为真时，截图前把视觉动态量冻住（见 [`freeze_visuals`]），
 /// 截完复原 —— 让两次截图能做像素 diff。默认按原样拍当前一刻。
-pub async fn screenshot(tab: Tab<'_>, deterministic: bool) -> Result<String, BrowserError> {
+pub async fn screenshot(
+    tab: Tab<'_>,
+    deterministic: bool,
+    full_page: bool,
+    png: bool,
+) -> Result<String, BrowserError> {
     if !deterministic {
-        return screenshot_inner(tab).await;
+        return screenshot_inner(tab, full_page, png).await;
     }
     // `[约束]` 冻结样式注在页面 DOM 里，截完**必须**移除 —— 不移除的话，
     // 用户面板里的页面从此没有动画、光标不闪，而且没有任何线索指向截图。
     // 长页面路径中途会 Resize 渲染表面，但那不重载文档，注入的样式照旧生效。
     freeze_visuals(tab).await;
-    let shot = screenshot_inner(tab).await;
+    let shot = screenshot_inner(tab, full_page, png).await;
     unfreeze_visuals(tab).await;
     shot
 }
@@ -163,37 +172,102 @@ async fn unfreeze_visuals(tab: Tab<'_>) {
         .await;
 }
 
-async fn screenshot_inner(tab: Tab<'_>) -> Result<String, BrowserError> {
+fn shot_params(png: bool, jpeg_quality: u8) -> Value {
+    if png {
+        json!({ "format": "png" })
+    } else {
+        json!({ "format": "jpeg", "quality": jpeg_quality })
+    }
+}
+
+/// 不动渲染表面拍一张（面板一帧都不闪），按 **1×** 出图：图的像素尺寸等于
+/// CSS 尺寸，和屏幕密度无关。`height` 给了就只要这个 CSS 高度以内的部分
+/// （一屏装得下的短页面，免得下面拖一截空白）。
+///
+/// `[约束]` 按原生像素拍、拍完在这边缩，不能用 `clip.scale` 让 Chromium 直接
+/// 出 1×。`clip.scale` 会让它临时换一个比例重画渲染表面，而推流共用这个表面：
+/// 面板会收到一张画面完全不同的帧，用户看到的就是"截图时闪一下"
+/// （回归用例 `截图时面板画面不闪`，实测那一帧和正常画面平均差 104/255）。
+///
+/// 为什么要 1×：2× 屏上原生出图是 1× 的 2.5 倍大（512KB 对 202KB），而截图
+/// 主要是给模型看的，多出的像素只是白占体积和上下文。存文件时（`save_to` /
+/// 截帧）也更可预期：按 1920×1080 的视口渲染，拿到的就是 1920×1080。
+async fn shot_at_1x(tab: Tab<'_>, png: bool, height: Option<f64>) -> Result<String, BrowserError> {
+    let vp = viewport(tab).await.ok();
+    let r = tab.cdp("Page.captureScreenshot", shot_params(png, 92)).await?;
+    let data = r["data"].as_str().unwrap_or_default().to_owned();
+    let Some(vp) = vp else {
+        return Ok(data);
+    };
+    if vp.scale <= 1.0 && height.is_none() {
+        return Ok(data);
+    }
+    let css_h = height.unwrap_or(f64::from(vp.height));
+    // 解码、缩放、重新编码是 CPU 活（2× 的视口几十毫秒），别占着 async 线程。
+    // 失败就交原图：有图比没图好。
+    let shrunk = tokio::task::spawn_blocking({
+        let data = data.clone();
+        move || to_1x(&data, png, vp.width, css_h)
+    })
+    .await
+    .ok()
+    .flatten();
+    Ok(shrunk.unwrap_or(data))
+}
+
+/// 把一张原生像素的截图（base64）裁到 `css_h` 的 CSS 高度、缩到 `css_w` 宽的
+/// 1×，按原格式重新编码。密度从图宽和 CSS 宽之比推出来。
+fn to_1x(b64: &str, png: bool, css_w: i32, css_h: f64) -> Option<String> {
+    use base64::Engine as _;
+    use image::{ImageFormat, imageops::FilterType};
+
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let css_w = u32::try_from(css_w).ok().filter(|&w| w > 0)?;
+    let scale = f64::from(img.width()) / f64::from(css_w);
+    let px_h = ((css_h * scale).round() as u32).clamp(1, img.height());
+    let out_h = ((f64::from(px_h) / scale).round() as u32).max(1);
+    let img = img.crop_imm(0, 0, img.width(), px_h);
+    // CatmullRom：文字边缘比 Triangle 利，比 Lanczos3 快，2× → 1× 看不出差别。
+    let img = if (img.width(), img.height()) == (css_w, out_h) {
+        img
+    } else {
+        img.resize_exact(css_w, out_h, FilterType::CatmullRom)
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    if png {
+        img.write_to(&mut out, ImageFormat::Png).ok()?;
+    } else {
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
+        img.to_rgb8().write_with_encoder(enc).ok()?;
+    }
+    Some(base64::engine::general_purpose::STANDARD.encode(out.into_inner()))
+}
+
+async fn screenshot_inner(
+    tab: Tab<'_>,
+    full_page: bool,
+    png: bool,
+) -> Result<String, BrowserError> {
+    // 默认只截当前视口：不动渲染表面（面板一帧都不闪），按 1× 出高质量 JPEG
+    // （或无损 PNG），也不会因超长页面被二次压糊。
+    if !full_page {
+        return shot_at_1x(tab, png, None).await;
+    }
+
     // 问不出页面尺寸就只拍视口。有图比没图好 —— 而且真到这一步说明页面
     // 本身有问题。
     let Some(content_h) = content_height(tab).await else {
         let r = tab
-            .cdp(
-                "Page.captureScreenshot",
-                json!({ "format": "jpeg", "quality": 80 }),
-            )
+            .cdp("Page.captureScreenshot", shot_params(png, 92))
             .await?;
         return Ok(r["data"].as_str().unwrap_or_default().to_owned());
     };
     let vp = viewport(tab).await?;
 
-    // 一屏装得下:不动渲染表面（面板一帧都不闪），clip 里抵消密度即可。
+    // 一屏装得下:不动渲染表面（面板一帧都不闪），只拍到内容高度。
     if content_h <= f64::from(vp.height) {
-        let r = tab
-            .cdp(
-                "Page.captureScreenshot",
-                json!({
-                    "format": "jpeg",
-                    "quality": 80,
-                    "clip": {
-                        "x": 0, "y": 0,
-                        "width": f64::from(vp.width), "height": content_h,
-                        "scale": 1.0 / f64::from(vp.scale),
-                    },
-                }),
-            )
-            .await?;
-        return Ok(r["data"].as_str().unwrap_or_default().to_owned());
+        return shot_at_1x(tab, png, Some(content_h)).await;
     }
 
     // 长页面:表面拉到整页高（按 1× 出图），拍完复原。
@@ -228,10 +302,7 @@ async fn screenshot_inner(tab: Tab<'_>) -> Result<String, BrowserError> {
     tokio::time::sleep(Duration::from_millis(250)).await;
 
     let shot = tab
-        .cdp(
-            "Page.captureScreenshot",
-            json!({ "format": "jpeg", "quality": 80 }),
-        )
+        .cdp("Page.captureScreenshot", shot_params(png, 85))
         .await;
 
     // 无论截没截成，表面必须复原 —— 不复原的话面板从此显示一个被拉长的
@@ -243,6 +314,26 @@ async fn screenshot_inner(tab: Tab<'_>) -> Result<String, BrowserError> {
         height: vp.height,
         scale: vp.scale,
     });
+
+    // 等布局回到原视口高度再返回，配合外层 paint_frozen 把拉高期间的残帧挡掉。
+    let restore_deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+    loop {
+        if let Ok(r) = tab
+            .cdp(
+                "Runtime.evaluate",
+                json!({ "expression": "innerHeight", "returnByValue": true }),
+            )
+            .await
+            && r["result"]["value"].as_i64() == Some(i64::from(vp.height))
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= restore_deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(60)).await;
 
     Ok(shot?["data"].as_str().unwrap_or_default().to_owned())
 }
@@ -319,13 +410,16 @@ pub struct SnapRef {
     pub rect: Option<Rect>,
 }
 
-/// 页面的可访问性快照。返回给模型的文本和「编号 → 元素」映射。
+/// 页面的可访问性快照。返回**整页**的行和「编号 → 元素」映射；给模型看
+/// 哪一页由 [`snapshot_page`] 切。
+///
+/// 编号覆盖整页、和分页无关:翻到第 3 页看到的 `[812]` 照样能点。
 ///
 /// `[取舍]` 用 a11y 树而不是 DOM。理由是**信噪比**:a11y 树给的是角色、
 /// 名字、状态（button "提交"、textbox "邮箱" required），正好是模型要
 /// 决策"点哪儿"需要的信息；而 DOM 里九成是 class 名和布局容器。同样的
 /// token 预算下，a11y 树能表达的页面结构多一个数量级。
-pub async fn snapshot(tab: Tab<'_>) -> Result<(String, HashMap<u32, SnapRef>), BrowserError> {
+pub async fn snapshot(tab: Tab<'_>) -> Result<(Vec<SnapLine>, HashMap<u32, SnapRef>), BrowserError> {
     tab.cdp("Accessibility.enable", json!({})).await?;
     let r = tab.cdp("Accessibility.getFullAXTree", json!({})).await?;
     let nodes = r["nodes"].as_array().map_or(&[][..], Vec::as_slice);
@@ -415,19 +509,18 @@ async fn element_rects(tab: Tab<'_>) -> Result<HashMap<i64, Rect>, BrowserError>
 /// 编号按**输出行**连续递增，不是按节点下标 —— 模型看到 `[7]` 就该能用 7，
 /// 中间有洞的话它会试着点那些不存在的号。没有 `backendDOMNodeId` 的节点
 /// （虚拟节点）不发号:发了也点不了，还占着一个"看起来能点"的位置。
-fn render_nodes(nodes: &[Value], rects: &HashMap<i64, Rect>) -> (String, HashMap<u32, SnapRef>) {
-    let total = nodes.len();
-    let mut out = String::new();
+fn render_nodes(nodes: &[Value], rects: &HashMap<i64, Rect>) -> (Vec<SnapLine>, HashMap<u32, SnapRef>) {
+    let mut out = Vec::new();
     let mut refs = HashMap::new();
     let mut next: u32 = 1;
 
-    for node in nodes.iter().take(MAX_A11Y_NODES) {
+    for node in nodes {
         let Some(line) = describe_node(node) else {
             continue;
         };
         match node["backendDOMNodeId"].as_i64() {
             Some(backend_id) => {
-                out.push_str(&format!("[{next}] {line}\n"));
+                out.push((Some(next), format!("[{next}] {line}")));
                 let rect = rects.get(&backend_id).copied();
                 refs.insert(
                     next,
@@ -439,19 +532,51 @@ fn render_nodes(nodes: &[Value], rects: &HashMap<i64, Rect>) -> (String, HashMap
                 );
                 next += 1;
             }
-            None => {
-                out.push_str(&line);
-                out.push('\n');
-            }
+            None => out.push((None, line)),
         }
     }
+    (out, refs)
+}
 
-    if total > MAX_A11Y_NODES {
+/// 从整页快照里切出第 `page` 页（从 1 起，`None` / 0 当第 1 页）给模型看。
+///
+/// 不止一页时结尾注明总行数、这是第几页、下一页怎么要 —— 没有这句，
+/// 模型会把第一页当成整个页面。
+pub fn snapshot_page(lines: &[SnapLine], page: Option<u32>) -> String {
+    let total = lines.len();
+    let pages = total.div_ceil(SNAPSHOT_PAGE_LINES).max(1);
+    let p = page.unwrap_or(1).max(1) as usize;
+    if p > pages {
+        return format!("（快照只有 {pages} 页（共 {total} 行），没有第 {p} 页。）");
+    }
+    let start = (p - 1) * SNAPSHOT_PAGE_LINES;
+    let end = (start + SNAPSHOT_PAGE_LINES).min(total);
+    let mut out = String::new();
+    for (_, line) in &lines[start..end] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if pages > 1 {
+        let next = if p < pages {
+            format!("后面还有，传 page={} 看下一页。", p + 1)
+        } else {
+            "这是最后一页。".to_owned()
+        };
         out.push_str(&format!(
-            "\n（页面共 {total} 个节点，只显示前 {MAX_A11Y_NODES} 个。）\n"
+            "\n（共 {total} 行，这是第 {p}/{pages} 页，第 {}–{end} 行。{next}）\n",
+            start + 1
         ));
     }
-    (out, refs)
+    out
+}
+
+/// 第 1 页里出现的最大编号。`None` = 第 1 页一个编号都没有。
+pub fn first_page_max_ref(lines: &[SnapLine]) -> Option<u32> {
+    lines
+        .iter()
+        .take(SNAPSHOT_PAGE_LINES)
+        .filter_map(|(n, _)| *n)
+        .max()
 }
 
 /// 一个 a11y 节点的单行描述。忽略没有信息量的节点。
@@ -471,8 +596,13 @@ fn describe_node(node: &Value) -> Option<String> {
     if name.is_empty() {
         return Some(role.to_owned());
     }
-    // 名字可能很长（比如一整段说明文字），截断。
-    let name: String = name.chars().take(80).collect();
+    // 名字可能很长（比如一整段说明文字），截断 —— 但必须标出来，不然模型
+    // 会把半句话当成完整的标题 / 报错信息。
+    let total = name.chars().count();
+    if total > SNAPSHOT_NAME_CHARS {
+        let cut: String = name.chars().take(SNAPSHOT_NAME_CHARS).collect();
+        return Some(format!("{role} \"{cut}…\"（名字共 {total} 字，已截断）"));
+    }
     Some(format!("{role} \"{name}\""))
 }
 
@@ -562,12 +692,13 @@ pub async fn screenshot_marked(
     let shot = tab
         .cdp(
             "Page.captureScreenshot",
-            json!({ "format": "jpeg", "quality": 80 }),
+            json!({ "format": "jpeg", "quality": 90 }),
         )
         .await;
     let _ = tab
         .cdp("Runtime.evaluate", json!({ "expression": REMOVE_MARKS }))
         .await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
 
     Ok(shot?["data"].as_str().unwrap_or_default().to_owned())
 }
@@ -1387,44 +1518,254 @@ pub async fn evaluate(tab: Tab<'_>, expr: &str) -> Result<String, BrowserError> 
     Ok(truncate_chars(&text, MAX_EVAL_LEN))
 }
 
+/// 在页面里跑一段 JS，要求结果是字符串，**原样**返回（不截断、不整形）。
+///
+/// 给取值（`fetch_secret`）用：值进保险箱、不进上下文，所以没有截断的理由；
+/// 截了反而存进去一个坏令牌。
+pub async fn evaluate_string(tab: Tab<'_>, expr: &str) -> Result<String, BrowserError> {
+    let r = tab
+        .cdp(
+            "Runtime.evaluate",
+            json!({ "expression": expr, "returnByValue": true, "awaitPromise": true, "timeout": 5000 }),
+        )
+        .await?;
+    script_string(&r, "Runtime.evaluate")
+}
+
+/// 在页面全局对象上调用 `function`，`args` 作为唯一参数传入。值走 CDP 的
+/// 参数通道，不拼进脚本文本 —— 脚本文本会出现在确认弹窗和 transcript 里。
+pub async fn call_with_args(tab: Tab<'_>, function: &str, args: &Value) -> Result<String, BrowserError> {
+    let g = tab
+        .cdp("Runtime.evaluate", json!({ "expression": "globalThis" }))
+        .await?;
+    let Some(object_id) = g["result"]["objectId"].as_str() else {
+        return Err(BrowserError::Cdp {
+            method: "Runtime.evaluate".into(),
+            message: "拿不到页面的全局对象".into(),
+        });
+    };
+    let r = tab
+        .cdp(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": object_id,
+                "functionDeclaration": function,
+                "arguments": [{ "value": args }],
+                "returnByValue": true,
+                "awaitPromise": true,
+            }),
+        )
+        .await?;
+    if let Some(exc) = r.get("exceptionDetails") {
+        let msg = exc["exception"]["description"]
+            .as_str()
+            .or_else(|| exc["text"].as_str())
+            .unwrap_or("脚本抛出异常");
+        return Err(BrowserError::Cdp {
+            method: "Runtime.callFunctionOn".into(),
+            message: msg.to_owned(),
+        });
+    }
+    let result = &r["result"];
+    let text = match result.get("value") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => serde_json::to_string(v).unwrap_or_default(),
+        None => result["description"]
+            .as_str()
+            .unwrap_or(result["type"].as_str().unwrap_or("undefined"))
+            .to_owned(),
+    };
+    Ok(truncate_chars(&text, MAX_EVAL_LEN))
+}
+
+/// CDP 应答里的字符串结果；异常或不是字符串时报错（错误里不带值）。
+fn script_string(r: &Value, method: &str) -> Result<String, BrowserError> {
+    if let Some(exc) = r.get("exceptionDetails") {
+        let msg = exc["exception"]["description"]
+            .as_str()
+            .or_else(|| exc["text"].as_str())
+            .unwrap_or("脚本抛出异常");
+        return Err(BrowserError::Cdp {
+            method: method.into(),
+            message: msg.to_owned(),
+        });
+    }
+    match &r["result"]["value"] {
+        Value::String(s) => Ok(s.clone()),
+        _ => Err(BrowserError::Cdp {
+            method: method.into(),
+            message: format!(
+                "脚本的结果不是字符串（是 {}）。存值要的是一个字符串，比如 `localStorage.getItem('token')`。",
+                r["result"]["type"].as_str().unwrap_or("未知类型")
+            ),
+        }),
+    }
+}
+
+/// 元素所在文档（frame）的 host。登录框嵌在别家域名的 iframe 里时，这才是值
+/// 真正要去的地方。拿不到（跨进程 iframe 之类）返回空串 —— 调用方按"不在
+/// 范围内"处理。
+pub async fn frame_host(tab: Tab<'_>, object_id: &str) -> String {
+    tab.cdp(
+        "Runtime.callFunctionOn",
+        json!({
+            "objectId": object_id,
+            "functionDeclaration": "function () { try { return this.ownerDocument.location.hostname.toLowerCase(); } catch (e) { return ''; } }",
+            "returnByValue": true,
+        }),
+    )
+    .await
+    .ok()
+    .and_then(|r| r["result"]["value"].as_str().map(ToOwned::to_owned))
+    .unwrap_or_default()
+}
+
+/// 当前页面的 host。不是 http(s) 页面时是空串。
+pub async fn page_host(tab: Tab<'_>) -> String {
+    http_host(&url_of(tab).await).unwrap_or_default()
+}
+
+/// 当前页面的一条 Cookie 的值，连同它的出处和默认范围。
+pub async fn cookie_secret(
+    tab: Tab<'_>,
+    name: &str,
+    domain: Option<&str>,
+    path: Option<&str>,
+) -> Result<riot_protocol::secret::CapturedSecret, BrowserError> {
+    let url = url_of(tab).await;
+    let host = http_host(&url).unwrap_or_default();
+    let r = tab
+        .cdp("Network.getCookies", json!({ "urls": [url] }))
+        .await?;
+    let list = r["cookies"].as_array().cloned().unwrap_or_default();
+    let hits = matching_cookies(&list, name, domain, path);
+    let c = match hits.as_slice() {
+        [] => {
+            return Err(cookie_refused(format!(
+                "当前页面（{host}）没有名为 {name} 的 Cookie。先用 BrowserCookies 看有哪些。"
+            )));
+        }
+        [one] => *one,
+        many => {
+            let which: Vec<String> = many
+                .iter()
+                .map(|c| {
+                    format!(
+                        "domain={} path={}",
+                        c["domain"].as_str().unwrap_or(""),
+                        c["path"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            return Err(cookie_refused(format!(
+                "当前页面有 {} 条名为 {name} 的 Cookie（{}）。用 domain / path 指定存哪一条。",
+                many.len(),
+                which.join("；")
+            )));
+        }
+    };
+    let cookie_domain = c["domain"].as_str().unwrap_or(&host).to_owned();
+    let mut attrs = Vec::new();
+    if c["httpOnly"].as_bool() == Some(true) {
+        attrs.push("HttpOnly".to_owned());
+    }
+    if c["secure"].as_bool() == Some(true) {
+        attrs.push("Secure".to_owned());
+    }
+    if let Some(ss) = c["sameSite"].as_str() {
+        attrs.push(format!("SameSite={ss}"));
+    }
+    let attrs = if attrs.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", attrs.join(", "))
+    };
+    Ok(riot_protocol::secret::CapturedSecret {
+        value: riot_protocol::secret::Secret::new(c["value"].as_str().unwrap_or_default().to_owned()),
+        scope: riot_protocol::secret::web_scope_for(&cookie_domain),
+        describe: format!("{cookie_domain} 的 Cookie {name}{attrs}"),
+    })
+}
+
 /// 当前页面的 Cookie，整形成一行一条、带安全属性的文本。
 ///
 /// 走 `Network.getCookies` 拿完整属性（含 HttpOnly，那是 `document.cookie`
-/// 读不到的）。值可能是长长的 JWT，截断显示 —— 需要完整值时模型能再针对
-/// 具体 cookie 追问。
-pub async fn cookies(tab: Tab<'_>) -> Result<String, BrowserError> {
+/// 读不到的）。不给 `name` 时值可能是长长的 JWT，截断显示；给了 `name`
+/// 只列同名的几条，值完整给出。
+pub async fn cookies(tab: Tab<'_>, name: Option<&str>) -> Result<String, BrowserError> {
     let url = url_of(tab).await;
     let r = tab
         .cdp("Network.getCookies", json!({ "urls": [url] }))
         .await?;
     let list = r["cookies"].as_array().cloned().unwrap_or_default();
-    if list.is_empty() {
-        return Ok("当前页面没有 Cookie。".to_owned());
+    Ok(format_cookies(&list, name))
+}
+
+/// 列表模式下每条值最多显示多少字。
+const COOKIE_PREVIEW_LEN: usize = 60;
+
+/// [`cookies`] 的整形部分，拆出来好测。
+fn format_cookies(list: &[Value], name: Option<&str>) -> String {
+    let Some(name) = name else {
+        if list.is_empty() {
+            return "当前页面没有 Cookie。".to_owned();
+        }
+        let mut out = String::new();
+        let mut cut = false;
+        for c in list {
+            let raw = c["value"].as_str().unwrap_or("");
+            cut |= raw.chars().count() > COOKIE_PREVIEW_LEN;
+            out.push_str(&cookie_line(c, &truncate_chars(raw, COOKIE_PREVIEW_LEN), false));
+        }
+        if cut {
+            out.push_str("（截断的值，用 name 参数按名字取完整值。）\n");
+        }
+        return out;
+    };
+
+    let hits = matching_cookies(list, name, None, None);
+    if hits.is_empty() {
+        let names: Vec<&str> = list.iter().filter_map(|c| c["name"].as_str()).collect();
+        return if names.is_empty() {
+            format!("当前页面没有名为 {name} 的 Cookie（当前页面没有 Cookie）。")
+        } else {
+            format!(
+                "当前页面没有名为 {name} 的 Cookie。现有的:{}",
+                names.join("、")
+            )
+        };
     }
-    let mut out = String::new();
-    for c in &list {
-        let name = c["name"].as_str().unwrap_or("");
-        let value = truncate_chars(c["value"].as_str().unwrap_or(""), 60);
-        let mut attrs = Vec::new();
-        if c["httpOnly"].as_bool() == Some(true) {
-            attrs.push("HttpOnly".to_owned());
-        }
-        if c["secure"].as_bool() == Some(true) {
-            attrs.push("Secure".to_owned());
-        }
-        if let Some(ss) = c["sameSite"].as_str() {
-            attrs.push(format!("SameSite={ss}"));
-        }
-        if let Some(d) = c["domain"].as_str() {
-            attrs.push(format!("domain={d}"));
-        }
-        out.push_str(&format!("{name} = {value}"));
-        if !attrs.is_empty() {
-            out.push_str(&format!("  [{}]", attrs.join(", ")));
-        }
-        out.push('\n');
+    // 同名多条时带上 path，才分得清是哪一条。
+    hits.iter()
+        .map(|c| cookie_line(c, c["value"].as_str().unwrap_or(""), true))
+        .collect()
+}
+
+/// 一条 Cookie 一行:`name = value  [属性...]`。
+fn cookie_line(c: &Value, value: &str, with_path: bool) -> String {
+    let name = c["name"].as_str().unwrap_or("");
+    let mut attrs = Vec::new();
+    if c["httpOnly"].as_bool() == Some(true) {
+        attrs.push("HttpOnly".to_owned());
     }
-    Ok(out)
+    if c["secure"].as_bool() == Some(true) {
+        attrs.push("Secure".to_owned());
+    }
+    if let Some(ss) = c["sameSite"].as_str() {
+        attrs.push(format!("SameSite={ss}"));
+    }
+    if let Some(d) = c["domain"].as_str() {
+        attrs.push(format!("domain={d}"));
+    }
+    if with_path && let Some(p) = c["path"].as_str() {
+        attrs.push(format!("path={p}"));
+    }
+    let mut line = format!("{name} = {value}");
+    if !attrs.is_empty() {
+        line.push_str(&format!("  [{}]", attrs.join(", ")));
+    }
+    line.push('\n');
+    line
 }
 
 /// 写入或删除当前页面的一条 Cookie。
@@ -1736,21 +2077,48 @@ fn truncate_chars(s: &str, max: usize) -> String {
     format!("{cut}…（已截断，共 {} 字）", s.chars().count())
 }
 
-/// 取 console 里累积的消息。
+/// 取出 console 里**上次读之后**新攒的消息，并清空缓冲区。
 ///
-/// `[前提]` 依赖 `Log.enable` 已经开着 —— 它只回放**开启之后**的记录。
-/// 页面加载期间的报错要在导航前就 enable 才抓得到，那由调用方保证。
+/// `[约束]` 读完即清。不清的话缓冲区只增不减，日志多的页面每次读回来都是
+/// 同一批旧消息，模型点完按钮后想看的新报错永远排不进来。
+///
+/// `[约束]` 超出 [`MAX_CONSOLE`] 时留**最新**的，并在开头说明略去了几条 ——
+/// 最新的才是"刚才那个操作"引起的。
 pub async fn console(tab: Tab<'_>) -> Result<Vec<String>, BrowserError> {
     let r = tab.cdp("Runtime.evaluate", json!({
         // CDP 没有"把历史 console 拿回来"的方法，Log.entryAdded 是推送式的。
-        // 这里读的是注入脚本攒下的缓冲区，没注入过就返回空数组。
-        "expression": "globalThis.__riotConsole ? JSON.stringify(globalThis.__riotConsole) : '[]'",
+        // 这里读的是注入脚本攒下的缓冲区（见 install_console_hook），没注入过
+        // 就是空的。取和清在同一段脚本里，中间不会漏掉新来的消息。
+        "expression": "(() => { \
+            const b = globalThis.__riotConsole; \
+            if (!b) return '{\"lines\":[],\"dropped\":0}'; \
+            const out = JSON.stringify({ lines: b.slice(), dropped: globalThis.__riotConsoleDropped || 0 }); \
+            b.length = 0; globalThis.__riotConsoleDropped = 0; \
+            return out; \
+        })()",
         "returnByValue": true,
     })).await?;
 
-    let raw = r["result"]["value"].as_str().unwrap_or("[]");
-    let list: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
-    Ok(list.into_iter().take(MAX_CONSOLE).collect())
+    let raw = r["result"]["value"].as_str().unwrap_or("{}");
+    let v: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    let lines: Vec<String> = v["lines"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(ToOwned::to_owned)).collect())
+        .unwrap_or_default();
+    let dropped = v["dropped"].as_u64().unwrap_or(0);
+    Ok(newest_console(lines, dropped))
+}
+
+/// 只留最新的 [`MAX_CONSOLE`] 条；丢了的（页面里缓冲区溢出的 + 这里截掉的）
+/// 在开头说一句。
+fn newest_console(mut lines: Vec<String>, dropped_in_page: u64) -> Vec<String> {
+    let excess = lines.len().saturating_sub(MAX_CONSOLE);
+    lines.drain(..excess);
+    let dropped = dropped_in_page + excess as u64;
+    if dropped > 0 {
+        lines.insert(0, format!("（更早的 {dropped} 条已略去，下面是最新的 {} 条。）", lines.len()));
+    }
+    lines
 }
 
 /// 禁掉页面滚到边缘时的橡皮筋回弹。
@@ -1797,21 +2165,28 @@ pub async fn install_console_hook(tab: Tab<'_>) -> Result<(), BrowserError> {
         (() => {
           if (globalThis.__riotConsole) return;
           const buf = globalThis.__riotConsole = [];
+          globalThis.__riotConsoleDropped = 0;
+          // 满了丢最旧的、记个数:最新的消息才是刚才那个操作引起的。
+          const push = line => {
+            buf.push(line);
+            if (buf.length > 500) {
+              buf.shift();
+              globalThis.__riotConsoleDropped = (globalThis.__riotConsoleDropped || 0) + 1;
+            }
+          };
           for (const level of ['log', 'info', 'warn', 'error']) {
             const orig = console[level].bind(console);
             console[level] = (...args) => {
-              if (buf.length < 500) {
-                buf.push(level + ': ' + args.map(a => {
-                  try { return typeof a === 'string' ? a : JSON.stringify(a); }
-                  catch { return String(a); }
-                }).join(' '));
-              }
+              push(level + ': ' + args.map(a => {
+                try { return typeof a === 'string' ? a : JSON.stringify(a); }
+                catch { return String(a); }
+              }).join(' '));
               orig(...args);
             };
           }
-          addEventListener('error', e => { buf.push('error: ' + e.message); });
+          addEventListener('error', e => { push('error: ' + e.message); });
           addEventListener('unhandledrejection', e => {
-            buf.push('error: unhandled rejection: ' + e.reason);
+            push('error: unhandled rejection: ' + e.reason);
           });
         })()
     ";
@@ -1941,6 +2316,37 @@ mod tests {
         assert!(matching_cookies(&list, "none", None, None).is_empty());
     }
 
+    /// 列表模式截断长值并提示按名取；按名取给完整值和 path，同名多条都列出。
+    #[test]
+    fn 读cookie按名字给完整值() {
+        let jwt = "a".repeat(200);
+        let list = vec![
+            json!({ "name": "sid", "value": jwt, "httpOnly": true, "domain": ".a.com", "path": "/" }),
+            json!({ "name": "sid", "value": "short", "domain": "www.a.com", "path": "/app" }),
+            json!({ "name": "theme", "value": "dark", "domain": "www.a.com", "path": "/" }),
+        ];
+
+        let all = format_cookies(&list, None);
+        assert!(!all.contains(&jwt), "{all}");
+        assert!(all.contains("已截断，共 200 字"), "{all}");
+        assert!(all.contains("用 name 参数"), "{all}");
+        assert!(all.contains("theme = dark"), "{all}");
+
+        let one = format_cookies(&list, Some("sid"));
+        assert!(one.contains(&format!("sid = {jwt}  [HttpOnly, domain=.a.com, path=/]")), "{one}");
+        assert!(one.contains("sid = short  [domain=www.a.com, path=/app]"), "{one}");
+        assert!(!one.contains("theme"), "{one}");
+        assert!(!one.contains("已截断"), "{one}");
+
+        let none = format_cookies(&list, Some("nope"));
+        assert!(none.contains("没有名为 nope"), "{none}");
+        assert!(none.contains("theme"), "{none}");
+
+        // 都不长就不加提示。
+        let short = format_cookies(&list[1..], None);
+        assert!(!short.contains("用 name 参数"), "{short}");
+    }
+
     /// 回执只报属性，绝不带值。
     #[test]
     fn 回执不含cookie的值() {
@@ -1980,7 +2386,7 @@ mod tests {
         let n = json!({ "role": { "value": "link" }, "name": { "value": long } });
         let out = describe_node(&n).expect("有描述");
         assert!(
-            out.chars().count() < 100,
+            out.chars().count() < SNAPSHOT_NAME_CHARS + 30,
             "应当截断，实际 {} 字",
             out.chars().count()
         );
@@ -2011,7 +2417,8 @@ mod tests {
             json!({ "role": { "value": "textbox" }, "name": { "value": "邮箱" },
                     "backendDOMNodeId": 13 }),
         ];
-        let (text, refs) = render_nodes(&nodes, &HashMap::new());
+        let (lines, refs) = render_nodes(&nodes, &HashMap::new());
+        let text = snapshot_page(&lines, None);
 
         assert!(text.contains("[1] button \"提交\""), "{text}");
         assert!(text.contains("[2] textbox \"邮箱\""), "{text}");
@@ -2031,7 +2438,8 @@ mod tests {
             json!({ "role": { "value": "button" }, "name": { "value": "好" },
                     "backendDOMNodeId": 7 }),
         ];
-        let (text, refs) = render_nodes(&nodes, &HashMap::new());
+        let (lines, refs) = render_nodes(&nodes, &HashMap::new());
+        let text = snapshot_page(&lines, None);
 
         assert!(
             text.contains("heading \"标题\"\n"),
@@ -2043,6 +2451,67 @@ mod tests {
             "号从能点的第一个开始：{text}"
         );
         assert_eq!(refs[&1].backend_id, 7);
+    }
+
+    /// 按过滤后的行分页:被滤掉的节点不占页；编号跨页连续；结尾说清第几页、
+    /// 怎么翻；翻过头给明确说明。
+    #[test]
+    fn 快照按过滤后的行分页() {
+        // 每个按钮前面垫一个会被滤掉的 generic —— 旧实现按原始节点数截，
+        // 这种页面一半的名额被它们吃掉。
+        let mut nodes = Vec::new();
+        let n = SNAPSHOT_PAGE_LINES + 10;
+        for i in 0..n {
+            nodes.push(json!({ "role": { "value": "generic" } }));
+            nodes.push(json!({ "role": { "value": "button" }, "name": { "value": format!("b{i}") },
+                               "backendDOMNodeId": i }));
+        }
+        let (lines, refs) = render_nodes(&nodes, &HashMap::new());
+        assert_eq!(lines.len(), n, "generic 不该占行");
+        assert_eq!(refs.len(), n, "整页都要发号，不只第一页");
+
+        let p1 = snapshot_page(&lines, None);
+        assert!(p1.contains(&format!("[{SNAPSHOT_PAGE_LINES}] button")), "{p1}");
+        assert!(!p1.contains(&format!("[{}] button", SNAPSHOT_PAGE_LINES + 1)));
+        assert!(p1.contains("第 1/2 页") && p1.contains("page=2"), "{p1}");
+        assert_eq!(first_page_max_ref(&lines), Some(SNAPSHOT_PAGE_LINES as u32));
+
+        let p2 = snapshot_page(&lines, Some(2));
+        assert!(p2.contains(&format!("[{n}] button \"b{}\"", n - 1)), "{p2}");
+        assert!(p2.contains("这是最后一页"), "{p2}");
+
+        assert!(snapshot_page(&lines, Some(3)).contains("没有第 3 页"));
+        assert_eq!(snapshot_page(&lines, Some(0)), p1, "0 当第 1 页");
+
+        // 一页装得下就不加页脚。
+        let short = snapshot_page(&lines[..3], None);
+        assert!(!short.contains("页"), "{short}");
+    }
+
+    /// 长名字截断时必须标出来，短名字原样。
+    #[test]
+    fn 长元素名截断要标出来() {
+        let long = "错".repeat(SNAPSHOT_NAME_CHARS + 20);
+        let line = describe_node(&json!({ "role": { "value": "alert" }, "name": { "value": long } }))
+            .expect("alert 要输出");
+        assert!(line.contains(&format!("共 {} 字，已截断", SNAPSHOT_NAME_CHARS + 20)), "{line}");
+        assert!(!line.contains(&long), "{line}");
+        let short = describe_node(&json!({ "role": { "value": "button" }, "name": { "value": "好" } }));
+        assert_eq!(short.as_deref(), Some("button \"好\""));
+    }
+
+    /// console 超量时留最新的，并说明丢了几条（页面里溢出的也算上）。
+    #[test]
+    fn console_留最新的并说明略去() {
+        let lines: Vec<String> = (0..MAX_CONSOLE + 5).map(|i| format!("log: {i}")).collect();
+        let out = newest_console(lines, 7);
+        assert_eq!(out.len(), MAX_CONSOLE + 1, "提示一行 + 最新的 MAX_CONSOLE 条");
+        assert!(out[0].contains("更早的 12 条已略去"), "{}", out[0]);
+        assert_eq!(out[1], "log: 5");
+        assert_eq!(out.last().map(String::as_str), Some(format!("log: {}", MAX_CONSOLE + 4).as_str()));
+
+        let few = newest_console(vec!["error: x".into()], 0);
+        assert_eq!(few, vec!["error: x".to_owned()], "没丢就不加提示");
     }
 
     /// 有几何的元素带上视口矩形，拿不到的留空而不是崩。
@@ -2120,5 +2589,25 @@ mod tests {
             assert_ne!(key_code(key), 0, "{key} 缺键码");
         }
         assert_eq!(key_code("F13"), 0, "列表外的键不硬编");
+    }
+
+    /// 2× 的截图缩回 CSS 尺寸；给了内容高度就先裁掉下面多出来的部分。
+    #[test]
+    fn 截图缩到_1x_并按内容高度裁() {
+        use base64::Engine as _;
+        let src = image::RgbImage::from_pixel(1400, 1800, image::Rgb([30, 136, 229]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(src)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("编码");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+
+        let size = |out: &str| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(out).expect("base64");
+            let img = image::load_from_memory(&bytes).expect("解码");
+            (img.width(), img.height())
+        };
+        assert_eq!(size(&to_1x(&b64, true, 700, 900.0).expect("缩")), (700, 900));
+        assert_eq!(size(&to_1x(&b64, false, 700, 400.0).expect("裁")), (700, 400));
     }
 }

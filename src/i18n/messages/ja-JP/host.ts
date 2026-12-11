@@ -58,6 +58,7 @@ export default {
   "host.apps.coverTooBig": "カバー画像が上限の {mb} MB を超えています。",
   "host.apps.undeclaredDomain": "アプリのマニフェストで {host} が宣言されていないため、アクセスできません。Riot に app.json の permissions.network へ追加してもらってください。",
   "host.apps.untrusted": "このアプリはまだこのコンピューターで確認されていません。",
+  "host.apps.badDomain": "{host} は公開アドレスではないため追加できません。",
   "host.apps.permissionOff": "{host} へのアクセスは、このアプリの権限でオフになっています。",
   "host.apps.noGit": "git が見つからないため、アプリのバージョン機能を使えません。git をインストールして Riot を再起動してください。",
   "host.apps.git": "git の実行に失敗しました。",
@@ -150,4 +151,5 @@ export default {
   "host.plugin.idMismatch": "ソースに含まれるプラグインは「{actual}」で、「{expected}」ではありません。更新しませんでした。",
   "host.plugin.badMarketplace": "マーケット「{id}」の ID またはソースが空、あるいは ID が重複しています。",
   "host.plugin.officialMarketplaceRequired": "公式マーケット「{id}」は削除できません。表示したくない場合は無効化してください。",
+  "host.secrets.remoteReveal": "リモートアクセスでは機密値の中身を表示できません。",
 } satisfies Dict<typeof zh>;

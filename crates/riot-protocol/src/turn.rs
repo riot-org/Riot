@@ -221,6 +221,10 @@ pub struct TurnConfig {
     /// （见 riot-tools 的 `user_env`）。每轮带全量：内核重启过也能对上。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_env: Vec<UserEnvVar>,
+    /// 变量组的说明（「性能测试平台登录」）。内核据此给模型列一份变量目录，
+    /// 模型才找得到"登录某套环境"该用哪组变量。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_env_groups: Vec<UserEnvGroup>,
     /// 一轮做完时的收尾卡片（NextStep 工具）开不开。设置里的开关，默认开。
     /// 关掉时内核装配工具时把它摘掉 —— 不发给模型，也不占描述的 token。
     #[serde(default = "yes")]
@@ -232,10 +236,46 @@ fn yes() -> bool {
 }
 
 /// 一个用户环境变量。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// `[约束]` 手写 `Debug`：值是凭证，`TurnConfig` 一旦被 `{:?}` 打进日志就落盘了。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UserEnvVar {
     pub name: String,
     pub value: String,
+    /// 允许送到哪儿（见 `crate::secret`）。空 = 不限（老宿主不发这个字段）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+}
+
+/// 一组用户环境变量的说明。组由名字前缀界定：`PERF_SYSTEM` 管
+/// `PERF_SYSTEM_URL`、`PERF_SYSTEM__USER` 这些（见 [`env_group_of`]）。
+/// 说明不是机密，可以进上下文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UserEnvGroup {
+    pub prefix: String,
+    pub description: String,
+}
+
+/// `name` 归哪个有说明的组：以 `前缀_` 开头的里面最长的那个。
+///
+/// 内核的变量目录、设置页的分组、`RequestEnv` 的校验都用这一条，
+/// 免得模型看到的组和用户看到的对不上。
+pub fn env_group_of<'a>(name: &str, prefixes: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    prefixes
+        .into_iter()
+        .filter(|p| !p.is_empty() && name.len() > p.len() + 1)
+        .filter(|p| name.starts_with(*p) && name.as_bytes()[p.len()] == b'_')
+        .max_by_key(|p| p.len())
+}
+
+impl std::fmt::Debug for UserEnvVar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserEnvVar")
+            .field("name", &self.name)
+            .field("value", &format_args!("<{} 字>", self.value.chars().count()))
+            .field("scope", &self.scope)
+            .finish()
+    }
 }
 
 /// 一个生效中的插件：id 加它的根目录。

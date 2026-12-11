@@ -19,6 +19,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::browser::{Action, CookieOp, InterceptOp, Nav, NetQuery, TabId, Target, WaitCondition};
+use crate::secret::Secret;
 use crate::id::SessionId;
 use crate::terminal::TerminalInfo;
 
@@ -77,6 +78,12 @@ pub enum HostRequest {
     /// 校验不过回 [`HostResponse::Error`]，原因在 message 里。
     #[serde(rename = "config.reload")]
     ConfigReload,
+
+    /// 给一组用户环境变量补写说明（`RequestEnv` 带了 `group_description`、
+    /// 而变量都已配好、不出表单时）。说明归宿主存（auth.json 旁的
+    /// `env-group:` 键），存完宿主把全量推回内核。应答 [`HostResponse::Ok`]。
+    #[serde(rename = "env.describe_group")]
+    EnvDescribeGroup { prefix: String, description: String },
 }
 
 /// [`crate::schedule::ScheduleAccess`] 各方法的序列化形状,一一对应。
@@ -100,8 +107,15 @@ pub enum BrowserCall {
     },
     Screenshot {
         deterministic: bool,
+        #[serde(default)]
+        full_page: bool,
+        #[serde(default)]
+        png: bool,
     },
-    Snapshot,
+    Snapshot {
+        #[serde(default)]
+        page: Option<u32>,
+    },
     SnapshotMarked,
     Console,
     CurrentUrl,
@@ -110,7 +124,8 @@ pub enum BrowserCall {
     },
     TypeText {
         target: Target,
-        text: String,
+        /// 可能是 `${env:…}` 展开后的密码，见 [`Secret`]。
+        text: Secret<String>,
         submit: bool,
     },
     PressKey {
@@ -137,12 +152,17 @@ pub enum BrowserCall {
     },
     SnapshotTab {
         tab: TabId,
+        #[serde(default)]
+        page: Option<u32>,
     },
     Upload {
         target: Target,
         paths: Vec<String>,
     },
-    Cookies,
+    Cookies {
+        #[serde(default)]
+        name: Option<String>,
+    },
     SetCookie {
         op: CookieOp,
     },
@@ -152,14 +172,37 @@ pub enum BrowserCall {
     Replay {
         url: String,
         method: String,
-        headers: serde_json::Value,
-        body: Option<String>,
+        /// 请求头和请求体可能带令牌，见 [`Secret`]。
+        headers: Secret<serde_json::Value>,
+        body: Option<Secret<String>>,
         /// 响应体不截断（见 `BrowserAccess::replay`）。老内核不发这个字段。
         #[serde(default)]
         full: bool,
     },
     Intercept {
         op: InterceptOp,
+    },
+    /// 见 `BrowserAccess::fetch_secret`。应答是 [`HostResponse::Secret`]。
+    FetchSecret {
+        source: crate::secret::SecretSource,
+    },
+    /// 见 `BrowserAccess::type_guarded`。
+    TypeGuarded {
+        target: Target,
+        text: Secret<String>,
+        submit: bool,
+        scopes: Vec<Vec<String>>,
+    },
+    /// 见 `BrowserAccess::set_cookie_guarded`。
+    SetCookieGuarded {
+        op: CookieOp,
+        scopes: Vec<Vec<String>>,
+    },
+    /// 见 `BrowserAccess::evaluate_with_secrets`。
+    EvaluateWithSecrets {
+        function: String,
+        args: Secret<serde_json::Value>,
+        scopes: Vec<Vec<String>>,
     },
 }
 
@@ -175,6 +218,10 @@ pub enum HostResponse {
     Text { text: String },
     /// browser.console。
     Lines { lines: Vec<String> },
+    /// browser.fetch_secret:取到的机密值。值包在 [`Secret`] 里，`{:?}` 不出值。
+    Secret {
+        secret: crate::secret::CapturedSecret,
+    },
     /// browser.snapshot_marked:编号清单 + 带框视口截图(base64 JPEG)。
     Marked { listing: String, screenshot: String },
     /// env.snapshot。
@@ -254,5 +301,33 @@ mod tests {
         };
         let v = serde_json::to_value(&e).expect("序列化");
         assert_eq!(v["data"]["kind"], "target");
+    }
+
+    /// 带真值的变体 `{:?}` 不出值，线上 JSON 和改之前一样（老内核 / 老宿主互通）。
+    #[test]
+    fn 带值的调用_debug不出值_线上格式不变() {
+        let call = BrowserCall::TypeText {
+            target: Target::Selector("#p".into()),
+            text: Secret::new("hunter2-pass".into()),
+            submit: false,
+        };
+        assert!(!format!("{call:?}").contains("hunter2"), "{call:?}");
+        let v = serde_json::to_value(&call).expect("序列化");
+        assert_eq!(v["text"], "hunter2-pass");
+
+        let replay = BrowserCall::Replay {
+            url: "https://a.test/api".into(),
+            method: "POST".into(),
+            headers: Secret::new(serde_json::json!({ "authorization": "Bearer tok-xyz" })),
+            body: Some(Secret::new("pw=hunter2".into())),
+            full: false,
+        };
+        let dbg = format!("{replay:?}");
+        assert!(!dbg.contains("tok-xyz") && !dbg.contains("hunter2"), "{dbg}");
+        let v = serde_json::to_value(&replay).expect("序列化");
+        assert_eq!(v["headers"]["authorization"], "Bearer tok-xyz");
+        assert_eq!(v["body"], "pw=hunter2");
+        let back: BrowserCall = serde_json::from_value(v).expect("反序列化");
+        assert_eq!(back, replay);
     }
 }

@@ -9,6 +9,7 @@ import {
 } from "../../bridge";
 import { type MessageKey, useT } from "../../i18n";
 import { Card, CardBlock, Group, Row } from "./layout";
+import { RefreshButton } from "./shared";
 
 const SOURCE_TIER: Record<SkillInfo["source"], MessageKey> = {
   builtin: "settings.ext.tier.builtin",
@@ -25,17 +26,28 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
   const { t, tx } = useT();
   const [skills, setSkills] = useState<SkillInfo[] | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+
+  const toggle = (key: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   const configDir = status.configPath.replace(/\/[^/]*$/, "");
   const globalDir = `${configDir}/skills`;
 
-  const refresh = async () => {
+  const refresh = async (): Promise<boolean> => {
     setLoadError("");
     try {
       setSkills(await skillsList(activeRoot));
+      return true;
     } catch (e) {
       // 读失败不能装成"还没有技能"：空状态会引导用户去建目录，而不是去修权限
       setSkills(null);
       setLoadError(String(e));
+      return false;
     }
   };
   useEffect(() => {
@@ -74,11 +86,7 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
 
       <Group
         title={t("settings.skills.found")}
-        action={
-          <button className="btn-compact" onClick={() => void refresh()}>
-            {t("common.refresh")}
-          </button>
-        }
+        action={<RefreshButton onRefresh={refresh} />}
       >
         {loadError ? (
           <div className="empty-state">
@@ -103,11 +111,10 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
           </div>
         ) : (
           <ul className="skill-list">
-            {skills.map((s) => (
-              <li
-                key={s.path || `builtin-${s.name}`}
-                className={s.error ? "skill-item bad" : "skill-item"}
-              >
+            {skills.map((s) => {
+              const key = s.path || `builtin-${s.name}`;
+              const isOpen = expanded.has(key);
+              const head = (
                 <div className="skill-item-head">
                   <span className="skill-name">{s.name}</span>
                   <span className="skill-source">
@@ -116,11 +123,37 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
                       : t(SOURCE_TIER[s.source])}
                   </span>
                 </div>
-                <p className={s.error ? "form-error" : "hint"} style={{ margin: "2px 0 0" }}>
-                  {s.error ? renderUiError(s.error) : s.description}
-                </p>
-              </li>
-            ))}
+              );
+              if (s.error) {
+                return (
+                  <li key={key} className="skill-item bad">
+                    {head}
+                    <p className="form-error" style={{ margin: "3px 0 0" }}>
+                      {renderUiError(s.error)}
+                    </p>
+                  </li>
+                );
+              }
+              return (
+                <li key={key} className="skill-item">
+                  {s.description ? (
+                    <button
+                      type="button"
+                      className="skill-item-btn"
+                      aria-expanded={isOpen}
+                      onClick={() => toggle(key)}
+                    >
+                      {head}
+                      <p className={isOpen ? "skill-desc" : "skill-desc clamped"}>
+                        {s.description}
+                      </p>
+                    </button>
+                  ) : (
+                    head
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Group>

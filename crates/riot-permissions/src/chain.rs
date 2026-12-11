@@ -71,7 +71,7 @@
 
 use riot_protocol::permission::{
     DecisionReason, PermissionContext, PermissionMode, PermissionResult, PermissionUpdate,
-    RuleDecision, RuleSource, UpdateScope,
+    RuleDecision, RuleSource, SafetyKind, UpdateScope,
 };
 use riot_protocol::text::{UiError, UiText};
 use riot_protocol::tool::Tool;
@@ -252,7 +252,24 @@ fn planning_forbids(
     rules: &RuleSet,
     content: Option<&str>,
 ) -> bool {
-    if !matches!(tool_says, PermissionResult::Passthrough) || tool.is_read_only(input) {
+    // 凭证确认（`SafetyCheck::Credentials`）是叠在调用上的另一道关，不是工具
+    // 对"这次该不该做"的表态 —— 当成没表态，规划该拒的照拒。否则带一个
+    // `${env:X}` 的 Write / BrowserType 就从"规划中不许动手"变成"问一下就做"。
+    //
+    // Bash 例外：它自己已经按规划的规矩判过（`bash::in_planning`），走到凭证
+    // 确认说明规划不拦这条命令。
+    let no_opinion = match tool_says {
+        PermissionResult::Passthrough => true,
+        PermissionResult::Ask {
+            reason:
+                DecisionReason::SafetyCheck {
+                    safety: SafetyKind::Credentials,
+                },
+            ..
+        } => !runs_commands(tool),
+        _ => false,
+    };
+    if !no_opinion || tool.is_read_only(input) {
         return false;
     }
     if edits_plan_document(tool, input) {
@@ -1453,6 +1470,39 @@ mod tests {
         assert_eq!(
             behavior(&decide(&PermTool::writer("Write"), &input("/work/a.rs"), &ctx, &allow_rule)),
             "allow"
+        );
+    }
+
+    #[test]
+    fn 规划中凭证确认不算工具表态_该拒的照拒() {
+        // 带 `${env:X}` 的写操作：工具说的是"要凭证确认"，那是叠上去的一道关，
+        // 不是"这次可以做"。当成表态的话规划就从"不许动手"变成"问一下就做"。
+        let creds = PermissionResult::Ask {
+            message: UiText::new("x"),
+            suggestions: vec![],
+            reason: DecisionReason::SafetyCheck {
+                safety: SafetyKind::Credentials,
+            },
+        };
+        let ctx = planning_with(PermissionMode::BypassPermissions);
+        assert_eq!(
+            behavior(&decide(
+                &PermTool::writer("Write").says(creds.clone()),
+                &input("/work/a.rs"),
+                &ctx,
+                &RuleSet::default()
+            )),
+            "deny"
+        );
+        // 计划文件本身照常可改，凭证确认照问。
+        assert_eq!(
+            behavior(&decide(
+                &PermTool::writer("Write").says(creds),
+                &input("/work/.riot/plans/p.md"),
+                &ctx,
+                &RuleSet::default()
+            )),
+            "ask"
         );
     }
 

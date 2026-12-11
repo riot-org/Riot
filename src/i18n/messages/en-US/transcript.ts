@@ -233,6 +233,8 @@ export default {
   "transcript.env.note": "Values stay on this machine (Settings → Environment Variables) and are passed to every command from now on. The model never sees them.",
   "transcript.env.save": "Save and continue",
   "transcript.env.saving": "Saving…",
+  "transcript.env.groupDesc": "Group description",
+  "transcript.env.groupDescPlaceholder": "One short line describing what this group is for, so the model can find it later",
 
   "transcript.plan.badge": "Plan",
   "transcript.plan.drafting": "Writing plan",
@@ -358,6 +360,7 @@ export default {
   "transcript.patch.fileSep": ", ",
   "transcript.widget.title": "Widget in the reply",
   "transcript.widget.fetchAsk": "This widget wants to fetch data from {host}. Public data only — your sign-ins are not sent.",
+  "transcript.widget.appRedirectAsk": "This app is being redirected to {host}, which isn’t in its list of domains. If you allow it, it’s added to the app’s permissions, where you can turn it off.",
   "transcript.widget.fetchAllow": "Allow",
   "transcript.widget.fetchDeny": "Deny",
   "transcript.widget.fetchDenied": "You denied access to {host}",

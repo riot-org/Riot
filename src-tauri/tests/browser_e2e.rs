@@ -453,7 +453,8 @@ async fn 高层操作在真实页面上成立() {
     .await;
 
     // 快照:要能看见可交互元素，且不该被结构性节点淹没。
-    let (snap, refs) = ops::snapshot(tab).await.expect("快照");
+    let (lines, refs) = ops::snapshot(tab).await.expect("快照");
+    let snap = ops::snapshot_page(&lines, None);
     assert!(snap.contains("提交"), "快照里应当有按钮名：{snap}");
     assert!(snap.contains("帮助链接"), "快照里应当有链接名：{snap}");
     assert!(
@@ -473,7 +474,7 @@ async fn 高层操作在真实页面上成立() {
 
     // 截图:PNG 的 base64。只验非空和能解码 —— 像素内容不该被断言，
     // 那会让用例随字体渲染的细微变化而红。
-    let shot = ops::screenshot(tab, false).await.expect("截图");
+    let shot = ops::screenshot(tab, false, false, false).await.expect("截图");
     assert!(
         shot.len() > 1000,
         "截图太小，可能是白屏：{} 字节",
@@ -608,7 +609,7 @@ async fn 工具层能真的驱动浏览器() {
         <script>console.error('页面报错了');</script></body></html>";
     browser.navigate(page).await.expect("导航");
 
-    let snap = browser.snapshot().await.expect("快照");
+    let snap = browser.snapshot(None).await.expect("快照");
     assert!(snap.contains("点我"), "快照要能看见按钮：{snap}");
 
     let logs = browser.console().await.expect("console");
@@ -617,7 +618,7 @@ async fn 工具层能真的驱动浏览器() {
         "要抓到加载期间的报错：{logs:?}"
     );
 
-    let shot = browser.screenshot(false).await.expect("截图");
+    let shot = browser.screenshot(false, false, false).await.expect("截图");
     assert!(shot.len() > 1000, "截图应当是有内容的 base64");
 
     let url = browser.current_url().await;
@@ -664,7 +665,7 @@ async fn 点击和输入能驱动真实页面() {
         "要指引先拍快照：{early:?}"
     );
 
-    let snap = host.snapshot().await.expect("快照");
+    let snap = host.snapshot(None).await.expect("快照");
     let button = ref_in_snapshot(&snap, "点我");
     let input = ref_in_snapshot(&snap, "搜索词");
 
@@ -941,11 +942,13 @@ async fn 读cookie带安全属性() {
     host.navigate("data:text/html,<body>cookie 页</body>")
         .await
         .expect("导航");
-    let out = host.cookies().await.expect("读 cookie");
+    let out = host.cookies(None).await.expect("读 cookie");
     assert!(
         out.contains("没有 Cookie") || out.contains("="),
         "要么空、要么列出：{out}"
     );
+    let out = host.cookies(Some("sid".into())).await.expect("按名读 cookie");
+    assert!(out.contains("没有名为 sid"), "按名找不到要说清楚：{out}");
 }
 
 /// 探针:密钥扫描、接口发现在真实页面上跑通并给出结果。
@@ -1635,8 +1638,10 @@ async fn 面板的滚轮能横竖两个方向滚动页面() {
 
     // 滚动要经过合成器再回到主线程，不是同步的。轮询等它落地。
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    // console 读一次清一次，所以跨轮累积 —— 两个方向的滚动可能落在不同的两轮里。
+    let mut logs: Vec<String> = Vec::new();
     loop {
-        let logs = host.console().await.expect("读 console");
+        logs.extend(host.console().await.expect("读 console"));
         let moved = logs
             .iter()
             .filter_map(|l| l.split_once("at="))
@@ -1767,7 +1772,8 @@ async fn 整页截图不平铺视口() {
         </body>";
     host.navigate(page).await.expect("导航");
 
-    let shot = host.screenshot(false).await.expect("截图");
+    // 整页：full_page = true（默认只截视口）。
+    let shot = host.screenshot(false, true, false).await.expect("截图");
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(shot)
         .expect("合法 base64");
@@ -1810,8 +1816,9 @@ async fn 整页截图不平铺视口() {
 /// 换一条路:去 shell 里 screencapture 整个屏幕，然后拿着一张截错的图分析。
 /// 那正是这个 bug 被发现的方式。
 ///
-/// 判据是两个密度下的体积**接近**，不是精确相等 —— JPEG 编码在不同缩放
-/// 路径下会差几个百分点。
+/// 判据有两条：出图的**像素尺寸**两个密度下一样（这是真正要守的）；体积在
+/// 2 倍以内。体积不会完全一样 —— 2× 的图是原生拍完再缩到 1× 的，相当于超采样，
+/// 细节更多，同样尺寸的 JPEG 实测大 1.6 倍；而跟着密度出原生图时是 2.5 倍。
 #[tokio::test]
 async fn 截图体积不随屏幕密度变化() {
     let _serial = SERIAL.lock().await;
@@ -1832,10 +1839,16 @@ async fn 截图体积不随屏幕密度变化() {
            第 '+i+' 行 some english text 混排 '+i+'</p>').join('');</script></body>";
 
     let mut sizes = Vec::new();
+    let mut dims = Vec::new();
     for scale in [1.0_f32, 2.0] {
         host.resize(900, 1000, scale).await.expect("视口");
         host.navigate(page).await.expect("导航");
-        let shot = host.screenshot(false).await.expect("截图");
+        let shot = host.screenshot(false, false, false).await.expect("截图");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&shot)
+            .expect("合法 base64");
+        let img = image::load_from_memory(&bytes).expect("解得开 JPEG");
+        dims.push((img.width(), img.height()));
         // 工具那边的上限是 2_000_000 字节。留出余量:真实页面比这个测试页
         // 更花，而撞上限的表现是工具直接失败。
         assert!(
@@ -1846,9 +1859,11 @@ async fn 截图体积不随屏幕密度变化() {
         sizes.push(shot.len());
     }
 
+    assert_eq!(dims[0], dims[1], "出图的像素尺寸跟着屏幕密度变了");
+    assert_eq!(dims[0], (900, 1000), "视口截图该按 CSS 尺寸出图");
     let (one, two) = (sizes[0] as f64, sizes[1] as f64);
     assert!(
-        (two / one) < 1.5,
+        (two / one) < 2.0,
         "2× 的截图是 1× 的 {:.1} 倍（{} KB vs {} KB）—— 出图跟着屏幕密度走了",
         two / one,
         sizes[1] / 1024,
@@ -1910,7 +1925,7 @@ async fn 多个标签页各自独立() {
     let s = host.select_tab(first).await.expect("切回第一页");
     assert_eq!(s.active, first);
     assert!(s.active_tab().url.contains("AAA"));
-    let snap = host.snapshot().await.expect("快照");
+    let snap = host.snapshot(None).await.expect("快照");
     assert!(
         snap.contains("AAA") && !snap.contains("BBB"),
         "模型看到的应当是当前活动页：{snap}"
@@ -2724,6 +2739,82 @@ async fn 后台标签页降速切回前台恢复() {
     assert!(fg >= 40, "切回前台的一秒里只出了 {fg} 帧，节奏没有恢复");
 }
 
+/// 模型截图时，面板的画面不能跟着闪。
+///
+/// `[约束]` 截图和推流共用同一个渲染表面。截图要是临时改了表面的尺寸或
+/// 密度，推流会把那几帧照样推给面板：用户看到页面突然变小、变糊或者跳
+/// 一下，又弹回来。帧的尺寸可能全程不变（推流按面板尺寸出图），变的是
+/// 画在里面的内容 —— 所以按像素比，不只比尺寸。
+#[tokio::test]
+async fn 截图时面板画面不闪() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+
+    use riot_protocol::browser::BrowserAccess as _;
+    let host = host_browser(app, profile("shotflash"));
+    // 有字、有色块、比视口长：短页面走不到整页截图拉长表面的那条路。
+    let page = "data:text/html;charset=utf-8,\
+        <body style='margin:0;font:16px system-ui'>\
+        <h1 style='margin:20px'>截图不该让面板闪</h1>\
+        <div style='height:300px;margin:20px;background:%231e88e5'></div>\
+        <div style='height:3000px;background:linear-gradient(%23e53935,%23fdd835)'></div>\
+        </body>";
+    host.navigate(page).await.expect("导航");
+    host.resize(700, 900, 2.0).await.expect("视口");
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    host.start_screencast(tx).await.expect("开 screencast");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let base = loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!left.is_zero(), "20 秒内没等到 1400 宽的帧");
+        let Ok(Some(f)) = tokio::time::timeout(left, rx.recv()).await else {
+            panic!("等初始帧失败");
+        };
+        if jpeg_size(&f.data).0 == 1400 {
+            break f.data;
+        }
+    };
+    // 等画面稳定（字体、渐变都画完），用最后一帧做基准。
+    let mut base = base;
+    let settle = tokio::time::Instant::now() + Duration::from_millis(1500);
+    while let Ok(Some(f)) = tokio::time::timeout_at(settle, rx.recv()).await {
+        base = f.data;
+    }
+    let base = image::load_from_memory(&base).expect("解帧").to_rgb8();
+    // 和基准帧的平均像素差（0–255）。同一画面重新编码只差个位数。
+    let diff = |data: &[u8]| -> f64 {
+        let img = image::load_from_memory(data).expect("解帧").to_rgb8();
+        if img.dimensions() != base.dimensions() {
+            return -1.0;
+        }
+        let sum: u64 = img
+            .as_raw()
+            .iter()
+            .zip(base.as_raw())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        sum as f64 / img.as_raw().len() as f64
+    };
+
+    for full_page in [false, true] {
+        host.screenshot(false, full_page, false).await.expect("截图");
+        let until = tokio::time::Instant::now() + Duration::from_millis(1500);
+        let mut seen = Vec::new();
+        while let Ok(Some(f)) = tokio::time::timeout_at(until, rx.recv()).await {
+            seen.push((f.width, f.height, jpeg_size(&f.data), diff(&f.data).round()));
+        }
+        assert!(
+            seen.iter()
+                .all(|&(w, h, px, d)| (w, h, px.0) == (700, 900, 1400) && (0.0..8.0).contains(&d)),
+            "full_page={full_page} 截图让面板的帧变了：{seen:?}"
+        );
+    }
+}
+
 /// 持续滚动时推流降清晰度，停下之后补一张清晰的。
 ///
 /// `[约束]` 两头都要钉住。降不下来，滚动时每帧还是面板的全部物理像素，
@@ -3101,4 +3192,95 @@ n++;requestAnimationFrame(f)})();</script></body>"#
             reach.len()
         );
     }
+}
+
+/// 机密值在真实页面上：带范围的输入按目标元素所在页面的 host 复核，越界的
+/// 什么都不填；evaluate 传参走参数通道；evaluate 取值原样拿回字符串。
+#[tokio::test]
+async fn 机密值的范围复核和传参在真实页面成立() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+    use riot_protocol::browser::{BrowserAccess as _, InteractError, Target};
+    use riot_protocol::secret::{Secret, SecretSource};
+    let host = host_browser(app, profile("secrets"));
+
+    let page = "data:text/html;charset=utf-8,<html><body><input id='p' aria-label='密码'></body></html>";
+    host.navigate(page).await.expect("导航");
+
+    // data: 页面没有 host：只许去 app.test 的值不能填进来，页面上什么都没变。
+    let err = host
+        .type_guarded(
+            Target::Selector("#p".into()),
+            "pw-should-not-land",
+            false,
+            vec![vec!["web:app.test".to_owned()]],
+        )
+        .await
+        .expect_err("越界要拒");
+    assert!(matches!(&err, InteractError::Target(m) if m.contains("不在")), "{err:?}");
+    let v = host
+        .evaluate("document.querySelector('#p').value")
+        .await
+        .expect("读值");
+    assert_eq!(v, "", "越界时一个字都不能填进去");
+
+    // 不限的范围照常填。
+    host.type_guarded(
+        Target::Selector("#p".into()),
+        "pw-ok",
+        false,
+        vec![vec!["*".to_owned()]],
+    )
+    .await
+    .expect("不限的照填");
+    let v = host
+        .evaluate("document.querySelector('#p').value")
+        .await
+        .expect("读值");
+    assert_eq!(v, "pw-ok");
+
+    // evaluate 传参：值从参数进来，脚本文本里没有它。
+    let out = host
+        .evaluate_with_secrets(
+            "(s) => { localStorage.setItem('k', s.TOKEN); return 'len=' + s.TOKEN.length; }",
+            Secret::new(serde_json::json!({ "TOKEN": "tok-arg-123" })),
+            vec![vec!["*".to_owned()]],
+        )
+        .await;
+    // data: 页面没有 localStorage（opaque origin）时脚本会抛错 —— 两种结果都说明
+    // 参数确实传进去了、脚本确实跑了；关键是范围不允许时根本不该跑。
+    match out {
+        Ok(text) => assert_eq!(text, "len=11"),
+        Err(InteractError::Target(m)) => assert!(m.contains("localStorage") || m.contains("Security"), "{m}"),
+        Err(e) => panic!("{e:?}"),
+    }
+    let refused = host
+        .evaluate_with_secrets(
+            "(s) => s.TOKEN",
+            Secret::new(serde_json::json!({ "TOKEN": "tok-arg-123" })),
+            vec![vec!["web:app.test".to_owned()]],
+        )
+        .await
+        .expect_err("越界不跑");
+    assert!(matches!(&refused, InteractError::Target(m) if !m.contains("tok-arg")), "{refused:?}");
+
+    // evaluate 取值：字符串原样拿回；不是字符串的说清楚。
+    let got = host
+        .fetch_secret(SecretSource::Evaluate {
+            expression: "'tok-' + 'captured'".into(),
+        })
+        .await
+        .expect("取值");
+    assert_eq!(got.value.expose(), "tok-captured");
+    assert!(got.scope.is_empty(), "不是网页的值哪里都不许送：{:?}", got.scope);
+    let not_string = host
+        .fetch_secret(SecretSource::Evaluate {
+            expression: "42".into(),
+        })
+        .await
+        .expect_err("不是字符串");
+    assert!(matches!(&not_string, InteractError::Target(m) if m.contains("不是字符串")), "{not_string:?}");
 }

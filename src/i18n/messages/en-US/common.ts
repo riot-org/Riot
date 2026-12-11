@@ -15,6 +15,8 @@ export default {
   "common.back": "Back",
   "common.retry": "Retry",
   "common.refresh": "Refresh",
+  "common.refreshing": "Refreshing…",
+  "common.refreshed": "Refreshed",
   "common.copy": "Copy",
   "common.copied": "Copied",
   "common.open": "Open",

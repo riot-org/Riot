@@ -189,8 +189,20 @@ impl BrowserHub {
             // 进程没了。每个挂着的会话都要清自己那份状态 —— 只清一个的话，
             // 别的会话面板上留着一排幻影标签，而发给它们的每条命令都在
             // 子进程那边以"标签页不存在"被丢掉。
+            //
+            // `[约束]` 只在槽位里还是它（或已经空了）时清。槽位里已经是新进程
+            // 的话，路由表里是新进程的页 —— 旧循环晚一步退出（启动超时被杀的
+            // 那个、崩了之后才排空完的）不能把它们一并抹掉。
             if let Some(hub) = hub.upgrade() {
-                hub.forget_crashed().await;
+                let replaced = hub
+                    .inner
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|cur| !Arc::ptr_eq(cur, &acker));
+                if !replaced {
+                    hub.forget_crashed().await;
+                }
             }
         });
 
@@ -198,18 +210,35 @@ impl BrowserHub {
         // 进程上，全部静默丢掉。
         //
         // 这一刻还没有任何标签页 —— 开页由各个会话自己驱动。
-        tokio::time::timeout(READY_TIMEOUT, ready_rx)
-            .await
-            .map_err(|_| {
-                BrowserUnavailable(format!(
-                    "browser did not become ready within {}s",
-                    READY_TIMEOUT.as_secs()
-                ))
-            })?
-            .map_err(|_| BrowserUnavailable("browser exited during startup".into()))?;
+        //
+        // 没等到就把它杀掉：事件循环还握着句柄，光返回错误的话进程不会退，
+        // 一直占着 profile 的单例锁，之后再起的浏览器全都拿不到锁。
+        let ready = match tokio::time::timeout(READY_TIMEOUT, ready_rx).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(BrowserUnavailable("browser exited during startup".into())),
+            Err(_) => Err(BrowserUnavailable(format!(
+                "browser did not become ready within {}s",
+                READY_TIMEOUT.as_secs()
+            ))),
+        };
+        if let Err(e) = ready {
+            browser.kill_now().await;
+            return Err(e);
+        }
 
         *slot = Some(Arc::clone(&browser));
         Ok(browser)
+    }
+
+    /// 应用退出：请浏览器进程自己收尾，超时强杀整个进程组。
+    ///
+    /// `[约束]` 退出路径必须走到这里。CEF 的 helper 不受父进程退出影响，
+    /// 漏掉就是每次退出都在用户机器上留下一串孤儿进程。
+    pub(crate) async fn shutdown(&self) {
+        let browser = self.inner.lock().await.take();
+        if let Some(b) = browser {
+            b.shutdown().await;
+        }
     }
 
     /// 进程没了 —— 路由整个作废，每个会话各自清自己记着的东西。
