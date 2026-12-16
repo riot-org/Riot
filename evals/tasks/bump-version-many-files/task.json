@@ -1,0 +1,5 @@
+{
+  "prompt": "把版本号从 1.4.2 统一升到 1.5.0：pkg/ 下每个模块的 VERSION 常量、README.md 里写的版本都要改；再在 CHANGELOG.md 最上面（1.4.2 那条之前）加一条 1.5.0 的记录，内容写「统一版本号」。",
+  "check": "python3 -m unittest -q test_check",
+  "timeout": 300
+}

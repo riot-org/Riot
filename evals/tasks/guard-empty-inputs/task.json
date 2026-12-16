@@ -1,0 +1,5 @@
+{
+  "prompt": "metrics.py 里的 6 个函数（mean、median、spread、variance、first_last、top）在传入空列表时都要抛出 ValueError(\"empty input\")，分别加在每个函数开头。其他行为不变。",
+  "check": "python3 -m unittest -q test_check",
+  "timeout": 300
+}
