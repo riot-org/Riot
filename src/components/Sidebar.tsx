@@ -17,7 +17,6 @@ import {
   BranchIcon,
   ClockIcon,
   DotsIcon,
-  FolderIcon,
   GearIcon,
   PlusIcon,
   SidebarToggleIcon,
@@ -517,7 +516,6 @@ function ProjectGroup(
           title={gone ? t("app.project.titleGone", { root }) : root}
           onClick={onToggle}
         >
-          <FolderIcon />
           <span className="project-name">{name}</span>
           {gone ? (
             <span className="project-gone" title={t("app.project.dirGone")}>
