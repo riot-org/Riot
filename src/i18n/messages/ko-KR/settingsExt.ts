@@ -82,12 +82,12 @@ export default {
   "settings.commands.empty.title": "아직 명령이 없습니다",
   "settings.commands.empty.hint": "위 폴더에 {ext} 파일을 넣으면 됩니다:",
   "settings.commands.example": "# review.md\n현재 변경 사항을 검토해 주세요. 중점: $ARGUMENTS",
-  "settings.commands.skill": "Skill",
-  "settings.commands.skillTier": "{tier} Skill",
+  "settings.commands.skillsNote": "스킬 {count}개도 {slash}로 호출할 수 있습니다. {skills}에서 확인하세요.",
+  "settings.commands.skillsNote.link": "스킬 페이지",
 
   "settings.hooks.howTo.short": "스크립트는 stdin으로 이벤트 JSON을 받고 도구 호출을 막을 수 있습니다.",
   "settings.hooks.howTo.desc":
-    "스크립트는 stdin으로 이벤트 JSON 한 줄을 받습니다. {block}(stderr는 모델에 표시됨), exit 0이면 stdout이 추가 컨텍스트로 들어갑니다. 이벤트는 PreToolUse / PostToolUse / Stop / UserPromptSubmit이며, matcher는 도구 이름, {alt}, 정규식을 지원합니다.",
+    "스크립트는 stdin으로 이벤트 JSON 한 줄을 받습니다. {block}(stderr는 모델에 표시됨), exit 0이면 stdout이 추가 컨텍스트로 들어갑니다. 이벤트는 PreToolUse / PostToolUse / Stop / UserPromptSubmit / SessionStart / SessionEnd이며, matcher는 도구 이름, {alt}, 정규식을 지원합니다.",
   "settings.hooks.howTo.block": "exit 2는 이번 호출을 차단합니다",
   "settings.hooks.global": "전역 hooks",
   "settings.hooks.project": "프로젝트 hooks",

@@ -83,12 +83,12 @@ export default {
   "settings.commands.empty.title": "还没有命令",
   "settings.commands.empty.hint": "在上面的目录里放一个 {ext} 文件就有了：",
   "settings.commands.example": "# review.md\n帮我审查当前改动，重点看：$ARGUMENTS",
-  "settings.commands.skill": "技能",
-  "settings.commands.skillTier": "{tier}技能",
+  "settings.commands.skillsNote": "另有 {count} 个技能也能用 {slash} 调用，见{skills}。",
+  "settings.commands.skillsNote.link": "技能页",
 
   "settings.hooks.howTo.short": "脚本从 stdin 收事件 JSON，可以拦下工具调用。",
   "settings.hooks.howTo.desc":
-    "脚本从 stdin 收一行事件 JSON：{block}这次调用（stderr 给模型看），exit 0 的 stdout 作为补充上下文。事件有 PreToolUse / PostToolUse / Stop / UserPromptSubmit，matcher 支持工具名、{alt} 和正则。",
+    "脚本从 stdin 收一行事件 JSON：{block}这次调用（stderr 给模型看），exit 0 的 stdout 作为补充上下文。事件有 PreToolUse / PostToolUse / Stop / UserPromptSubmit / SessionStart / SessionEnd，matcher 支持工具名、{alt} 和正则。",
   "settings.hooks.howTo.block": "exit 2 拦下",
   "settings.hooks.global": "全局 hooks",
   "settings.hooks.project": "项目 hooks",

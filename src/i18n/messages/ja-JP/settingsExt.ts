@@ -82,12 +82,12 @@ export default {
   "settings.commands.empty.title": "コマンドはまだありません",
   "settings.commands.empty.hint": "上のフォルダに {ext} ファイルを置くだけで使えます：",
   "settings.commands.example": "# review.md\n現在の変更をレビューしてください。重点：$ARGUMENTS",
-  "settings.commands.skill": "Skill",
-  "settings.commands.skillTier": "{tier} Skill",
+  "settings.commands.skillsNote": "ほかに {count} 個のスキルも {slash} で呼び出せます。{skills}を参照してください。",
+  "settings.commands.skillsNote.link": "スキルページ",
 
   "settings.hooks.howTo.short": "スクリプトは stdin でイベント JSON を受け取り、ツール呼び出しを止められます。",
   "settings.hooks.howTo.desc":
-    "スクリプトは stdin からイベント JSON を 1 行受け取ります。{block}するとこの呼び出しは止まり（stderr はモデルに表示）、exit 0 なら stdout が追加コンテキストになります。イベントは PreToolUse / PostToolUse / Stop / UserPromptSubmit で、matcher にはツール名、{alt}、正規表現が使えます。",
+    "スクリプトは stdin からイベント JSON を 1 行受け取ります。{block}するとこの呼び出しは止まり（stderr はモデルに表示）、exit 0 なら stdout が追加コンテキストになります。イベントは PreToolUse / PostToolUse / Stop / UserPromptSubmit / SessionStart / SessionEnd で、matcher にはツール名、{alt}、正規表現が使えます。",
   "settings.hooks.howTo.block": "exit 2 でブロック",
   "settings.hooks.global": "グローバル hooks",
   "settings.hooks.project": "プロジェクト hooks",

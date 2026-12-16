@@ -82,12 +82,12 @@ export default {
   "settings.commands.empty.title": "還沒有指令",
   "settings.commands.empty.hint": "在上面的目錄裡放一個 {ext} 檔案就有了：",
   "settings.commands.example": "# review.md\n幫我審查目前的變更，重點看：$ARGUMENTS",
-  "settings.commands.skill": "技能",
-  "settings.commands.skillTier": "{tier}技能",
+  "settings.commands.skillsNote": "另有 {count} 個技能也能用 {slash} 呼叫，見{skills}。",
+  "settings.commands.skillsNote.link": "技能頁",
 
   "settings.hooks.howTo.short": "腳本從 stdin 收事件 JSON，可以攔下工具呼叫。",
   "settings.hooks.howTo.desc":
-    "指令碼從 stdin 收一行事件 JSON：{block}這次呼叫（stderr 給模型看），exit 0 的 stdout 作為補充上下文。事件有 PreToolUse / PostToolUse / Stop / UserPromptSubmit，matcher 支援工具名稱、{alt} 和正規表示式。",
+    "指令碼從 stdin 收一行事件 JSON：{block}這次呼叫（stderr 給模型看），exit 0 的 stdout 作為補充上下文。事件有 PreToolUse / PostToolUse / Stop / UserPromptSubmit / SessionStart / SessionEnd，matcher 支援工具名稱、{alt} 和正規表示式。",
   "settings.hooks.howTo.block": "exit 2 攔下",
   "settings.hooks.global": "全域 hooks",
   "settings.hooks.project": "專案 hooks",

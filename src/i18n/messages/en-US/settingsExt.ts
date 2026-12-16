@@ -85,12 +85,12 @@ export default {
   "settings.commands.empty.title": "No commands yet",
   "settings.commands.empty.hint": "Drop a {ext} file into one of the directories above:",
   "settings.commands.example": "# review.md\nReview my current changes, focusing on: $ARGUMENTS",
-  "settings.commands.skill": "Skill",
-  "settings.commands.skillTier": "{tier} skill",
+  "settings.commands.skillsNote": "Skills can also be invoked with {slash} ({count} available). See {skills}.",
+  "settings.commands.skillsNote.link": "Skills",
 
   "settings.hooks.howTo.short": "Scripts receive event JSON on stdin and can block tool calls.",
   "settings.hooks.howTo.desc":
-    "The script receives one line of event JSON on stdin. {block} the call (stderr is shown to the model); on exit 0, stdout is added as extra context. Events are PreToolUse / PostToolUse / Stop / UserPromptSubmit; matcher accepts a tool name, {alt} or a regex.",
+    "The script receives one line of event JSON on stdin. {block} the call (stderr is shown to the model); on exit 0, stdout is added as extra context. Events are PreToolUse / PostToolUse / Stop / UserPromptSubmit / SessionStart / SessionEnd; matcher accepts a tool name, {alt} or a regex.",
   "settings.hooks.howTo.block": "Exit 2 blocks",
   "settings.hooks.global": "Global hooks",
   "settings.hooks.project": "Project hooks",

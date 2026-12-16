@@ -7,16 +7,11 @@ import {
   revealInFinder,
   skillsList,
 } from "../../bridge";
-import { type MessageKey, useT } from "../../i18n";
+import { useT } from "../../i18n";
+import { ExtItem, ExtSourceList } from "./ExtSourceList";
+import { groupBySource, tierOf } from "./extSources";
 import { Card, CardBlock, Group, Row } from "./layout";
 import { RefreshButton } from "./shared";
-
-const SOURCE_TIER: Record<SkillInfo["source"], MessageKey> = {
-  builtin: "settings.ext.tier.builtin",
-  project: "settings.ext.tier.project",
-  plugin: "settings.ext.tier.plugin",
-  global: "settings.ext.tier.global",
-};
 
 /**
  * 技能清单（只读）。技能就是磁盘上的 SKILL.md，编辑器比表单好用 ——
@@ -26,15 +21,6 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
   const { t, tx } = useT();
   const [skills, setSkills] = useState<SkillInfo[] | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-
-  const toggle = (key: string) =>
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
   const configDir = status.configPath.replace(/\/[^/]*$/, "");
   const globalDir = `${configDir}/skills`;
 
@@ -110,51 +96,19 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
             <pre className="skill-example">{t("settings.skills.example")}</pre>
           </div>
         ) : (
-          <ul className="skill-list">
-            {skills.map((s) => {
-              const key = s.path || `builtin-${s.name}`;
-              const isOpen = expanded.has(key);
-              const head = (
-                <div className="skill-item-head">
-                  <span className="skill-name">{s.name}</span>
-                  <span className="skill-source">
-                    {s.source === "plugin" && s.plugin
-                      ? t("settings.ext.tier.pluginNamed", { plugin: s.plugin })
-                      : t(SOURCE_TIER[s.source])}
-                  </span>
-                </div>
-              );
-              if (s.error) {
-                return (
-                  <li key={key} className="skill-item bad">
-                    {head}
-                    <p className="form-error" style={{ margin: "3px 0 0" }}>
-                      {renderUiError(s.error)}
-                    </p>
-                  </li>
-                );
-              }
-              return (
-                <li key={key} className="skill-item">
-                  {s.description ? (
-                    <button
-                      type="button"
-                      className="skill-item-btn"
-                      aria-expanded={isOpen}
-                      onClick={() => toggle(key)}
-                    >
-                      {head}
-                      <p className={isOpen ? "skill-desc" : "skill-desc clamped"}>
-                        {s.description}
-                      </p>
-                    </button>
-                  ) : (
-                    head
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          <ExtSourceList
+            list="skills"
+            groups={groupBySource(skills, (s) => tierOf(s.source, s.plugin))}
+            itemKey={(s) => s.path || `builtin-${s.name}`}
+            peekName={(s) => s.name}
+            renderItem={(s) => (
+              <ExtItem
+                name={s.name}
+                desc={s.description}
+                error={s.error ? renderUiError(s.error) : undefined}
+              />
+            )}
+          />
         )}
       </Group>
     </>

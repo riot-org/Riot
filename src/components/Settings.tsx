@@ -332,7 +332,11 @@ export function Settings({
                 <SkillsPane status={status} activeRoot={activeRoot ?? null} />
               ) : null}
               {tab === "commands" ? (
-                <CommandsPane status={status} activeRoot={activeRoot ?? null} />
+                <CommandsPane
+                  status={status}
+                  activeRoot={activeRoot ?? null}
+                  onOpenSkills={() => guarded(() => setTab("skills"))}
+                />
               ) : null}
               {tab === "hooks" ? (
                 <HooksPane status={status} activeRoot={activeRoot ?? null} />

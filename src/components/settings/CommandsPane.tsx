@@ -6,37 +6,30 @@ import {
   revealInFinder,
   slashCommands,
 } from "../../bridge";
-import { type MessageKey, useT } from "../../i18n";
+import { useT } from "../../i18n";
+import { ExtItem, ExtSourceList } from "./ExtSourceList";
+import { commandSource, groupBySource } from "./extSources";
 import { Card, CardBlock, Group, Row } from "./layout";
 import { RefreshButton } from "./shared";
 
-/** 技能在命令页的层级前缀。和 Skills 页用同一套词。 */
-const SKILL_TIER: Record<string, MessageKey> = {
-  builtin: "settings.ext.tier.builtin",
-  plugin: "settings.ext.tier.plugin",
-  global: "settings.ext.tier.global",
-  project: "settings.ext.tier.project",
-};
-
-/** 「内置技能」「项目技能」…；层级不认识就只写「技能」。 */
-function skillSourceLabel(source: string | undefined, t: ReturnType<typeof useT>["t"]): string {
-  const tier = SKILL_TIER[source ?? ""];
-  return tier ? t("settings.commands.skillTier", { tier: t(tier) }) : t("settings.commands.skill");
-}
-
-export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; activeRoot: string | null }) {
+export function CommandsPane({
+  status,
+  activeRoot,
+  onOpenSkills,
+}: {
+  status: ConfigStatus;
+  activeRoot: string | null;
+  /** 跳到技能页。 */
+  onOpenSkills: () => void;
+}) {
   const { t, tx } = useT();
   const [commands, setCommands] = useState<SlashCommand[] | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-
-  const toggle = (name: string) =>
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
+  // 技能也能敲 /名字 调用，宿主的清单里带着它们（输入框的 / 菜单要用）。
+  // 这页只列命令：技能在技能页已经有一份，这里再列一遍就成了两页重复，
+  // 只在底下说一句有几个、去哪看。
+  const own = commands?.filter((c) => c.source !== "skill") ?? null;
+  const skillCount = commands ? commands.length - (own?.length ?? 0) : 0;
   const configDir = status.configPath.replace(/\/[^/]*$/, "");
 
   const refresh = async (): Promise<boolean> => {
@@ -101,7 +94,7 @@ export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; act
             </p>
             <button onClick={() => void refresh()}>{t("common.retry")}</button>
           </div>
-        ) : commands === null ? (
+        ) : own === null ? (
           <Card>
             <CardBlock>
               <p className="hint" style={{ margin: 0 }}>
@@ -109,58 +102,40 @@ export function CommandsPane({ status, activeRoot }: { status: ConfigStatus; act
               </p>
             </CardBlock>
           </Card>
-        ) : commands.length === 0 ? (
+        ) : own.length === 0 ? (
           <div className="empty-state">
             <p className="empty-title">{t("settings.commands.empty.title")}</p>
             <p className="hint">{tx("settings.commands.empty.hint", { ext: <code>.md</code> })}</p>
             <pre className="skill-example">{t("settings.commands.example")}</pre>
           </div>
         ) : (
-          <ul className="skill-list">
-            {commands.map((c) => {
-              const isOpen = expanded.has(c.name);
-              const head = (
-                <div className="skill-item-head">
-                  <span className="skill-name">/{c.name}</span>
-                  {c.argumentHint ? <code className="hook-matcher">{c.argumentHint}</code> : null}
-                  {/* 技能带上自己的层级 —— 只写「技能」的话，同一个
-                      extend-riot 在 Skills 页是「内置」、这里是「技能」，
-                      同一个东西两套说法。 */}
-                  <span className="skill-source">
-                    {c.source === "builtin"
-                      ? t("settings.ext.tier.builtin")
-                      : c.source === "skill"
-                        ? skillSourceLabel(c.skillSource, t)
-                        : c.source === "plugin"
-                          ? t("settings.ext.tier.pluginNamed", { plugin: c.plugin ?? "" })
-                          : c.source === "project"
-                            ? t("settings.ext.tier.project")
-                            : t("settings.ext.tier.global")}
-                  </span>
-                </div>
-              );
-              return (
-                <li key={c.name} className="skill-item">
-                  {c.description ? (
-                    <button
-                      type="button"
-                      className="skill-item-btn"
-                      aria-expanded={isOpen}
-                      onClick={() => toggle(c.name)}
-                    >
-                      {head}
-                      <p className={isOpen ? "skill-desc" : "skill-desc clamped"}>
-                        {c.description}
-                      </p>
-                    </button>
-                  ) : (
-                    head
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          <ExtSourceList
+            list="commands"
+            groups={groupBySource(own, commandSource)}
+            itemKey={(c) => c.name}
+            peekName={(c) => `/${c.name}`}
+            renderItem={(c) => (
+              <ExtItem
+                name={`/${c.name}`}
+                tags={c.argumentHint ? <code className="hook-matcher">{c.argumentHint}</code> : undefined}
+                desc={c.description}
+              />
+            )}
+          />
         )}
+        {skillCount > 0 ? (
+          <p className="hint ext-list-note">
+            {tx("settings.commands.skillsNote", {
+              count: skillCount,
+              slash: <code>/</code>,
+              skills: (
+                <button type="button" className="link-button" onClick={onOpenSkills}>
+                  {t("settings.commands.skillsNote.link")}
+                </button>
+              ),
+            })}
+          </p>
+        ) : null}
       </Group>
     </>
   );

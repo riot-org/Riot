@@ -8,6 +8,8 @@ import {
   revealInFinder,
 } from "../../bridge";
 import { type MessageKey, useT } from "../../i18n";
+import { ExtItem, ExtSourceList } from "./ExtSourceList";
+import { groupBySource, tierOf } from "./extSources";
 import { Card, CardBlock, Group, Row } from "./layout";
 import { RefreshButton } from "./shared";
 
@@ -101,47 +103,41 @@ export function HooksPane({ status, activeRoot }: { status: ConfigStatus; active
 }`}</pre>
           </div>
         ) : (
-          <ul className="skill-list">
-            {hooks.map((h, i) => {
+          <ExtSourceList
+            list="hooks"
+            groups={groupBySource(hooks, (h) => tierOf(h.source, h.plugin))}
+            itemKey={(h, i) => `${h.event}-${h.command}-${i}`}
+            peekName={(h) => (h.matcher ? `${h.event}(${h.matcher})` : h.event)}
+            renderItem={(h) => {
               const hintKey = HOOK_EVENT_HINT[h.event];
               return (
-                <li
-                  key={`${h.event}-${h.command}-${i}`}
-                  className={h.error ? "skill-item bad" : "skill-item"}
-                >
-                  <div className="skill-item-head">
-                    <span className="skill-name">{h.error ? t("settings.hooks.broken") : h.event}</span>
-                    {h.matcher ? <code className="hook-matcher">{h.matcher}</code> : null}
-                    {h.untrusted ? (
-                      <span className="skill-source" title={t("settings.hooks.untrusted.hint")}>
-                        {t("settings.hooks.untrusted")}
-                      </span>
-                    ) : null}
-                    <span className="skill-source">
-                      {h.source === "plugin"
-                        ? t("settings.ext.tier.pluginNamed", { plugin: h.plugin ?? "" })
-                        : h.source === "project"
-                          ? t("settings.ext.tier.project")
-                          : t("settings.ext.tier.global")}
-                    </span>
-                  </div>
-                  <p className={h.error ? "form-error" : "hint"} style={{ margin: "2px 0 0" }}>
-                    {h.error
+                <ExtItem
+                  name={h.error ? t("settings.hooks.broken") : h.event}
+                  tags={
+                    <>
+                      {h.matcher ? <code className="hook-matcher">{h.matcher}</code> : null}
+                      {h.untrusted ? (
+                        <span className="skill-source" title={t("settings.hooks.untrusted.hint")}>
+                          {t("settings.hooks.untrusted")}
+                        </span>
+                      ) : null}
+                    </>
+                  }
+                  mono
+                  desc={h.command}
+                  detail={t("settings.hooks.eventHint", {
+                    hint: hintKey ? t(hintKey) : "",
+                    timeout: h.timeoutSecs,
+                  })}
+                  error={
+                    h.error
                       ? t("settings.hooks.commandError", { command: h.command, error: renderUiError(h.error) })
-                      : h.command}
-                  </p>
-                  {!h.error ? (
-                    <p className="hint" style={{ margin: "2px 0 0" }}>
-                      {t("settings.hooks.eventHint", {
-                        hint: hintKey ? t(hintKey) : "",
-                        timeout: h.timeoutSecs,
-                      })}
-                    </p>
-                  ) : null}
-                </li>
+                      : undefined
+                  }
+                />
               );
-            })}
-          </ul>
+            }}
+          />
         )}
       </Group>
     </>
