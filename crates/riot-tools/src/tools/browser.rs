@@ -54,6 +54,7 @@ use super::names::{
     BROWSER_HOVER, BROWSER_INTERCEPT, BROWSER_KEY, BROWSER_NAVIGATE, BROWSER_NETWORK, BROWSER_PERF,
     BROWSER_READ_TAB, BROWSER_REPLAY, BROWSER_REPORT, BROWSER_SCREENSHOT, BROWSER_SCROLL,
     BROWSER_SECRETS, BROWSER_SELECT, BROWSER_SET_COOKIE, BROWSER_SNAPSHOT, BROWSER_SOURCE_OF,
+    BROWSER_STEPS,
     BROWSER_TABS, BROWSER_TYPE, BROWSER_UPLOAD, BROWSER_VIEW, BROWSER_WAIT_FOR, SHOW_BROWSER,
     WEB_FETCH,
 };
@@ -73,8 +74,9 @@ pub const DEFER_SUMMARY: &str = "drive the built-in browser. Open a page (includ
      probes. Load these whenever the task involves a live page, a running dev server, \
      visual checks, or rendering HTML/SVG to images or frames — never launch system \
      Chrome (`Google Chrome.app --headless`) or shell screen-capture commands as a substitute. \
-     Start with \
-     BrowserNavigate and BrowserSnapshot.";
+     Start with BrowserNavigate (pass `observe` to get the page structure back in the same \
+     call). When you already know the next few actions, send them together with \
+     BrowserSteps — one call instead of one per action.";
 
 /// 导航的入参。
 ///
@@ -91,6 +93,13 @@ struct NavigateInput {
     /// true（会打开浏览器面板）；只是你自己查数据、渲染、截图、验证时填
     /// false（用户看不到，本轮结束后关闭）。
     show: bool,
+    /// 页面加载完后再等这个条件成立（SPA 的内容晚于 load 渲染时用）。
+    #[serde(default)]
+    then_wait: Option<ThenWait>,
+    /// 打开后顺带回看页面，省一次单独的快照调用：`"snapshot"` 附页面结构、
+    /// `"view"` 附带编号框的视口截图，默认只回一句结果。
+    #[serde(default)]
+    observe: Option<String>,
 }
 
 /// 不需要参数的工具共用。
@@ -141,6 +150,10 @@ impl Tool for BrowserNavigate {
              - After navigating: {BROWSER_SNAPSHOT} for structure, {BROWSER_SCREENSHOT} \
              for what it looks like, {BROWSER_CONSOLE} for errors, \
              {BROWSER_CLICK} / {BROWSER_TYPE} to drive it.\n\
+             - When you will interact with the page next, pass `observe` (\"snapshot\" \
+             for structure, \"view\" for a boxed screenshot) to get it back in this same \
+             call instead of a separate {BROWSER_SNAPSHOT}. Add `then_wait` when the \
+             content renders after load (single-page apps).\n\
              - Use it to verify front-end work you just changed, instead of asking the \
              user whether it looks right.\n\
              - To go back, forward, or reload a page you already visited, use \
@@ -242,13 +255,17 @@ impl Tool for BrowserNavigate {
         if let Err(e) = ctx.browser.navigate(u.as_str()).await {
             return ToolOutcome::failed(unavailable_hint(&e));
         }
-        if !show {
-            return ToolOutcome::ok_text(format!("已打开 {u}。用户看不到这一页，本轮结束后关闭。"));
-        }
-        // 同 ShowBrowser：面板等前端收到这条结果才打开，轮次可能先一步结束，
-        // 这里先把页占住。失败无所谓 —— 刚导航成功，浏览器是活的。
-        let _ = ctx.browser.browse(Nav::KeepTab).await;
-        ToolOutcome::ok_text(format!("已打开 {u}，浏览器面板已展示给用户。"))
+        let msg = if show {
+            // 同 ShowBrowser：面板等前端收到这条结果才打开，轮次可能先一步结束，
+            // 这里先把页占住。失败无所谓 —— 刚导航成功，浏览器是活的。
+            let _ = ctx.browser.browse(Nav::KeepTab).await;
+            format!("已打开 {u}，浏览器面板已展示给用户。")
+        } else {
+            format!("已打开 {u}。用户看不到这一页，本轮结束后关闭。")
+        };
+        // 打开之后几乎总要先看一眼页面结构才能动手；`observe` 把那一次快照
+        // 并进这里，和点击、输入的收尾走同一条路。
+        finish_interaction(&ctx, &input, msg).await
     }
 }
 
@@ -269,6 +286,11 @@ impl Tool for BrowserSnapshot {
              \n\
              - The `[n]` at the start of each line is the element ref that \
              {BROWSER_CLICK} / {BROWSER_TYPE} take as a target.\n\
+             - Lines are in page order and carry state: `(checked)` / `(unchecked)`, \
+             `(selected)`, `(expanded)` / `(collapsed)`, `(disabled)`, `(focused)`. \
+             Unnamed elements show their text (`LabelText \"Buy milk\"`). Read the \
+             outcome of an action from here — do not run {BROWSER_EVALUATE} just to check \
+             what is ticked or listed. What the user typed into inputs is not shown.\n\
              - Refs go stale as soon as the page changes (navigation, a script rewriting \
              the DOM). Take a fresh snapshot rather than reusing old numbers.\n\
              - ALWAYS prefer this over {BROWSER_SCREENSHOT} to find out what is on a \
@@ -1521,6 +1543,9 @@ impl Tool for BrowserClick {
              - To fill a field use {BROWSER_TYPE}, for a `<select>` use \
              {BROWSER_SELECT}, and for a whole form use {BROWSER_FILL_FORM} — clicking \
              each field first is wasted round trips.\n\
+             - When you already know the next few actions (open a menu, then pick an \
+             item; close a dialog, then click on), send them together with \
+             {BROWSER_STEPS} — one call instead of one per action.\n\
              - NEVER simulate a click through {BROWSER_EVALUATE} (`el.click()`). It \
              skips the real event sequence, so hover state, focus and framework \
              handlers behave differently from a user's click."
@@ -2089,6 +2114,574 @@ impl BrowserFillForm {
 
         finish_interaction(ctx, input, msg).await
     }
+}
+
+// ── 多步动作 ──────────────────────────────────────────
+//
+// 一次调用按顺序做好几步（点开菜单 → 点选项，填框 → 点按钮，关掉弹窗 → 继续）。
+//
+// 为什么要它：浏览器里每个动作本身只要几十到几百毫秒，慢的是模型 —— 一个动作
+// 一次工具调用，就是一次带着整段会话的完整请求，几秒起步。模型其实常常已经
+// 知道接下来三四步要点哪儿，只是一次只能交一步。这个工具让它一次交完。
+
+/// 一次最多几步。
+///
+/// 再多的话后面几步多半指向前面动作还没渲染出来的东西，与其让它在第 15 步
+/// 失败，不如逼模型在中途看一眼页面。
+const MAX_STEPS: usize = 12;
+
+/// 一步做什么。字段沿用对应的单步工具，模型已经会用的写法照搬过来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum StepAction {
+    /// 同 BrowserClick。
+    Click,
+    /// 同 BrowserType。
+    Type,
+    /// 同 BrowserKey。
+    Key,
+    /// 同 BrowserSelect。
+    Select,
+    /// 同 BrowserHover。
+    Hover,
+    /// 同 BrowserScroll。
+    Scroll,
+    /// 同 BrowserWaitFor。
+    Wait,
+}
+
+impl StepAction {
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "click" => Self::Click,
+            "type" => Self::Type,
+            "key" => Self::Key,
+            "select" => Self::Select,
+            "hover" => Self::Hover,
+            "scroll" => Self::Scroll,
+            "wait" => Self::Wait,
+            _ => return None,
+        })
+    }
+
+    /// 这一步相当于哪个单步工具。用户给那个工具写的禁止 / 询问规则，
+    /// 在这里一样生效。
+    fn tool(self) -> &'static str {
+        match self {
+            Self::Click => BROWSER_CLICK,
+            Self::Type => BROWSER_TYPE,
+            Self::Key => BROWSER_KEY,
+            Self::Select => BROWSER_SELECT,
+            Self::Hover => BROWSER_HOVER,
+            Self::Scroll => BROWSER_SCROLL,
+            Self::Wait => BROWSER_WAIT_FOR,
+        }
+    }
+}
+
+/// 一步的入参：`action` 加上对应单步工具的字段，用不到的不填。
+///
+/// 摊平成一个对象而不是按 action 分成几种形状：带 oneOf 的 schema 有的模型
+/// 服务不认。
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct StepInput {
+    /// 这一步做什么：click / type / key / select / hover / scroll / wait。
+    action: StepAction,
+    /// click / type / select / hover：元素编号，即 BrowserSnapshot 行首的 [n]。
+    #[serde(default)]
+    r#ref: Option<u32>,
+    /// click / type / select / hover：目标的 CSS 选择器。
+    /// wait：等这个选择器匹配到元素（出现）。
+    #[serde(default)]
+    selector: Option<String>,
+    /// click / select / hover：目标的可见文本。
+    /// type：要输入的内容（替换框里原有的）。
+    /// wait：等页面出现这段文本。
+    #[serde(default)]
+    text: Option<String>,
+    /// type：输入框附近的可见文本（占位符、标签），用来定位输入框。
+    #[serde(default)]
+    target_text: Option<String>,
+    /// click：双击。
+    #[serde(default)]
+    double: bool,
+    /// click：右键。
+    #[serde(default)]
+    right: bool,
+    /// type：输入完按回车。
+    #[serde(default)]
+    submit: bool,
+    /// key：要按的键或组合键，如 `Enter`、`Escape`、`Control+a`。
+    #[serde(default)]
+    key: Option<String>,
+    /// select：要选的 option 值。
+    #[serde(default)]
+    value: Option<String>,
+    /// scroll：垂直滚动距离（CSS 像素），正数向下。
+    #[serde(default)]
+    delta_y: Option<f64>,
+    /// wait：等这个选择器不再匹配（消失）。
+    #[serde(default)]
+    selector_gone: Option<String>,
+    /// wait：等当前地址包含这个子串。
+    #[serde(default)]
+    url_contains: Option<String>,
+    /// wait：等网络空闲。
+    #[serde(default)]
+    network_idle: bool,
+    /// wait：最多等多少毫秒。默认 10000。
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+/// 多步动作的入参。
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct StepsInput {
+    /// 要做的动作，按顺序执行，遇到第一个失败就停。
+    steps: Vec<StepInput>,
+    /// 全部做完后等这个条件成立再返回。
+    #[serde(default)]
+    then_wait: Option<ThenWait>,
+    /// 全部做完后顺带回看页面：`"snapshot"` 附页面结构、`"view"` 附带编号框
+    /// 的视口截图。中途失败时只要给了它，就附一份当前页面结构。
+    #[serde(default)]
+    observe: Option<String>,
+}
+
+/// 解析好的一步。
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Click { target: Target, double: bool, right: bool },
+    Type { target: Target, text: String, submit: bool },
+    Key(String),
+    Select { target: Target, value: String },
+    Hover(Target),
+    Scroll(f64),
+    Wait { cond: WaitCondition, timeout_ms: u64 },
+}
+
+impl Step {
+    /// 解析一步。错误是给模型看的半句话，调用方加上"第几步"。
+    fn parse(v: &serde_json::Value) -> Result<(StepAction, Self), String> {
+        let action = v
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .and_then(StepAction::parse)
+            .ok_or("action 要是 click / type / key / select / hover / scroll / wait 之一")?;
+        let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool) == Some(true);
+        let text = |k: &str| v.get(k).and_then(serde_json::Value::as_str);
+        let need_target = || {
+            target_from_input(v).ok_or("要指定元素：给 ref、selector 或 text 之一")
+        };
+        let step = match action {
+            StepAction::Click => Step::Click {
+                target: need_target()?,
+                double: flag("double"),
+                right: flag("right"),
+            },
+            StepAction::Type => Step::Type {
+                target: type_target(v).ok_or("要填哪个输入框：给 ref、selector 或 target_text 之一")?,
+                text: text("text").ok_or("缺少要输入的 text")?.to_owned(),
+                submit: flag("submit"),
+            },
+            StepAction::Key => match text("key").map(str::trim) {
+                Some(k) if !k.is_empty() => Step::Key(k.to_owned()),
+                _ => return Err("缺少要按的 key".into()),
+            },
+            StepAction::Select => Step::Select {
+                target: need_target()?,
+                value: text("value").ok_or("缺少要选的 value")?.to_owned(),
+            },
+            StepAction::Hover => Step::Hover(need_target()?),
+            StepAction::Scroll => match v.get("delta_y").and_then(serde_json::Value::as_f64) {
+                Some(d) if d.is_finite() && d != 0.0 => Step::Scroll(d),
+                _ => return Err("scroll 要给一个不为 0 的 delta_y".into()),
+            },
+            StepAction::Wait => Step::Wait {
+                cond: wait_condition(v).ok_or(
+                    "wait 要给一个条件：selector / selector_gone / text / url_contains / network_idle",
+                )?,
+                // 和 BrowserWaitFor 同一个默认值和上限。
+                timeout_ms: v
+                    .get("timeout_ms")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(10_000)
+                    .min(120_000),
+            },
+        };
+        Ok((action, step))
+    }
+
+    /// 失败时说"第 k 步（…）失败"里括号中的那半句。
+    fn describe(&self) -> String {
+        match self {
+            Step::Click { target, double: true, .. } => format!("双击{}", target.describe()),
+            Step::Click { target, right: true, .. } => format!("右键点{}", target.describe()),
+            Step::Click { target, .. } => format!("点击{}", target.describe()),
+            Step::Type { target, .. } => format!("在{}输入", target.describe()),
+            Step::Key(k) => format!("按 {k}"),
+            Step::Select { target, value } => format!("在{}选 {value}", target.describe()),
+            Step::Hover(target) => format!("悬停到{}", target.describe()),
+            Step::Scroll(dy) => format!("滚动 {dy:.0}px"),
+            Step::Wait { .. } => "等待条件".to_owned(),
+        }
+    }
+}
+
+/// 读出全部步骤。任何一步不合法都整体拒绝 —— 页面一下都不动。
+fn parse_steps(input: &serde_json::Value) -> Result<Vec<(StepAction, Step)>, String> {
+    let steps = input
+        .get("steps")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("缺少 steps。")?;
+    if steps.is_empty() {
+        return Err("steps 不能为空。".into());
+    }
+    if steps.len() > MAX_STEPS {
+        return Err(format!(
+            "一次最多 {MAX_STEPS} 步，这里有 {} 步。先做前面几步，看过页面再接着来。",
+            steps.len()
+        ));
+    }
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| Step::parse(s).map_err(|e| format!("第 {} 步：{e}。", i + 1)))
+        .collect()
+}
+
+/// 各个 type 步要输入的文本（检查 `${env:…}` 用）。
+fn steps_typed_texts(input: &serde_json::Value) -> Vec<&str> {
+    input
+        .get("steps")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|s| s.get("action").and_then(serde_json::Value::as_str) == Some("type"))
+        .filter_map(|s| s.get("text").and_then(serde_json::Value::as_str))
+        .collect()
+}
+
+/// type 步里引用到的变量名，去重。
+fn steps_env_refs(input: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for t in steps_typed_texts(input) {
+        for n in riot_protocol::secret::env_ref_names_raw(t) {
+            if !names.iter().any(|x| x == n) {
+                names.push(n.to_owned());
+            }
+        }
+    }
+    names
+}
+
+pub struct BrowserSteps;
+
+#[async_trait::async_trait]
+impl Tool for BrowserSteps {
+    fn name(&self) -> &'static str {
+        BROWSER_STEPS
+    }
+
+    fn prompt(&self, _ctx: &PromptContext) -> String {
+        format!(
+            "Runs several page actions in order, in one call: click, type, key, select, \
+             hover, scroll, wait. Every tool call is a full round trip to you that takes \
+             seconds, while a page action takes milliseconds — so whenever you already know \
+             the next few actions (open a menu and pick an item, fill a field and press a \
+             button, close a dialog and carry on), send them together here instead of one \
+             call each.\n\
+             \n\
+             - Each entry in `steps` is an `action` plus the fields of the matching \
+             single-action tool: click → `ref` / `selector` / `text` (+ `double`, `right`); \
+             type → `ref` / `selector` / `target_text`, `text`, `submit`; key → `key`; \
+             select → target + `value`; hover → target; scroll → `delta_y`; wait → one of \
+             `selector` / `selector_gone` / `text` / `url_contains` / `network_idle` \
+             (+ `timeout_ms`).\n\
+             - Steps run strictly in order and stop at the first failure. The result says \
+             which step failed, which were done and which were not run. Continue from the \
+             failed step; NEVER re-send the steps that were done — that can submit twice.\n\
+             - `ref` numbers come from the last {BROWSER_SNAPSHOT}. A step that changes the \
+             page (a navigation, a dialog closing, a list re-rendering) can make later refs \
+             stale. After such a step, target the rest by `selector` or `text`, put a `wait` \
+             step in between, or end the batch there and look first.\n\
+             - `then_wait` and `observe` apply once, after the last step. Pass `observe` to \
+             see the outcome without another call; if a step fails, a fresh page structure \
+             is attached as well so you can carry on right away.\n\
+             - At most {MAX_STEPS} steps. Opening a new URL is not a step: that is \
+             {BROWSER_NAVIGATE}.\n\
+             {ENV_FILL_PROMPT}"
+        )
+    }
+
+    fn input_schema(&self) -> schemars::Schema {
+        schemars::schema_for!(StepsInput)
+    }
+
+    fn describe(&self, input: &serde_json::Value) -> UiText {
+        let n = input
+            .get("steps")
+            .and_then(|v| v.as_array())
+            .map_or(0, Vec::len);
+        ui_text!("tools.browser.steps", count = n)
+    }
+
+    fn is_read_only(&self, _input: &serde_json::Value) -> bool {
+        false
+    }
+
+    async fn validate_input(
+        &self,
+        input: &serde_json::Value,
+        ctx: &ToolContext,
+    ) -> Result<(), ValidationError> {
+        parse_steps(input).map_err(ValidationError::rejected)?;
+        for t in steps_typed_texts(input) {
+            check_ref_names(t)?;
+        }
+        precheck_page(ctx, &steps_env_refs(input)).await
+    }
+
+    fn check_permissions(
+        &self,
+        input: &serde_json::Value,
+        ctx: &PermissionContext,
+    ) -> PermissionResult {
+        let names = steps_env_refs(input);
+        if let Some(r) = crate::secrets::consent(
+            &names,
+            "web",
+            ui_text!("tools.ask.secret.web", names = names.join(", ")),
+            ctx,
+            true,
+        ) {
+            return r;
+        }
+        steps_rules_verdict(input, ctx)
+    }
+
+    async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
+        let mut used = Vec::new();
+        let outcome = self.run(&input, &ctx, &mut used).await;
+        crate::secrets::scrub_outcome(outcome, &used)
+    }
+}
+
+/// 多步动作的权限：每一步按它对应的单步工具算。
+///
+/// `[约束]` 用户给单步工具写的规则必须照样生效。用户写了"禁止 BrowserType"，
+/// 模型换个工具一次交五步就能绕过去的话，那条规则就形同虚设。
+///
+/// - 任何一步的单步工具有整工具 deny 规则 → 拒。
+/// - 有 ask 规则 → 问，理由是规则（「自动」压不过）。
+/// - 每一步都有 allow 规则 → 放行，和挨个调单步工具的结果一样。
+/// - 只有滚动和等待 → 放行（那两个工具本来就免确认）。
+/// - 其余是一次和点击相同的例行确认，"总是允许"连同点击、输入一起记住。
+fn steps_rules_verdict(input: &serde_json::Value, ctx: &PermissionContext) -> PermissionResult {
+    let Ok(steps) = parse_steps(input) else {
+        // 校验在前面已经拦了；走到这里按最严的例行确认处理。
+        return interact_consent(ctx);
+    };
+    let mut tools: Vec<&'static str> = Vec::new();
+    for (action, _) in &steps {
+        if !tools.contains(&action.tool()) {
+            tools.push(action.tool());
+        }
+    }
+
+    let rules = RuleSet::new(ctx.rules.clone());
+    for t in &tools {
+        if let Some(r) = rules.tool_rule(t, RuleDecision::Deny) {
+            return PermissionResult::Deny {
+                message: format!("`{t}` 被规则禁用，多步动作里也不能做这一步"),
+                reason: DecisionReason::Rule {
+                    source: r.source,
+                    pattern: (*t).to_owned(),
+                },
+            };
+        }
+    }
+    for t in &tools {
+        if let Some(r) = rules.tool_rule(t, RuleDecision::Ask) {
+            return PermissionResult::Ask {
+                message: ui_text!("tools.ask.browser.interact"),
+                suggestions: Vec::new(),
+                reason: DecisionReason::Rule {
+                    source: r.source,
+                    pattern: (*t).to_owned(),
+                },
+            };
+        }
+    }
+
+    // 规划中要动手的一律交给决策链拒，不在这儿抢答（同 interact_consent）。
+    let acts = tools
+        .iter()
+        .any(|t| *t != BROWSER_SCROLL && *t != BROWSER_WAIT_FOR);
+    if ctx.is_planning() && acts {
+        return PermissionResult::Passthrough;
+    }
+    if !acts {
+        return PermissionResult::Allow {
+            updated_input: None,
+            reason: DecisionReason::Preapproved {
+                what: "滚动、等待当前页面".into(),
+            },
+        };
+    }
+    let all_allowed = tools.iter().all(|t| {
+        *t == BROWSER_SCROLL
+            || *t == BROWSER_WAIT_FOR
+            || rules.tool_rule(t, RuleDecision::Allow).is_some()
+    });
+    if all_allowed
+        && let Some(r) = tools
+            .iter()
+            .find_map(|t| rules.tool_rule(t, RuleDecision::Allow))
+    {
+        return PermissionResult::Allow {
+            updated_input: None,
+            reason: DecisionReason::Rule {
+                source: r.source,
+                pattern: r.tool.clone(),
+            },
+        };
+    }
+    interact_consent(ctx)
+}
+
+impl BrowserSteps {
+    async fn run(
+        &self,
+        input: &serde_json::Value,
+        ctx: &ToolContext,
+        used: &mut Vec<crate::secrets::Used>,
+    ) -> ToolOutcome {
+        let steps = match parse_steps(input) {
+            Ok(s) => s,
+            Err(e) => return ToolOutcome::failed(e),
+        };
+
+        // 变量先全部换好再动页面：缺一个就一步都不做，免得做到一半停在那儿。
+        let mut scopes = Vec::with_capacity(steps.len());
+        let mut steps: Vec<Step> = steps.into_iter().map(|(_, s)| s).collect();
+        for step in &mut steps {
+            let mut step_used = Vec::new();
+            if let Step::Type { text, .. } = step {
+                match crate::secrets::expand(ctx, text, None, &mut step_used).await {
+                    Ok(v) => *text = v,
+                    Err(hint) => return ToolOutcome::failed(hint),
+                }
+            }
+            scopes.push(crate::secrets::scopes_for_host(&step_used));
+            used.extend(step_used);
+        }
+
+        let total = steps.len();
+        let mut done: Vec<String> = Vec::with_capacity(total);
+        for (i, (step, scopes)) in steps.into_iter().zip(scopes).enumerate() {
+            // 用户在两步之间按了停：后面的不做了。
+            if ctx.cancel.is_cancelled() {
+                return ToolOutcome::failed(format!(
+                    "已取消，{}没有执行。\n{}",
+                    step_range(i + 1, total),
+                    done_list(&done)
+                ));
+            }
+            let what = step.describe();
+            let result = match step {
+                Step::Click { target, double: true, .. } => {
+                    ctx.browser.act(Action::DoubleClick(target)).await
+                }
+                Step::Click { target, right: true, .. } => {
+                    ctx.browser.act(Action::RightClick(target)).await
+                }
+                Step::Click { target, .. } => ctx.browser.click(target).await,
+                Step::Type { target, text, submit } => {
+                    type_value(ctx, target, &text, submit, scopes).await
+                }
+                Step::Key(k) if is_chord(&k) => ctx.browser.act(Action::KeyChord(k)).await,
+                Step::Key(k) => ctx.browser.press_key(&k).await,
+                Step::Select { target, value } => {
+                    ctx.browser
+                        .act(Action::SelectOption { target, value })
+                        .await
+                }
+                Step::Hover(target) => ctx.browser.act(Action::Hover(target)).await,
+                Step::Scroll(dy) => ctx.browser.scroll(dy).await,
+                Step::Wait { cond, timeout_ms } => ctx.browser.wait_for(cond, timeout_ms).await,
+            };
+            match result {
+                Ok(msg) => done.push(msg),
+                Err(e) => return step_failed(ctx, input, i, total, &what, e, &done).await,
+            }
+        }
+
+        let msg = format!("已按顺序做完 {total} 步：\n{}", numbered(&done));
+        finish_interaction(ctx, input, msg).await
+    }
+}
+
+/// 第 `i` 步（从 0 数）失败了：说清楚哪步坏了、哪些做了、哪些没做。
+///
+/// 给了 `observe` 的话顺带附一份当前页面结构 —— 失败之后模型反正要重新看
+/// 页面才能接着来，在这里一并给，省掉那一次调用。浏览器整个不可用时就不看了。
+async fn step_failed(
+    ctx: &ToolContext,
+    input: &serde_json::Value,
+    i: usize,
+    total: usize,
+    what: &str,
+    e: InteractError,
+    done: &[String],
+) -> ToolOutcome {
+    let unavailable = matches!(e, InteractError::Unavailable(_));
+    let mut msg = format!("第 {} 步（{what}）失败：{}", i + 1, interact_hint(e));
+    if !done.is_empty() {
+        msg = format!("{msg}\n\n{}", done_list(done));
+    }
+    if i + 1 < total {
+        msg = format!(
+            "{msg}\n{}没有执行。从第 {} 步接着来，不要重做已经完成的步骤。",
+            step_range(i + 2, total),
+            i + 1
+        );
+    }
+    if !unavailable && observe_mode(input) != Observe::None {
+        match ctx.browser.snapshot(None).await {
+            Ok(s) if !s.trim().is_empty() => msg = format!("{msg}\n\n当前页面结构：\n{s}"),
+            _ => {}
+        }
+    }
+    ToolOutcome::failed(msg)
+}
+
+/// "第 3 步" 或 "第 3–5 步"（都从 1 数）。
+fn step_range(from: usize, to: usize) -> String {
+    if from == to {
+        format!("第 {from} 步")
+    } else {
+        format!("第 {from}–{to} 步")
+    }
+}
+
+fn done_list(done: &[String]) -> String {
+    if done.is_empty() {
+        "一步都还没做。".to_owned()
+    } else {
+        format!("已完成的 {} 步：\n{}", done.len(), numbered(done))
+    }
+}
+
+fn numbered(lines: &[String]) -> String {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| format!("{}. {l}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // ── 按键 ──────────────────────────────────────────────
@@ -5000,11 +5593,13 @@ impl Tool for BrowserHandoff {
 /// 会问一次权限的交互工具。滚动不在里面（它免确认），所以"总是允许"
 /// 的建议覆盖这几个。填表和输入同级（都往页面里写内容），一并纳入 ——
 /// 否则用户授权了"输入"、填表却又单独弹一次，是同一种动作问两遍。
-const INTERACT_TOOLS: [&str; 4] = [
+/// 多步动作同理：它做的就是这几样，单独再问一次没有意义。
+const INTERACT_TOOLS: [&str; 5] = [
     "BrowserClick",
     "BrowserType",
     "BrowserKey",
     "BrowserFillForm",
+    "BrowserSteps",
 ];
 
 /// 从入参里解析出定位目标（ref > selector > text）。三个都没有是 `None`。
@@ -5397,6 +5992,7 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(BrowserSourceOf),
         Arc::new(BrowserReadTab),
         Arc::new(BrowserHar),
+        Arc::new(BrowserSteps),
     ]
 }
 
@@ -7497,5 +8093,361 @@ mod tests {
         let call = b.calls.lock().expect("calls")[0].clone();
         assert!(call.contains("Header") && call.contains("\"9.3\"") && call.contains("request"), "{call}");
         crate::user_env::clear_sessions();
+    }
+
+    // ── BrowserSteps ──────────────────────────────────
+
+    fn steps_ctx(b: Arc<FakeBrowser>) -> ToolContext {
+        ctx_browser(b, FakeVision::Direct, Arc::new(NullFs))
+    }
+
+    fn ok_browser() -> FakeBrowser {
+        FakeBrowser {
+            interact: Some(Ok("好了".into())),
+            ..FakeBrowser::default()
+        }
+    }
+
+    fn tool_rule(tool: &str, decision: RuleDecision) -> riot_protocol::permission::PermissionRule {
+        riot_protocol::permission::PermissionRule {
+            tool: tool.to_owned(),
+            pattern: None,
+            decision,
+            source: riot_protocol::permission::RuleSource::User,
+        }
+    }
+
+    /// 每种动作都原样交给宿主对应的那个能力，按给出的顺序，一次调用做完。
+    #[tokio::test]
+    async fn 多步动作按顺序全部做完() {
+        let b = Arc::new(ok_browser());
+        let input = serde_json::json!({ "steps": [
+            { "action": "click", "ref": 3 },
+            { "action": "click", "selector": "#m", "double": true },
+            { "action": "type", "target_text": "搜索", "text": "Jev", "submit": true },
+            { "action": "key", "key": "Escape" },
+            { "action": "key", "key": "Control+a" },
+            { "action": "select", "ref": 9, "value": "cn" },
+            { "action": "hover", "text": "更多" },
+            { "action": "scroll", "delta_y": 700 },
+            { "action": "wait", "text": "结果", "timeout_ms": 500 },
+        ]});
+        assert!(BrowserSteps.validate_input(&input, &steps_ctx(b.clone())).await.is_ok());
+        let out = BrowserSteps.call(input, steps_ctx(b.clone())).await;
+        let ToolOutcome::Ok { model_content, .. } = out else {
+            panic!("应当成功：{out:?}");
+        };
+        let ToolResultContent::Text { text } = model_content else {
+            panic!("应当是文本：{model_content:?}");
+        };
+        assert!(text.contains("已按顺序做完 9 步"), "{text}");
+        assert!(text.contains("9. 好了"), "每一步的结果都要列出来：{text}");
+        let calls = b.calls.lock().expect("calls").clone();
+        assert_eq!(
+            calls,
+            vec![
+                "click ref:3".to_owned(),
+                "act DoubleClick(Selector(\"#m\"))".to_owned(),
+                "type text:搜索 \"Jev\" submit=true".to_owned(),
+                "key Escape".to_owned(),
+                "act KeyChord(\"Control+a\")".to_owned(),
+                "act SelectOption { target: Ref(9), value: \"cn\" }".to_owned(),
+                "act Hover(Text(\"更多\"))".to_owned(),
+                "scroll 700".to_owned(),
+                "wait Text(\"结果\") 500".to_owned(),
+            ]
+        );
+    }
+
+    /// 中途失败就停：说清第几步坏了、前面做了什么、后面哪些没做，后面的绝不能再做。
+    ///
+    /// `[约束]` 已经做过的步骤（可能是一次提交）必须如实报出来，否则模型会把
+    /// 整批重发一遍，表单就提交了两次。
+    #[tokio::test]
+    async fn 多步动作中途失败就停下() {
+        let b = Arc::new(FakeBrowser {
+            fail_on: Some("click ref:7".into()),
+            ..ok_browser()
+        });
+        let input = serde_json::json!({ "steps": [
+            { "action": "click", "ref": 3 },
+            { "action": "click", "ref": 7 },
+            { "action": "key", "key": "Enter" },
+            { "action": "key", "key": "Tab" },
+        ]});
+        let out = BrowserSteps.call(input, steps_ctx(b.clone())).await;
+        let ToolOutcome::Failed { error_for_model, .. } = out else {
+            panic!("应当失败：{out:?}");
+        };
+        assert!(error_for_model.contains("第 2 步（点击元素 [7]）失败"), "{error_for_model}");
+        assert!(error_for_model.contains("已完成的 1 步"), "{error_for_model}");
+        assert!(error_for_model.contains("第 3–4 步没有执行"), "{error_for_model}");
+        assert!(!error_for_model.contains("当前页面结构"), "没要 observe 就不回看：{error_for_model}");
+        assert_eq!(
+            b.calls.lock().expect("calls").clone(),
+            vec!["click ref:3".to_owned(), "click ref:7".to_owned()],
+            "失败之后的步骤不能做"
+        );
+    }
+
+    /// 要了 observe 的话，失败时顺带附上当前页面结构，省掉一次重新快照。
+    #[tokio::test]
+    async fn 多步动作失败时按需附页面结构() {
+        let b = Arc::new(FakeBrowser {
+            fail_on: Some("key".into()),
+            snapshot_text: Some("[1] button \"确定\"".into()),
+            ..ok_browser()
+        });
+        let input = serde_json::json!({
+            "steps": [
+                { "action": "click", "ref": 3 },
+                { "action": "key", "key": "Enter" },
+            ],
+            "observe": "view",
+        });
+        let out = BrowserSteps.call(input, steps_ctx(b)).await;
+        let ToolOutcome::Failed { error_for_model, .. } = out else {
+            panic!("应当失败：{out:?}");
+        };
+        assert!(error_for_model.contains("第 2 步（按 Enter）失败"), "{error_for_model}");
+        assert!(
+            !error_for_model.contains("没有执行"),
+            "失败的是最后一步，后面没有没做的：{error_for_model}"
+        );
+        assert!(error_for_model.contains("当前页面结构"), "{error_for_model}");
+        assert!(error_for_model.contains("button \"确定\""), "{error_for_model}");
+    }
+
+    /// 任何一步写错了就整体拒绝，页面一下都不动 —— 做到一半才发现第 3 步不对，
+    /// 前两步已经改了页面。
+    #[tokio::test]
+    async fn 多步动作有一步不合法就整体拒绝() {
+        let b = Arc::new(ok_browser());
+        let cases = [
+            (serde_json::json!({ "steps": [] }), "不能为空"),
+            (
+                serde_json::json!({ "steps": [
+                    { "action": "click", "ref": 1 },
+                    { "action": "type", "ref": 2 },
+                ]}),
+                "第 2 步：缺少要输入的 text",
+            ),
+            (
+                serde_json::json!({ "steps": [{ "action": "navigate", "url": "https://x.test" }] }),
+                "第 1 步：action 要是",
+            ),
+            (
+                serde_json::json!({ "steps": [{ "action": "scroll", "delta_y": 0 }] }),
+                "delta_y",
+            ),
+            (
+                serde_json::json!({ "steps": [{ "action": "wait" }] }),
+                "wait 要给一个条件",
+            ),
+            (
+                serde_json::json!({ "steps": vec![serde_json::json!({ "action": "key", "key": "Tab" }); MAX_STEPS + 1] }),
+                "一次最多",
+            ),
+        ];
+        for (input, want) in cases {
+            let err = BrowserSteps
+                .validate_input(&input, &steps_ctx(b.clone()))
+                .await
+                .expect_err(&format!("应当拒绝：{input}"));
+            assert!(format!("{err:?}").contains(want), "{input} → {err:?}");
+            let out = BrowserSteps.call(input.clone(), steps_ctx(b.clone())).await;
+            assert!(matches!(out, ToolOutcome::Failed { .. }), "{input} → {out:?}");
+        }
+        assert!(b.calls.lock().expect("calls").is_empty(), "一步都不该做");
+    }
+
+    /// 用户在两步之间按了停，后面的不做。
+    #[tokio::test]
+    async fn 多步动作取消后不再继续() {
+        let b = Arc::new(ok_browser());
+        let ctx = steps_ctx(b.clone());
+        ctx.cancel.cancel();
+        let input = serde_json::json!({ "steps": [
+            { "action": "click", "ref": 1 },
+            { "action": "click", "ref": 2 },
+        ]});
+        let out = BrowserSteps.call(input, ctx).await;
+        let ToolOutcome::Failed { error_for_model, .. } = out else {
+            panic!("应当失败：{out:?}");
+        };
+        assert!(error_for_model.contains("已取消，第 1–2 步没有执行"), "{error_for_model}");
+        assert!(b.calls.lock().expect("calls").is_empty());
+    }
+
+    /// 例行确认和点击同一档，"总是允许"连同点击、输入一起记住；只滚动、等待不问。
+    #[test]
+    fn 多步动作的例行确认() {
+        let ctx = PermissionContext::default();
+        let acts = serde_json::json!({ "steps": [
+            { "action": "click", "ref": 1 },
+            { "action": "key", "key": "Enter" },
+        ]});
+        let PermissionResult::Ask {
+            reason,
+            suggestions,
+            ..
+        } = BrowserSteps.check_permissions(&acts, &ctx)
+        else {
+            panic!("要问");
+        };
+        assert!(reason.yields_to_bypass(), "例行确认，「自动」可以答：{reason:?}");
+        for tool in INTERACT_TOOLS {
+            assert!(
+                suggestions.iter().any(
+                    |s| matches!(s, PermissionUpdate::AddRule { tool: t, .. } if t == tool)
+                ),
+                "总是允许要覆盖 {tool}：{suggestions:?}"
+            );
+        }
+
+        let look = serde_json::json!({ "steps": [
+            { "action": "scroll", "delta_y": 700 },
+            { "action": "wait", "network_idle": true },
+        ]});
+        assert!(BrowserSteps.check_permissions(&look, &ctx).is_allow());
+
+        let plan = PermissionContext {
+            planning: true,
+            ..PermissionContext::default()
+        };
+        assert!(matches!(
+            BrowserSteps.check_permissions(&acts, &plan),
+            PermissionResult::Passthrough
+        ));
+    }
+
+    /// 用户给单步工具写的规则在多步动作里一样生效，换个工具一次交五步绕不过去。
+    #[test]
+    fn 多步动作遵守单步工具的规则() {
+        let input = serde_json::json!({ "steps": [
+            { "action": "click", "ref": 1 },
+            { "action": "type", "ref": 2, "text": "x" },
+        ]});
+        let with = |rules| PermissionContext {
+            rules,
+            ..PermissionContext::default()
+        };
+
+        let r = BrowserSteps.check_permissions(
+            &input,
+            &with(vec![tool_rule(BROWSER_TYPE, RuleDecision::Deny)]),
+        );
+        assert!(matches!(r, PermissionResult::Deny { .. }), "{r:?}");
+
+        let r = BrowserSteps.check_permissions(
+            &input,
+            &with(vec![tool_rule(BROWSER_CLICK, RuleDecision::Ask)]),
+        );
+        let PermissionResult::Ask { reason, .. } = r else {
+            panic!("要问：{r:?}");
+        };
+        assert!(!reason.yields_to_bypass(), "用户写的 ask 规则「自动」压不过：{reason:?}");
+
+        // 只放行了点击，输入还没放行：照常问。
+        let r = BrowserSteps.check_permissions(
+            &input,
+            &with(vec![tool_rule(BROWSER_CLICK, RuleDecision::Allow)]),
+        );
+        assert!(matches!(r, PermissionResult::Ask { .. }), "{r:?}");
+
+        // 每一步都放行了：和挨个调单步工具一样，不问。
+        let r = BrowserSteps.check_permissions(
+            &input,
+            &with(vec![
+                tool_rule(BROWSER_CLICK, RuleDecision::Allow),
+                tool_rule(BROWSER_TYPE, RuleDecision::Allow),
+            ]),
+        );
+        assert!(r.is_allow(), "{r:?}");
+
+        // 只滚动的批次也逃不过禁止滚动的规则。
+        let scroll = serde_json::json!({ "steps": [{ "action": "scroll", "delta_y": 100 }] });
+        let r = BrowserSteps.check_permissions(
+            &scroll,
+            &with(vec![tool_rule(BROWSER_SCROLL, RuleDecision::Deny)]),
+        );
+        assert!(matches!(r, PermissionResult::Deny { .. }), "{r:?}");
+    }
+
+    /// 某一步要填保险箱里的值：和 BrowserType 一样每次都问，「自动」和已有的放行规则都压不过。
+    #[test]
+    fn 多步动作填入环境变量每次都问() {
+        let ctx = PermissionContext {
+            rules: vec![
+                tool_rule(BROWSER_CLICK, RuleDecision::Allow),
+                tool_rule(BROWSER_TYPE, RuleDecision::Allow),
+            ],
+            ..PermissionContext::default()
+        };
+        let input = serde_json::json!({ "steps": [
+            { "action": "type", "ref": 2, "text": "${env:SITE_PASS}" },
+            { "action": "click", "ref": 3 },
+        ]});
+        let PermissionResult::Ask { reason, .. } = BrowserSteps.check_permissions(&input, &ctx)
+        else {
+            panic!("要问");
+        };
+        assert!(
+            matches!(reason, DecisionReason::SafetyCheck { .. }),
+            "{reason:?}"
+        );
+    }
+
+    /// 打开页面时可以顺带拿回页面结构，省掉紧跟着的那一次快照；不要就不给。
+    #[tokio::test]
+    async fn 导航可以顺带回看页面结构() {
+        let b = Arc::new(FakeBrowser {
+            navigate_ok: true,
+            snapshot_text: Some("[1] button \"Login\"".into()),
+            ..ok_browser()
+        });
+        let text_of = |out: ToolOutcome| match out {
+            ToolOutcome::Ok {
+                model_content: ToolResultContent::Text { text },
+                ..
+            } => text,
+            other => panic!("应当成功：{other:?}"),
+        };
+
+        let plain = text_of(
+            BrowserNavigate
+                .call(
+                    serde_json::json!({ "url": "https://x.test", "show": false }),
+                    steps_ctx(b.clone()),
+                )
+                .await,
+        );
+        assert!(plain.contains("已打开 https://x.test/"), "{plain}");
+        assert!(!plain.contains("当前页面结构"), "没要就不回看：{plain}");
+
+        let seen = text_of(
+            BrowserNavigate
+                .call(
+                    serde_json::json!({
+                        "url": "https://x.test",
+                        "show": false,
+                        "then_wait": { "text": "Login" },
+                        "observe": "snapshot",
+                    }),
+                    steps_ctx(b.clone()),
+                )
+                .await,
+        );
+        assert!(seen.contains("已打开 https://x.test/"), "{seen}");
+        assert!(seen.contains("当前页面结构"), "{seen}");
+        assert!(seen.contains("button \"Login\""), "{seen}");
+        assert!(
+            b.calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .any(|c| c.starts_with("wait Text(\"Login\")")),
+            "then_wait 要照做"
+        );
     }
 }

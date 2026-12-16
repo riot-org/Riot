@@ -182,6 +182,7 @@ export default {
   "tools.browser.type": "ページに “{text}” を入力",
   "tools.browser.fill": "{count} 個のフィールドに入力",
   "tools.browser.fillSubmit": "{count} 個のフィールドに入力して送信",
+  "tools.browser.steps": "ブラウザで {count} ステップを実行",
   "tools.browser.key": "{key} を押す",
   "tools.browser.scrollUp": "ページを上へ {px}px スクロール",
   "tools.browser.scrollDown": "ページを下へ {px}px スクロール",

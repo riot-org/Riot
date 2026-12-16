@@ -554,11 +554,25 @@ pub struct FakeBrowser {
     pub secret_value: Option<String>,
     /// 每次 replay 收到的请求头（断言 `${env:}` 换成了真值）。
     pub replay_headers: std::sync::Mutex<Vec<serde_json::Value>>,
+    /// 记录（同 `calls` 里的写法）以它开头的那次交互报 Target 错误，
+    /// 其余照 `interact` 应答。测"做到第几步失败"用。
+    pub fail_on: Option<String>,
+    /// [`snapshot`](riot_protocol::browser::BrowserAccess::snapshot) 的应答。
+    /// `None` 和真实实现没起来时一样报不可用。
+    pub snapshot_text: Option<String>,
+    /// 导航成功。默认 false：和没装浏览器时一样报不可用。
+    pub navigate_ok: bool,
 }
 
 impl FakeBrowser {
     fn interaction(&self, what: String) -> Result<String, riot_protocol::browser::InteractError> {
+        let fails = self.fail_on.as_deref().is_some_and(|p| what.starts_with(p));
         self.calls.lock().expect("calls poisoned").push(what);
+        if fails {
+            return Err(riot_protocol::browser::InteractError::Target(
+                "替身：这一步指不到目标".into(),
+            ));
+        }
         match &self.interact {
             Some(Ok(msg)) => Ok(msg.clone()),
             Some(Err(t)) => Err(riot_protocol::browser::InteractError::Target(t.clone())),
@@ -576,6 +590,9 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
             .lock()
             .expect("calls poisoned")
             .push(format!("navigate {url}"));
+        if self.navigate_ok {
+            return Ok(());
+        }
         Err(riot_protocol::browser::BrowserUnavailable(
             "替身不导航".into(),
         ))
@@ -592,9 +609,9 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
         &self,
         _page: Option<u32>,
     ) -> Result<String, riot_protocol::browser::BrowserUnavailable> {
-        Err(riot_protocol::browser::BrowserUnavailable(
-            "替身没有快照".into(),
-        ))
+        self.snapshot_text
+            .clone()
+            .ok_or_else(|| riot_protocol::browser::BrowserUnavailable("替身没有快照".into()))
     }
     /// 和 [`Self::snapshot`] 一致地报不可用。
     ///

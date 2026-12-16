@@ -188,6 +188,7 @@ export default {
   "tools.browser.type": "在页面里输入 “{text}”",
   "tools.browser.fill": "填写 {count} 个字段",
   "tools.browser.fillSubmit": "填写 {count} 个字段并提交",
+  "tools.browser.steps": "依次执行 {count} 步页面操作",
   "tools.browser.key": "按 {key}",
   "tools.browser.scrollUp": "向上滚动页面 {px}px",
   "tools.browser.scrollDown": "向下滚动页面 {px}px",

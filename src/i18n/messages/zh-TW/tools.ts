@@ -183,6 +183,7 @@ export default {
   "tools.browser.type": "在頁面裡輸入 “{text}”",
   "tools.browser.fill": "填寫 {count} 個欄位",
   "tools.browser.fillSubmit": "填寫 {count} 個欄位並送出",
+  "tools.browser.steps": "依序執行 {count} 步頁面操作",
   "tools.browser.key": "按 {key}",
   "tools.browser.scrollUp": "向上捲動頁面 {px}px",
   "tools.browser.scrollDown": "向下捲動頁面 {px}px",

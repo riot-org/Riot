@@ -182,6 +182,7 @@ export default {
   "tools.browser.type": "페이지에 “{text}” 입력",
   "tools.browser.fill": "필드 {count}개 채우기",
   "tools.browser.fillSubmit": "필드 {count}개 채우고 제출",
+  "tools.browser.steps": "브라우저 동작 {count}단계 실행",
   "tools.browser.key": "{key} 누르기",
   "tools.browser.scrollUp": "페이지 위로 {px}px 스크롤",
   "tools.browser.scrollDown": "페이지 아래로 {px}px 스크롤",

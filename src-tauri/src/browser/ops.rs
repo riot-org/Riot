@@ -509,13 +509,25 @@ async fn element_rects(tab: Tab<'_>) -> Result<HashMap<i64, Rect>, BrowserError>
 /// 编号按**输出行**连续递增，不是按节点下标 —— 模型看到 `[7]` 就该能用 7，
 /// 中间有洞的话它会试着点那些不存在的号。没有 `backendDOMNodeId` 的节点
 /// （虚拟节点）不发号:发了也点不了，还占着一个"看起来能点"的位置。
+///
+/// `[约束]` 按树的深度优先顺序输出（`childIds`），不按 CDP 给的数组顺序。
+/// 那个数组是一层一层排的：一个待办列表出来是十一行 listitem 挤在一起，
+/// 后面才是一串 checkbox、一串文字 —— 哪个勾选框属于哪一项根本对不上，
+/// 模型只好再跑一次脚本去查。没有 `nodeId` 的节点（老数据、测试）按原顺序
+/// 排在后面。
+///
+/// `[约束]` 没有名字的节点用它里面的文字补上（`LabelText "买牛奶"`、
+/// `strong "4"`）。文字归给**最近一个会输出的祖先**：那个祖先有名字就不
+/// 再补（按钮的名字就是它的文字），这样不新增行、也不重复。只读文字，
+/// 不读输入框的值：可编辑区域（输入框、富文本）里的文字整棵跳过 —— 那是
+/// 用户填进去的内容，可能是用 `${env:…}` 填的密码，不能经快照回到模型。
 fn render_nodes(nodes: &[Value], rects: &HashMap<i64, Rect>) -> (Vec<SnapLine>, HashMap<u32, SnapRef>) {
     let mut out = Vec::new();
     let mut refs = HashMap::new();
     let mut next: u32 = 1;
 
-    for node in nodes {
-        let Some(line) = describe_node(node) else {
+    for (node, text) in collect_text(nodes, &tree_order(nodes)) {
+        let Some((line, label)) = node_line(node, &text) else {
             continue;
         };
         match node["backendDOMNodeId"].as_i64() {
@@ -526,7 +538,7 @@ fn render_nodes(nodes: &[Value], rects: &HashMap<i64, Rect>) -> (Vec<SnapLine>, 
                     next,
                     SnapRef {
                         backend_id,
-                        label: line,
+                        label,
                         rect,
                     },
                 );
@@ -536,6 +548,238 @@ fn render_nodes(nodes: &[Value], rects: &HashMap<i64, Rect>) -> (Vec<SnapLine>, 
         }
     }
     (out, refs)
+}
+
+/// 节点的深度优先顺序（下标），每个节点带上它的父节点下标。
+///
+/// 先从根（没有 `parentId`，或父节点不在这批里）往下走；走不到的（没有
+/// `nodeId` 的、父子链断开的）按原顺序补在后面。迭代而不是递归：真实页面
+/// 的树可以很深。
+fn tree_order(nodes: &[Value]) -> Vec<(usize, Option<usize>)> {
+    let by_id: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| n["nodeId"].as_str().map(|id| (id, i)))
+        .collect();
+    let is_root = |n: &Value| {
+        n["parentId"]
+            .as_str()
+            .is_none_or(|p| !by_id.contains_key(p))
+    };
+    let mut seen = vec![false; nodes.len()];
+    let mut order = Vec::with_capacity(nodes.len());
+    let walk = |start: usize, seen: &mut Vec<bool>, order: &mut Vec<(usize, Option<usize>)>| {
+        let mut stack = vec![(start, None)];
+        while let Some((i, parent)) = stack.pop() {
+            if seen[i] {
+                continue;
+            }
+            seen[i] = true;
+            order.push((i, parent));
+            let kids: Vec<usize> = nodes[i]["childIds"]
+                .as_array()
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|c| c.as_str().and_then(|c| by_id.get(c).copied()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // 倒着压栈，弹出来才是原顺序。
+            for k in kids.into_iter().rev() {
+                stack.push((k, Some(i)));
+            }
+        }
+    };
+    for (i, n) in nodes.iter().enumerate() {
+        if !seen[i] && is_root(n) {
+            walk(i, &mut seen, &mut order);
+        }
+    }
+    for i in 0..nodes.len() {
+        if !seen[i] {
+            walk(i, &mut seen, &mut order);
+        }
+    }
+    order
+}
+
+/// 按 [`tree_order`] 的顺序，把每段可见文字（StaticText）归给它最近一个
+/// 会输出、且没有名字的祖先。返回输出顺序的 (节点, 补上的文字)。
+fn collect_text<'a>(nodes: &'a [Value], order: &[(usize, Option<usize>)]) -> Vec<(&'a Value, String)> {
+    // 每个节点：它的文字该归给谁（输出列表里的下标），以及是不是在可编辑区域里。
+    let mut owner: Vec<Option<usize>> = vec![None; nodes.len()];
+    let mut blocked = vec![false; nodes.len()];
+    let mut out: Vec<(&Value, String)> = Vec::new();
+
+    for &(i, parent) in order {
+        let node = &nodes[i];
+        let (mut own, mut block) = parent.map_or((None, false), |p| (owner[p], blocked[p]));
+        if is_editable(node) {
+            block = true;
+            own = None;
+        }
+        let ignored = node["ignored"].as_bool().unwrap_or(false);
+        let role = node["role"]["value"].as_str().unwrap_or_default();
+        if role == "StaticText" {
+            if !ignored
+                && !block
+                && let Some(o) = own
+            {
+                let t = node["name"]["value"].as_str().unwrap_or_default();
+                let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !t.is_empty() {
+                    let slot = &mut out[o].1;
+                    if !slot.is_empty() {
+                        slot.push(' ');
+                    }
+                    slot.push_str(&t);
+                }
+            }
+            // 它的子节点（InlineTextBox）只是同一段文字再切一遍。
+            owner[i] = None;
+            blocked[i] = true;
+            continue;
+        }
+        if renders(node) {
+            out.push((node, String::new()));
+            let named = !node["name"]["value"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .is_empty();
+            own = (!named && !block).then(|| out.len() - 1);
+        }
+        owner[i] = own;
+        blocked[i] = block;
+    }
+    out
+}
+
+/// 这个节点会不会在快照里占一行。
+fn renders(node: &Value) -> bool {
+    if node["ignored"].as_bool().unwrap_or(false) {
+        return false;
+    }
+    let role = node["role"]["value"].as_str().unwrap_or_default();
+    // 纯结构性的容器对"点哪儿"没有帮助，滤掉能省下大量篇幅。
+    !matches!(
+        role,
+        "" | "none" | "generic" | "InlineTextBox" | "StaticText"
+    )
+}
+
+/// 可编辑区域：输入框和富文本。它里面的文字是用户填的内容，不进快照。
+fn is_editable(node: &Value) -> bool {
+    let role = node["role"]["value"].as_str().unwrap_or_default();
+    matches!(role, "textbox" | "searchbox" | "combobox" | "spinbutton")
+        // editable 是 "plaintext" / "richtext"（contenteditable 一类）。
+        || prop(node, "editable")
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.is_empty() && v != "false")
+}
+
+/// a11y 节点上某个属性的值（`properties[].value.value`）。
+fn prop<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
+    node["properties"]
+        .as_array()?
+        .iter()
+        .find(|p| p["name"].as_str() == Some(name))
+        .map(|p| &p["value"]["value"])
+}
+
+/// 布尔或三态属性：`true` / `false` / `"true"` / `"false"` / `"mixed"`。
+fn tri(v: &Value) -> Option<&'static str> {
+    match (v.as_bool(), v.as_str()) {
+        (Some(true), _) | (_, Some("true")) => Some("true"),
+        (Some(false), _) | (_, Some("false")) => Some("false"),
+        (_, Some("mixed")) => Some("mixed"),
+        _ => None,
+    }
+}
+
+/// 快照一行末尾的状态：勾没勾、选没选、展没展开、能不能用。
+///
+/// 只写对"下一步怎么做、刚才那步成没成"有用的几项。输入框的值不写 ——
+/// 理由同 [`render_nodes`] 里的文字。
+fn node_states(node: &Value) -> Vec<&'static str> {
+    let mut s = Vec::new();
+    let get = |name: &str| prop(node, name).and_then(tri);
+    match get("checked") {
+        Some("true") => s.push("checked"),
+        Some("false") => s.push("unchecked"),
+        Some("mixed") => s.push("mixed"),
+        _ => {}
+    }
+    match get("pressed") {
+        Some("true") => s.push("pressed"),
+        Some("false") => s.push("not pressed"),
+        Some("mixed") => s.push("mixed"),
+        _ => {}
+    }
+    if get("selected") == Some("true") {
+        s.push("selected");
+    }
+    match get("expanded") {
+        Some("true") => s.push("expanded"),
+        Some("false") => s.push("collapsed"),
+        _ => {}
+    }
+    if get("disabled") == Some("true") {
+        s.push("disabled");
+    }
+    if get("required") == Some("true") {
+        s.push("required");
+    }
+    // invalid 是 "false" / "true" / "grammar" / "spelling"。
+    if prop(node, "invalid")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v != "false")
+    {
+        s.push("invalid");
+    }
+    if get("focused") == Some("true") {
+        s.push("focused");
+    }
+    s
+}
+
+/// 一个 a11y 节点的单行描述（不补文字）。忽略没有信息量的节点。
+#[cfg(test)]
+fn describe_node(node: &Value) -> Option<String> {
+    node_line(node, "").map(|(line, _)| line)
+}
+
+/// 一个节点的快照行和它的标签。没有名字时用 `text`（它里面的文字）补。
+///
+/// 标签（`button "提交"`）不带状态：它进的是"已点击 …"这类结果消息，那时
+/// 快照里的状态已经过时了（点之前是 unchecked，点完写着 unchecked 只会误导）。
+fn node_line(node: &Value, text: &str) -> Option<(String, String)> {
+    if !renders(node) {
+        return None;
+    }
+    let role = node["role"]["value"].as_str().unwrap_or_default();
+    let own = node["name"]["value"].as_str().unwrap_or_default().trim();
+    let name = if own.is_empty() { text.trim() } else { own };
+    let label = if name.is_empty() {
+        role.to_owned()
+    } else {
+        // 名字可能很长（比如一整段说明文字），截断 —— 但必须标出来，不然模型
+        // 会把半句话当成完整的标题 / 报错信息。
+        let total = name.chars().count();
+        if total > SNAPSHOT_NAME_CHARS {
+            let cut: String = name.chars().take(SNAPSHOT_NAME_CHARS).collect();
+            format!("{role} \"{cut}…\"（名字共 {total} 字，已截断）")
+        } else {
+            format!("{role} \"{name}\"")
+        }
+    };
+    let states = node_states(node);
+    let line = if states.is_empty() {
+        label.clone()
+    } else {
+        format!("{label} ({})", states.join(", "))
+    };
+    Some((line, label))
 }
 
 /// 从整页快照里切出第 `page` 页（从 1 起，`None` / 0 当第 1 页）给模型看。
@@ -577,33 +821,6 @@ pub fn first_page_max_ref(lines: &[SnapLine]) -> Option<u32> {
         .take(SNAPSHOT_PAGE_LINES)
         .filter_map(|(n, _)| *n)
         .max()
-}
-
-/// 一个 a11y 节点的单行描述。忽略没有信息量的节点。
-fn describe_node(node: &Value) -> Option<String> {
-    if node["ignored"].as_bool().unwrap_or(false) {
-        return None;
-    }
-    let role = node["role"]["value"].as_str().unwrap_or_default();
-    // 纯结构性的容器对"点哪儿"没有帮助，滤掉能省下大量篇幅。
-    if matches!(
-        role,
-        "" | "none" | "generic" | "InlineTextBox" | "StaticText"
-    ) {
-        return None;
-    }
-    let name = node["name"]["value"].as_str().unwrap_or_default().trim();
-    if name.is_empty() {
-        return Some(role.to_owned());
-    }
-    // 名字可能很长（比如一整段说明文字），截断 —— 但必须标出来，不然模型
-    // 会把半句话当成完整的标题 / 报错信息。
-    let total = name.chars().count();
-    if total > SNAPSHOT_NAME_CHARS {
-        let cut: String = name.chars().take(SNAPSHOT_NAME_CHARS).collect();
-        return Some(format!("{role} \"{cut}…\"（名字共 {total} 字，已截断）"));
-    }
-    Some(format!("{role} \"{name}\""))
 }
 
 // ── Set-of-Marks:给可交互元素叠编号框 ──────────────────
@@ -2486,6 +2703,143 @@ mod tests {
         // 一页装得下就不加页脚。
         let short = snapshot_page(&lines[..3], None);
         assert!(!short.contains("页"), "{short}");
+    }
+
+    /// 一个 a11y 节点（带 nodeId / 父子关系），测树形快照用。
+    fn ax(id: &str, parent: Option<&str>, role: &str, name: &str, kids: &[&str]) -> Value {
+        let mut n = json!({
+            "nodeId": id,
+            "role": { "value": role },
+            "name": { "value": name },
+            "childIds": kids,
+        });
+        if let Some(p) = parent {
+            n["parentId"] = json!(p);
+        }
+        n
+    }
+
+    fn with_backend(mut n: Value, id: i64) -> Value {
+        n["backendDOMNodeId"] = json!(id);
+        n
+    }
+
+    fn with_props(mut n: Value, props: Value) -> Value {
+        n["properties"] = props;
+        n
+    }
+
+    /// 仿 TodoMVC：两条待办（一条勾上）、底部「4 items left」、一个按钮。
+    /// 数组故意按层排（CDP 给的就是这样），输出要按树的顺序。
+    fn todo_tree() -> Vec<Value> {
+        let checked = |v: bool| json!([{ "name": "checked", "value": { "type": "tristate", "value": v.to_string() } }]);
+        vec![
+            ax("1", None, "RootWebArea", "TodoMVC", &["2", "3", "20"]),
+            ax("2", Some("1"), "list", "", &["4", "5"]),
+            ax("3", Some("1"), "contentinfo", "", &["10"]),
+            with_backend(ax("4", Some("2"), "listitem", "", &["6", "7"]), 104),
+            with_backend(ax("5", Some("2"), "listitem", "", &["8", "9"]), 105),
+            ax("10", Some("3"), "generic", "", &["11", "12"]),
+            with_backend(with_props(ax("6", Some("4"), "checkbox", "Toggle Todo", &[]), checked(true)), 106),
+            with_backend(ax("7", Some("4"), "LabelText", "", &["14", "16"]), 107),
+            with_backend(with_props(ax("8", Some("5"), "checkbox", "Toggle Todo", &[]), checked(false)), 108),
+            with_backend(ax("9", Some("5"), "LabelText", "", &["15"]), 109),
+            with_backend(ax("11", Some("10"), "strong", "", &["13"]), 111),
+            ax("12", Some("10"), "StaticText", " items  left", &[]),
+            ax("13", Some("11"), "StaticText", "4", &[]),
+            ax("14", Some("7"), "StaticText", "写周报", &["17"]),
+            ax("15", Some("9"), "StaticText", "买牛奶", &[]),
+            // aria-hidden 的文字不能补进去。
+            {
+                let mut n = ax("16", Some("7"), "StaticText", "（隐藏）", &[]);
+                n["ignored"] = json!(true);
+                n
+            },
+            ax("17", Some("14"), "InlineTextBox", "写周报", &[]),
+            with_backend(ax("20", Some("1"), "button", "Clear completed", &["21"]), 120),
+            ax("21", Some("20"), "StaticText", "Clear completed", &[]),
+        ]
+    }
+
+    /// 按树的顺序输出：每个勾选框紧跟着它那一项的文字，而不是十一行 listitem
+    /// 挤在一起、后面再来一串 checkbox。
+    #[test]
+    fn 快照按树的顺序输出() {
+        let (lines, _) = render_nodes(&todo_tree(), &HashMap::new());
+        let got: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(
+            got,
+            vec![
+                "RootWebArea \"TodoMVC\"",
+                "list",
+                "[1] listitem",
+                "[2] checkbox \"Toggle Todo\" (checked)",
+                "[3] LabelText \"写周报\"",
+                "[4] listitem",
+                "[5] checkbox \"Toggle Todo\" (unchecked)",
+                "[6] LabelText \"买牛奶\"",
+                "contentinfo \"items left\"",
+                "[7] strong \"4\"",
+                "[8] button \"Clear completed\"",
+            ]
+        );
+    }
+
+    /// 结果消息用的标签不带状态：点之前的 unchecked 写进"已点击 …"只会误导。
+    #[test]
+    fn 编号标签不带状态() {
+        let (_, refs) = render_nodes(&todo_tree(), &HashMap::new());
+        assert_eq!(refs[&2].label, "checkbox \"Toggle Todo\"");
+        assert_eq!(refs[&3].label, "LabelText \"写周报\"");
+        assert_eq!(refs[&2].backend_id, 106);
+        assert!(is_markable(&refs[&2].label));
+    }
+
+    /// 输入框、富文本里的文字是用户填的内容（可能是 `${env:…}` 填的密码），
+    /// 不能经快照回到模型 —— 没有名字的输入框也不能拿它的值当名字。
+    #[test]
+    fn 快照不带输入框里的内容() {
+        let nodes = vec![
+            ax("1", None, "RootWebArea", "登录", &["2", "5"]),
+            with_backend(ax("2", Some("1"), "textbox", "", &["3"]), 2),
+            ax("3", Some("2"), "generic", "", &["4"]),
+            ax("4", Some("3"), "StaticText", "s3cr3t-pass", &[]),
+            ax("5", Some("1"), "paragraph", "", &["6", "8"]),
+            with_props(
+                ax("6", Some("5"), "generic", "", &["7"]),
+                json!([{ "name": "editable", "value": { "type": "token", "value": "richtext" } }]),
+            ),
+            ax("7", Some("6"), "StaticText", "私密草稿", &[]),
+            ax("8", Some("5"), "StaticText", "说明文字", &[]),
+        ];
+        let (lines, _) = render_nodes(&nodes, &HashMap::new());
+        let text = snapshot_page(&lines, None);
+        assert!(!text.contains("s3cr3t"), "{text}");
+        assert!(!text.contains("私密草稿"), "{text}");
+        assert!(text.contains("[1] textbox\n"), "{text}");
+        assert!(text.contains("paragraph \"说明文字\""), "可编辑区域外的文字照常补：{text}");
+    }
+
+    /// 只写有用的状态；invalid=false 这类默认值不写。
+    #[test]
+    fn 快照行带上状态() {
+        let props = json!([
+            { "name": "expanded", "value": { "type": "booleanOrUndefined", "value": false } },
+            { "name": "disabled", "value": { "type": "boolean", "value": true } },
+            { "name": "invalid", "value": { "type": "token", "value": "false" } },
+            { "name": "focusable", "value": { "type": "boolean", "value": true } },
+        ]);
+        let n = with_props(json!({ "role": { "value": "button" }, "name": { "value": "菜单" } }), props);
+        assert_eq!(describe_node(&n).as_deref(), Some("button \"菜单\" (collapsed, disabled)"));
+
+        let n = with_props(
+            json!({ "role": { "value": "tab" }, "name": { "value": "设置" } }),
+            json!([
+                { "name": "selected", "value": { "type": "boolean", "value": true } },
+                { "name": "invalid", "value": { "type": "token", "value": "spelling" } },
+            ]),
+        );
+        assert_eq!(describe_node(&n).as_deref(), Some("tab \"设置\" (selected, invalid)"));
     }
 
     /// 长名字截断时必须标出来，短名字原样。

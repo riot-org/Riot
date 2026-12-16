@@ -593,6 +593,17 @@ function icon(s: Tool["status"]): string {
   return "✕";
 }
 
+/** BrowserSteps 里每种 action 对应的单步工具（和后端 `StepAction::tool` 一致）。 */
+const STEP_TOOLS: Record<string, string> = {
+  click: "BrowserClick",
+  type: "BrowserType",
+  key: "BrowserKey",
+  select: "BrowserSelect",
+  hover: "BrowserHover",
+  scroll: "BrowserScroll",
+  wait: "BrowserWaitFor",
+};
+
 /** 一行说清这次调用在做什么。参数原样 dump 没人看得下去。
  *  导出给过程组的直播头复用 —— 组头滚的就是这句。 */
 export function summarize(tool: Tool): string {
@@ -692,6 +703,20 @@ export function summarize(tool: Tool): string {
       return t("transcript.tool.select", { target: target(), value: str("value") });
     case "BrowserDrag":
       return t("transcript.tool.drag");
+    // 每一步借对应单步工具的写法，用箭头串起来：「点击 [3] → 按 Enter」。
+    case "BrowserSteps": {
+      const steps = Array.isArray(i?.steps) ? (i.steps as Record<string, unknown>[]) : [];
+      if (steps.length === 0) return t("tools.browser.steps", { count: 0 });
+      return clip(
+        steps
+          .map((s) => {
+            const name = STEP_TOOLS[typeof s?.action === "string" ? s.action : ""];
+            return name ? summarize({ ...tool, name, input: s }) : String(s?.action ?? "?");
+          })
+          .join(" → "),
+        160,
+      );
+    }
     case "BrowserWaitFor": {
       if (str("selector")) return t("transcript.tool.wait.appear", { selector: str("selector") });
       if (str("selector_gone")) {

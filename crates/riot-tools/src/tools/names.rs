@@ -56,6 +56,7 @@ pub const BROWSER_HAR: &str = "BrowserHar";
 pub const BROWSER_CLICK: &str = "BrowserClick";
 pub const BROWSER_TYPE: &str = "BrowserType";
 pub const BROWSER_FILL_FORM: &str = "BrowserFillForm";
+pub const BROWSER_STEPS: &str = "BrowserSteps";
 pub const BROWSER_KEY: &str = "BrowserKey";
 pub const BROWSER_SCROLL: &str = "BrowserScroll";
 pub const BROWSER_WAIT_FOR: &str = "BrowserWaitFor";
@@ -160,6 +161,7 @@ mod tests {
             BROWSER_CLICK,
             BROWSER_TYPE,
             BROWSER_FILL_FORM,
+            BROWSER_STEPS,
             BROWSER_KEY,
             BROWSER_SCROLL,
             BROWSER_WAIT_FOR,

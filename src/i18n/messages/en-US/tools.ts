@@ -181,6 +181,7 @@ export default {
   "tools.browser.type": "Type \u201c{text}\u201d into the page",
   "tools.browser.fill": "Fill in {count} fields",
   "tools.browser.fillSubmit": "Fill in {count} fields and submit",
+  "tools.browser.steps": "Run {count} browser steps",
   "tools.browser.key": "Press {key}",
   "tools.browser.scrollUp": "Scroll up {px}px",
   "tools.browser.scrollDown": "Scroll down {px}px",
