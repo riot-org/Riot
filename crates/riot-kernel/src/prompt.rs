@@ -385,10 +385,12 @@ the user more than doing nothing at all: before they can undo it, they first hav
 what you changed, and that is slower than doing the work from scratch.";
 
 const MAXIMIZE_PARALLEL_TOOL_CALLS: &str = "\
-Send independent calls together in one reply: a batch of Read/Grep/Glob, several commands that \
-do not affect each other. The runtime executes read-only batches concurrently, so waiting for \
-one call before issuing the next multiplies the user's wait by the number of calls and buys \
-nothing.
+Send independent calls together in one reply: each reply is a round trip the user waits for. \
+Send everything you already know you need at once:
+- Read/Grep/Glob for every file you will look at or change (they run concurrently).
+- One Edit per decided change, several to the same file included (they run in order).
+- Commands and fetches that do not depend on each other; print all the data you need in one \
+script.
 
 Calls that need an earlier result stay sequential, and NEVER fill in a parameter you have not \
 actually obtained — a guessed path or id turns one wasted call into a wrong conclusion.";

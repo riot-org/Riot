@@ -86,8 +86,10 @@ impl Tool for Edit {
              - Read the region first if you are not sure of the exact text. The file is \
              loaded in full for the uniqueness check either way, so you never need to \
              re-{READ} a whole file just to satisfy this tool.\n\
-             - Batch independent edits to different files in one message; they run \
-             in parallel.\n\
+             - Several changes, in one file or across files, go in ONE message as \
+             several {EDIT} calls. They run one after another in the order given, so a \
+             later call sees the earlier ones: keep each `old_string` unique in the file \
+             as it will be by then, and do not let two calls touch the same lines.\n\
              \n\
              ### When to Use\n\
              \n\
