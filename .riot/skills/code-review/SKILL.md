@@ -1,5 +1,5 @@
 ---
-name: review
+name: code-review
 description: 审查一批改动时用。缺陷优先，并按这个仓库特有的失效方式去找问题——那些编译通过、类型正确、看起来合理的写法。
 ---
 

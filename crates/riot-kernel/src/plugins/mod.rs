@@ -264,14 +264,20 @@ pub fn load(root: &Path, data_root: &Path) -> Result<Loaded, Fatal> {
             value: inline.clone(),
         });
     }
-    // 用到了我们没有的事件？报出来。四个支持的以外全算。
+    // 用到了我们没有的事件？报出来。和 hooks.rs 的 `HooksFile` 认的事件
+    // 保持一致 —— 那边会跑的事件这里报「不支持」，设置页就在说假话。
     for h in &hooks {
         let table = h.value.get("hooks").unwrap_or(&h.value);
         if let Some(obj) = table.as_object() {
             for event in obj.keys() {
                 if !matches!(
                     event.as_str(),
-                    "PreToolUse" | "PostToolUse" | "Stop" | "UserPromptSubmit"
+                    "PreToolUse"
+                        | "PostToolUse"
+                        | "Stop"
+                        | "UserPromptSubmit"
+                        | "SessionStart"
+                        | "SessionEnd"
                 ) {
                     unsupported.push(Unsupported {
                         component: format!("hookEvent:{event}"),
@@ -748,7 +754,7 @@ mod tests {
         write(
             &root,
             "hooks/hooks.json",
-            r#"{ "PostToolUse": [ { "matcher": "Write", "hooks": [ { "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tool" } ] } ], "SessionStart": [] }"#,
+            r#"{ "PostToolUse": [ { "matcher": "Write", "hooks": [ { "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tool" } ] } ], "SessionStart": [], "PreCompact": [] }"#,
         );
         write(
             &root,
@@ -813,10 +819,12 @@ mod tests {
             p.root.join("bin/tool")
         );
 
-        // 不支持的要报出来，不能静默：agents 目录、SessionStart 事件。
+        // 不支持的要报出来，不能静默：agents 目录、PreCompact 事件。
+        // SessionStart 是支持的，不该被报。
         let comps: Vec<&str> = p.unsupported.iter().map(|u| u.component.as_str()).collect();
         assert!(comps.contains(&"agents"), "{comps:?}");
-        assert!(comps.contains(&"hookEvent:SessionStart"), "{comps:?}");
+        assert!(comps.contains(&"hookEvent:PreCompact"), "{comps:?}");
+        assert!(!comps.contains(&"hookEvent:SessionStart"), "{comps:?}");
         assert!(p.platform_ok);
     }
 

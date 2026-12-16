@@ -22,6 +22,11 @@ description: 用户想加技能、斜杠命令、hook、项目约定（AGENTS.md
 放哪一层：只给用户自己用、跨项目通用的放全局；跟这个仓库走、要提交给
 团队的放项目级。用户没说就问，别替用户选。
 
+项目级的技能、命令、hooks 要等用户**信任这个项目**才加载（没信任时对话
+输入框上方有提示条）。没信任的项目里它们不进清单、hook 不跑，也不报错；
+设置 → Hooks 会把这类 hook 标成「未信任，不会运行」。AGENTS.md 不受限制。
+写完项目级的东西没生效，先排除这一条。
+
 写 `<项目>/.riot/` 下的文件会弹「修改 agent 配置」的确认，「全部放行」也
 跳不过，每次写都弹。动手前跟用户说一声这是正常的，免得被当成异常点了拒绝。
 
@@ -84,7 +89,7 @@ disable-model-invocation: false
 - 模板里可以写 `@路径`：展开后走普通发送那条路，`@` 引用会照常带上文件内容。
 - **`` !`cmd` `` 嵌入执行不支持**，那是把「展开提示词」变成「执行任意命令」
   的口子。
-- 优先级：**内置 > 项目命令 > 全局命令 > 技能**。自定义顶不掉内置
+- 优先级：**内置 > 项目命令 > 全局命令 > 插件命令 > 技能**。自定义顶不掉内置
   （`/compact` 的行为要可预期），同名时命令压过技能。
 
 技能和命令共用一条发现管道，所以**已经有一个技能了就别再写一个同名命令**
@@ -105,11 +110,13 @@ disable-model-invocation: false
                     "hooks": [{ "type": "command", "command": "./check.sh", "timeout": 30 }] }],
   "PostToolUse": [{ "matcher": "Write", "hooks": [{ "type": "command", "command": "cargo fmt --check" }] }],
   "Stop":        [{ "hooks": [{ "type": "command", "command": "cargo test -q" }] }],
-  "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "./scan-secrets.sh" }] }]
+  "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "./scan-secrets.sh" }] }],
+  "SessionStart": [{ "matcher": "startup", "hooks": [{ "type": "command", "command": "./context.sh" }] }],
+  "SessionEnd":   [{ "matcher": "delete", "hooks": [{ "type": "command", "command": "./archive.sh" }] }]
 }
 ```
 
-只有这四个检查点。`SessionStart`、`Notification`、`PreCompact` 这些别的
+只有这六个事件。`Notification`、`PreCompact`、`SubagentStop` 这些别的
 事件名**静默忽略**，不报错。外面包一层 `{"hooks": {…}}`（Claude Code 的
 `settings.json` 写法）也认，可以直接拷。协议：
 
@@ -117,7 +124,8 @@ disable-model-invocation: false
   所以全局 hook 里的 `./check.sh` 是相对当前项目找的，全局脚本要写绝对路径。
 - 进程继承完整环境（和 MCP 的白名单不同）。
 - stdin 收一行事件 JSON（`hook_event_name`、`session_id`、`cwd`、
-  `tool_name`、`tool_input`、`tool_response`、`prompt`、`stop_hook_active`…）。
+  `tool_name`、`tool_input`、`tool_response`、`prompt`、`stop_hook_active`、
+  SessionStart 的 `source`、SessionEnd 的 `reason` / `transcript_path`…）。
 - **`exit 2` = 拦下**，stderr 是给模型看的理由。各事件「拦下」的意思不同：
 
   | 事件 | `exit 2` | `exit 0` 的 stdout |
@@ -126,6 +134,13 @@ disable-model-invocation: false
   | `PostToolUse` | 工具已经跑完，stderr 作为「检查未通过」反馈给模型 | 补充上下文 |
   | `Stop` | 不让停，模型接着干（有熔断，不会死循环） | 丢弃 |
   | `UserPromptSubmit` | 这条消息不发，用户看到报错 | 补充上下文 |
+  | `SessionStart` | 拦不住，只记日志 | 作为上下文交给模型 |
+  | `SessionEnd` | 拦不住，只记日志 | 没人看 |
+
+- `SessionStart` 在会话第一条消息前跑（`source: "startup"`），压缩把开头
+  吞掉之后再跑一次（`"compact"`）。`SessionEnd` 在用户删除会话（`reason:
+  "delete"`，transcript 删掉之前）或应用关闭（`"shutdown"`，所有会话合计
+  最多等 4 秒）时跑，只适合收尾：归档、写日志、清临时文件。
 
 - stdout 是 JSON 时还能给 `decision: "block"` + `reason`（等同 exit 2），
   `PreToolUse` 另认 `hookSpecificOutput.permissionDecision`（allow/deny/ask）
@@ -133,7 +148,8 @@ disable-model-invocation: false
 - **其它退出码只记日志**——检查脚本自己坏了不该拦住整条链路。
 - 同事件并行跑、同命令去重，默认超时 60 秒，`timeout` 限 1–600。
 - 只支持 `type: "command"`，别的类型跳过不报错。
-- matcher：空或 `*` = 全匹配；只含字母数字、`_`、`|` 的（`Write`、
+- matcher 匹配的是工具名；`SessionStart` 匹配 source、`SessionEnd` 匹配
+  reason，`Stop` / `UserPromptSubmit` 忽略 matcher。规则：空或 `*` = 全匹配；只含字母数字、`_`、`|` 的（`Write`、
   `Bash|Write`）是精确匹配；其它按不锚定的正则（`mcp__github__.*`）。
   正则写错就永远不匹配，也不报错。
 
@@ -194,7 +210,7 @@ API key、密码、令牌这类值**不要进对话、不要写进文件**。用
 
 | 加了什么 | 怎么确认 |
 | --- | --- |
-| 技能 | 下一轮 Skill 工具的清单里有它；没有就让用户看设置 → 技能，失败原因列在那里 |
+| 技能 | 下一轮 Skill 工具的清单里有它；没有就让用户看设置 → 技能，失败原因列在那里（项目级的先确认项目已信任） |
 | 命令 | 让用户敲 `/` 看补全里有没有。没有多半是文件解析失败（不会报错） |
 | hook | 真触发一次那个事件；没反应让用户看设置 → Hooks 的解析错误 |
 | AGENTS.md | 让用户新开一个会话 |

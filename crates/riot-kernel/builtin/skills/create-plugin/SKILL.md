@@ -115,8 +115,9 @@ stdio；远程用 `mcp-remote` 桥）。这里是打进插件的格式，多了�
 格式同 extend-riot 技能里的 `hooks.json`。命令里写
 `${PLUGIN_ROOT}/scripts/check.sh`（CC 的 `${CLAUDE_PLUGIN_ROOT}` 同义）；
 脚本运行时环境里有 `PLUGIN_ROOT` `PLUGIN_DATA` `CLAUDE_PLUGIN_ROOT`
-`CLAUDE_PLUGIN_DATA`。只有 `PreToolUse` `PostToolUse` `Stop`
-`UserPromptSubmit` 四个事件生效，别的事件会被标成不支持。
+`CLAUDE_PLUGIN_DATA`。支持 `PreToolUse` `PostToolUse` `Stop`
+`UserPromptSubmit` `SessionStart` `SessionEnd` 六个事件，别的事件会被标成
+不支持。
 
 ## 调试流程（照这个顺序，别跳）
 

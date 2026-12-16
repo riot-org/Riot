@@ -74,6 +74,7 @@ const MAX_BODY_CHARS: usize = 64 * 1024;
 /// `Tool` trait 怎么实现）等于给所有用户的所有项目发一份用不上的说明书。
 /// 那类东西属于 Riot 仓库的 `.riot/skills/`。
 const BUILTIN_SKILLS: &[(&str, &str)] = &[
+    ("init", include_str!("../builtin/skills/init/SKILL.md")),
     (
         "extend-riot",
         include_str!("../builtin/skills/extend-riot/SKILL.md"),
@@ -83,22 +84,14 @@ const BUILTIN_SKILLS: &[(&str, &str)] = &[
         include_str!("../builtin/skills/add-mcp/SKILL.md"),
     ),
     ("commit", include_str!("../builtin/skills/commit/SKILL.md")),
-    ("review", include_str!("../builtin/skills/review/SKILL.md")),
+    // 名字和 Claude Code 对齐（`/code-review`），从那边过来的用户不用重新记。
+    (
+        "code-review",
+        include_str!("../builtin/skills/code-review/SKILL.md"),
+    ),
     ("verify", include_str!("../builtin/skills/verify/SKILL.md")),
     ("debug", include_str!("../builtin/skills/debug/SKILL.md")),
-    (
-        "simplify",
-        include_str!("../builtin/skills/simplify/SKILL.md"),
-    ),
-    (
-        "skillify",
-        include_str!("../builtin/skills/skillify/SKILL.md"),
-    ),
     ("retro", include_str!("../builtin/skills/retro/SKILL.md")),
-    (
-        "split-to-prs",
-        include_str!("../builtin/skills/split-to-prs/SKILL.md"),
-    ),
     (
         "create-plugin",
         include_str!("../builtin/skills/create-plugin/SKILL.md"),
@@ -499,7 +492,7 @@ mod tests {
             .cards
             .iter()
             .map(|c| c.name.as_str())
-            // 内置的 `review` 也在清单里，只看带前缀的。
+            // 只看带前缀的：插件技能各带前缀，和内置的、别的同名的区分开。
             .filter(|n| n.ends_with(":review"))
             .collect();
         assert_eq!(
