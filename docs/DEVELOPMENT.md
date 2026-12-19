@@ -48,6 +48,13 @@ pnpm gen
 
 `--workspace` 不包含 `riot-browser`（独立 Cargo workspace，避免把 CEF 编进日常构建）。
 
+**加一条宿主命令**：在 `src-tauri/src/lib.rs` 写处理函数，名字加进
+`src-tauri/src/command_table.rs` 对应的组，别处不用改。共用命令标
+`#[host_command]`；只有桌面才有的（用到窗口、`AppHandle`）放 `desktop` 组，
+远程版本在 `src-tauri/src/remote/desktop.rs` 写一个同名函数。之后跑一次
+`cargo build -p riot-host`，它会重新生成 `src-tauri/permissions/commands.toml`
+和 `src/bridge/commands.ts`，连同改动一起提交（`tests/acl.rs` 检查它们是否最新）。
+
 ## 清理 target
 
 旧工具链和长期没用的产物堆在 `target/` 里。用 `cargo-sweep` 按时间、工具链或体积删（`cargo install cargo-sweep`，本机 0.8，选项直接写在 `cargo sweep` 后面），增量缓存还在。

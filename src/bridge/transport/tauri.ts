@@ -5,6 +5,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { HostCommand } from "../commands";
 
 import type {
   AppearanceApplied,
@@ -17,7 +18,7 @@ import type {
 export class TauriTransport implements Transport {
   readonly kind = "tauri" as const;
 
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  invoke<T>(cmd: HostCommand, args?: Record<string, unknown>): Promise<T> {
     return invoke<T>(cmd, args);
   }
 
@@ -47,6 +48,6 @@ export class TauriTransport implements Transport {
 
   setAppearance(appearance: HostAppearance): Promise<AppearanceApplied> {
     // 参数名 `theme` 对应宿主 `set_appearance(theme: Appearance)`。
-    return invoke<AppearanceApplied>("set_appearance", { theme: appearance });
+    return this.invoke<AppearanceApplied>("set_appearance", { theme: appearance });
   }
 }

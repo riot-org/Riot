@@ -51,6 +51,8 @@ base64 = "0.22"
 # 浏览器截图按原生像素拍、在这边缩到 1×（见 browser/ops.rs 的 shot_at_1x）。
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 riot-config.workspace = true
+# 命令表的过程宏：一份清单生成 Tauri 注册和远程分发（见 src/command_table.rs）。
+riot-host-macros.workspace = true
 riot-lsp.workspace = true
 riot-permissions.workspace = true
 riot-protocol.workspace = true

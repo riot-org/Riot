@@ -161,6 +161,7 @@ Riot/
 │   ├── riot-permissions/      # 权限决策 + Bash AST 分析
 │   ├── riot-store/            # JSONL transcript 持久化
 │   ├── riot-config/           # 宿主和内核共用的磁盘配置：设置、信任、插件、技能/命令/hooks、记忆存储
+│   ├── riot-host-macros/      # 宿主命令表的过程宏：一份清单生成 Tauri 注册和远程分发
 │   ├── riot-mcp/              # MCP 客户端
 │   ├── riot-lsp/              # LSP 客户端（代码智能：定义/引用/符号/诊断）
 │   ├── riot-runtime/          # 文件系统 / 进程 / 网络的真实实现

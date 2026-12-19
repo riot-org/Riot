@@ -34,7 +34,8 @@
 
 pub mod auth;
 mod conn;
-mod dispatch;
+pub(crate) mod desktop;
+pub(crate) mod dispatch;
 mod protocol;
 mod server;
 

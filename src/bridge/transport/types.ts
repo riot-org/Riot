@@ -10,6 +10,7 @@
  */
 
 import { t } from "../../i18n";
+import type { HostCommand } from "../commands";
 
 /** 宿主往前端推消息的通道。对应 `@tauri-apps/api/core` 的 `Channel`。 */
 export interface HostChannel<T> {
@@ -46,7 +47,7 @@ export interface Transport {
   readonly kind: "tauri" | "web";
 
   /** 调一条宿主命令。错误 reject 成宿主给的那个值（`UiError` 的 JSON），由 bridge 包成 HostError。 */
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  invoke<T>(cmd: HostCommand, args?: Record<string, unknown>): Promise<T>;
 
   /**
    * 造一条通道，放进 `invoke` 的 args 里传给宿主。JSON 序列化后是宿主认得的

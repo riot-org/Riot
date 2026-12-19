@@ -4116,6 +4116,7 @@ dependencies = [
  "regex-lite",
  "reqwest 0.12.28",
  "riot-config",
+ "riot-host-macros",
  "riot-lsp",
  "riot-permissions",
  "riot-protocol",
@@ -4148,6 +4149,15 @@ dependencies = [
  "windows-version",
  "zip 8.6.0",
  "zstd",
+]
+
+[[package]]
+name = "riot-host-macros"
+version = "0.1.27"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

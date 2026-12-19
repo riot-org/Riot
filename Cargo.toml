@@ -32,6 +32,7 @@ riot-permissions = { path = "crates/riot-permissions" }
 riot-store = { path = "crates/riot-store" }
 riot-runtime = { path = "crates/riot-runtime" }
 riot-config = { path = "crates/riot-config" }
+riot-host-macros = { path = "crates/riot-host-macros" }
 
 # 依赖版本在此统一，成员 crate 一律用 { workspace = true }
 anyhow = "1"

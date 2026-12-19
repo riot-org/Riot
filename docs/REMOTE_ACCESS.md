@@ -33,7 +33,7 @@
             ▼                                   ▼
 ┌────────────────────────────────────────────────────────────┐
 │  宿主进程 (src-tauri)                                        │
-│  lib.rs 的 #[tauri::command] 函数 ◀── remote/dispatch.rs     │
+│  lib.rs 的 #[host_command] 函数 ◀── remote/dispatch.rs       │
 │  AppState（会话表、终端、浏览器面板）—— 事件出口按观看者扇出    │
 │  remote/：axum 路由、鉴权、连接生命周期                        │
 └────────────────────────────────────────────────────────────┘
@@ -41,10 +41,12 @@
 
 三条设计决定撑起整件事：
 
-1. **`[约束]` 零业务代码复制。** 远程分发表（`remote/dispatch.rs`）调的是 lib.rs 里
-   `#[tauri::command]` 修饰的**同一个函数**（宏保留了原函数）。业务逻辑改在
-   lib.rs / state.rs，两边自动一致。`tests/acl.rs` 盯着分发表和 `generate_handler!`
-   的清单相等 —— 少一条的表现是网页上某个按钮报"未知命令"而桌面一切正常。
+1. **`[约束]` 零业务代码复制。** 远程分发调的是 lib.rs 里桌面那条命令的**同一个
+   函数**。业务逻辑改在 lib.rs / state.rs，两边自动一致。命令只在
+   `src/command_table.rs` 列一次：Tauri 的注册和远程分发都由它生成
+   （`crates/riot-host-macros`），共用命令的远程拆包按函数签名生成 —— 网页上
+   "某个按钮报未知命令而桌面一切正常"这类漏接编译不过。桌面专用命令的远程
+   版本手写在 `remote/desktop.rs`，和命令同名，漏一条同样编译不过。
 2. **`[约束]` 前端只换传输层。** `src/bridge/transport/` 是 bridge 与宿主之间唯一
    的接口：`invoke` + `channel` + `listen`。Tauri 实现是透传；Web 实现把三样搬到一条
    WebSocket 上。bridge/index.ts 之外的组件不知道自己跑在哪。
@@ -155,7 +157,7 @@ Cloudflare Tunnel / nginx，它们的证书管理比我们自己搞一套靠谱�
 |---|---|---|
 | 系统目录对话框选项目 | 应用内目录选择器（`browse_dirs` + `DirPicker`） | `useDirectoryPicker` 按 `host.nativePaths` 分流 |
 | 拖放 / 系统对话框拿到宿主机路径 | 只有 `File`：图片直接读内容进附件条；其它文件请用 `@` 引用 | `subscribeDragDrop` 的 HTML5 分支、Composer 的 `<input type=file>` |
-| 宿主机剪贴板里的文件路径 | 回空（远端用户的 ⌘V 和宿主剪贴板无关） | `dispatch.rs` 对 `clipboard_paths` 特判 |
+| 宿主机剪贴板里的文件路径 | 回空（远端用户的 ⌘V 和宿主剪贴板无关） | `remote/desktop.rs` 的 `clipboard_paths` |
 | 在访达 / 默认应用里打开 | 拒绝，文案说明 | `revealInFinder` / `openPath` |
 | 系统浏览器打开网址 | `window.open` | `openInBrowser` |
 | 系统通知 | Web Notifications（非安全上下文多半不可用，静默） | `notify` |
@@ -174,7 +176,8 @@ src-tauri/src/remote/
   auth.rs       令牌、Origin、限速
   server.rs     axum 路由：静态资源（asset resolver）、/ws 握手
   conn.rs       一条连接：鉴权 → 读写循环 → 收尾
-  dispatch.rs   命令名 → lib.rs 同一个处理函数
+  dispatch.rs   参数袋与结果帧；分发表由命令表生成（`crate::dispatch_command`）
+  desktop.rs    桌面专用命令的远程版本（回空、拒绝、按观看者）
 src-tauri/src/ipc.rs          Channel / State / spawn：桌面转用 Tauri 的，无界面自带实现
 src-tauri/src/headless.rs     riot-server：参数、启动、磁盘上的前端产物
 src-tauri/src/dir_browse.rs   网页版目录选择器的宿主侧
@@ -227,10 +230,11 @@ cargo build -p riot-kernel
 
 `[约束]` 宿主代码只从 `crate::ipc` 拿 `Channel` / `State` / `spawn`，不直接写
 `tauri::`。桌面构建里它们就是 Tauri 的类型（前端经 IPC 传进来的必须是
-`tauri::ipc::Channel`），无界面构建里是同形状的自带实现。命令函数统一标
-`#[cfg_attr(feature = "desktop", tauri::command)]`，参数用 `ipc::State` —— 这样
-`dispatch.rs` 能拿自己手里的引用调同一个函数。只有窗口、系统对话框、剪贴板、
-通知这几条命令是 `#[cfg(feature = "desktop")]`。CI 的 `server-linux` job 盯着
+`tauri::ipc::Channel`），无界面构建里是同形状的自带实现。共用命令统一标
+`#[host_command]`（桌面构建里展开成 `tauri::command`，另按签名生成远程拆包），
+参数用 `ipc::State` —— 这样远程分发能拿自己手里的引用调同一个函数。只有窗口、
+系统对话框、剪贴板、通知这几条命令是 `#[cfg(feature = "desktop")]`，列在命令表的
+`desktop` 组。CI 的 `server-linux` job 盯着
 无界面构建能编、能过测试。
 
 全局事件（`sessions_changed`、`schedule_*`）走 `AppState` 自己的广播总线：桌面

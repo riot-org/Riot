@@ -13,8 +13,8 @@
 //! - 不带 `desktop`：无界面的 `riot-server`，只有网页版（见 `remote`）。
 //!   Linux 服务器上用它 —— 那里的 `tauri` crate 要链接 GTK。
 //!
-//! 命令函数两边共用：桌面由 `#[tauri::command]` 注册，无界面由
-//! `remote/dispatch.rs` 直接调。只有窗口、系统对话框、剪贴板、通知这些
+//! 命令函数两边共用：只在 `command_table.rs` 列一次，桌面经 Tauri 注册、
+//! 远程经生成的分发表调同一个函数（见 `#[host_command]`）。只有窗口、系统对话框、剪贴板、通知这些
 //! "需要有人坐在这台机器前"的东西是桌面独有的。
 
 pub mod browser;
@@ -87,6 +87,11 @@ use pasteboard::clipboard_paths;
 
 use riot_protocol::event::AgentEvent;
 use riot_protocol::{UiError, ui_error};
+use riot_host_macros::{command_table, host_command};
+
+// 命令表：前端能调的全部命令（生成 invoke_handler / dispatch_command /
+// COMMAND_NAMES）。build.rs 也 include 这一份，见文件头。
+include!("command_table.rs");
 use state::AppState;
 
 /// 宿主命令的错误。
@@ -221,7 +226,7 @@ async fn subscribe_session_as(
 
 /// 返回 `Some(条目 id)` 表示上一轮还在跑、消息进了插话队列；
 /// `None` 表示直接开轮。前端排队面板靠这个 id 跟踪条目。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn send_turn(
     state: State<'_, AppState>,
     session_id: String,
@@ -241,7 +246,7 @@ async fn send_turn(
 }
 
 /// 丢掉指定助手消息及其后的一切，从它前面那条用户提示再跑一轮。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn regenerate_turn(
     state: State<'_, AppState>,
     session_id: String,
@@ -251,7 +256,7 @@ async fn regenerate_turn(
 }
 
 /// 编辑一条用户提问并从它重新开始：换文字（以及可选的图片）、丢掉之后的一切、再跑一轮。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn resend_turn(
     state: State<'_, AppState>,
     session_id: String,
@@ -265,13 +270,13 @@ async fn resend_turn(
 }
 
 /// 手动压缩会话历史（`/compact`）。空闲时才能做；完成发 Compacted 事件。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn session_compact(state: State<'_, AppState>, session_id: String) -> HostResult<()> {
     state.compact_session(&session_id).await
 }
 
 /// 上下文明细：当前占用按系统提示词、工具、记忆文件、消息等拆开（估算）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn session_context_breakdown(
     state: State<'_, AppState>,
     session_id: String,
@@ -281,7 +286,7 @@ async fn session_context_breakdown(
 
 /// 上下文编辑：替换一条历史消息的文本段（思考、工具调用、`@` 引用不动）。
 /// `images` 有值时用户提问的附图整表替换。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn edit_message(
     state: State<'_, AppState>,
     session_id: String,
@@ -295,7 +300,7 @@ async fn edit_message(
 }
 
 /// 上下文删除：抹掉一条历史消息的可见内容；消息因此空心则整条移除。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn delete_message(
     state: State<'_, AppState>,
     session_id: String,
@@ -305,7 +310,7 @@ async fn delete_message(
 }
 
 /// 回退预览：会动哪些文件、有没有手改。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn restore_preview(
     state: State<'_, AppState>,
     session_id: String,
@@ -315,7 +320,7 @@ async fn restore_preview(
 }
 
 /// 丢掉这条用户提问的回复及之后的对话，文件回到它发出时。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn restore_checkpoint(
     state: State<'_, AppState>,
     session_id: String,
@@ -325,7 +330,7 @@ async fn restore_checkpoint(
 }
 
 /// 把最近一次 Restore 撤回去。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn redo_checkpoint(
     state: State<'_, AppState>,
     session_id: String,
@@ -335,7 +340,7 @@ async fn redo_checkpoint(
 
 /// 从 `message_id` 所在那一轮的结尾分叉出一个新会话。原会话不动。
 /// `worktree` 时新会话在独立的 git worktree 里，文件回到分叉点。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn fork_session(
     state: State<'_, AppState>,
     session_id: String,
@@ -348,7 +353,7 @@ async fn fork_session(
 }
 
 /// 分叉确认框要的预览。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn fork_preview(
     state: State<'_, AppState>,
     session_id: String,
@@ -358,7 +363,7 @@ async fn fork_preview(
 }
 
 /// worktree 会话删之前的状态（有没有没提交的、没合并的）。不是 worktree 会话回 null。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn worktree_status(
     state: State<'_, AppState>,
     session_id: String,
@@ -367,19 +372,19 @@ async fn worktree_status(
 }
 
 /// 没有对应会话的 worktree。只列，不删。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn orphan_worktrees(state: State<'_, AppState>) -> HostResult<Vec<worktree::Orphan>> {
     Ok(state.orphan_worktrees().await)
 }
 
 /// 删掉一个没有对应会话的 worktree。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn discard_orphan_worktree(state: State<'_, AppState>, path: String) -> HostResult<()> {
     state.discard_orphan_worktree(&path).await
 }
 
 /// 可用的斜杠命令（内置 + 项目 + 全局 + 插件）。`root` 为 null 时不列项目级。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn slash_commands(
     state: State<'_, AppState>,
     root: Option<String>,
@@ -392,7 +397,7 @@ async fn slash_commands(
 }
 
 /// 配置里的 hooks 清单（含解析失败的文件、插件带的）。给设置页看。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn hooks_list(
     state: State<'_, AppState>,
     root: Option<String>,
@@ -419,7 +424,7 @@ pub struct GlobalAgents {
     content: String,
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn global_agents_read() -> GlobalAgents {
     let p = global_agents_path();
     // 豁免理由：宿主层，读写 Riot 自己的配置目录。
@@ -432,7 +437,7 @@ async fn global_agents_read() -> GlobalAgents {
 }
 
 /// 保存全局约定。空内容 = 删掉文件（等于没有）。下一个新会话起生效。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn global_agents_write(content: String) -> HostResult<()> {
     let p = global_agents_path();
     // 豁免理由同上。
@@ -451,25 +456,25 @@ async fn global_agents_write(content: String) -> HostResult<()> {
 }
 
 /// 命令行工具 `riot` 装没装、在不在 PATH 上。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn cli_status() -> cli_install::CliStatus {
     cli_install::status()
 }
 
 /// 装上 `riot` 命令行入口（见 [`cli_install`]）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn cli_install() -> HostResult<cli_install::CliStatus> {
     cli_install::install().map_err(|e| ui_error!("host.cli.installFailed"; e).into())
 }
 
 /// 最近一次崩溃记录（本地 crash.log 的最后一条）。「反馈问题」用。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn crash_latest() -> Option<String> {
     crash_log::latest()
 }
 
 /// 设置页「运行环境」：git、gh、node 和各语言服务器能不能用。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn toolchain_check(root: Option<String>) -> Vec<crate::toolchain::ToolCheck> {
     crate::toolchain::check(root.as_deref().map(std::path::Path::new)).await
 }
@@ -482,7 +487,7 @@ pub struct ProjectTrust {
     items: Vec<riot_config::trust::ProjectConfigItem>,
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn project_trust_status(root: String) -> HostResult<ProjectTrust> {
     let root = std::path::Path::new(&root);
     Ok(ProjectTrust {
@@ -493,7 +498,7 @@ async fn project_trust_status(root: String) -> HostResult<ProjectTrust> {
 
 /// 用户在提示条上点了「信任」（或在设置里取消）。下一轮起生效 —— hooks、
 /// 技能、命令都是每轮现读的。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn project_trust_set(root: String, trusted: bool) -> HostResult<()> {
     riot_config::trust::set_trusted(std::path::Path::new(&root), trusted)
         .map_err(|e| ui_error!("host.trust.failed"; e).into())
@@ -508,7 +513,7 @@ pub struct MemoryOverview {
     projects: Vec<riot_config::auto_memory::ProjectMemoryView>,
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn memory_list(root: Option<String>) -> HostResult<MemoryOverview> {
     use riot_config::auto_memory as am;
     let current_key = root.as_deref().map(|r| am::project_key(std::path::Path::new(r)));
@@ -527,7 +532,7 @@ async fn memory_list(root: Option<String>) -> HostResult<MemoryOverview> {
 }
 
 /// 新建或改写一条记忆。`root` 是当前项目根（补 project.json 用）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn memory_save(
     root: Option<String>,
     key: String,
@@ -547,7 +552,7 @@ async fn memory_save(
     .map_err(|e| ui_error!("host.memory.failed"; e).into())
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn memory_delete(key: String, name: String) -> HostResult<()> {
     riot_config::auto_memory::delete_from_ui(&key, &name)
         .map_err(|e| ui_error!("host.memory.failed"; e).into())
@@ -555,7 +560,7 @@ async fn memory_delete(key: String, name: String) -> HostResult<()> {
 
 /// 展开一条自定义命令：`/name args` → 发给模型的 prompt。
 /// null = 没这条命令，或它是内置命令（前端按 name 执行）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn slash_expand(
     state: State<'_, AppState>,
     session_id: String,
@@ -567,7 +572,7 @@ async fn slash_expand(
 
 /// `@` 补全菜单的文件搜索：返回项目内相对路径。`limit` 不传用菜单的
 /// 默认条数；文件树的筛选框传大一些的值。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn search_files(
     state: State<'_, AppState>,
     session_id: String,
@@ -579,7 +584,7 @@ async fn search_files(
 
 /// 文件树的一层目录：`rel` 是相对会话根的路径（`/` 分隔），空串即根。
 /// 边界与截断规则见 [`tree`] 的模块文档。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn list_dir(
     state: State<'_, AppState>,
     session_id: String,
@@ -589,7 +594,7 @@ async fn list_dir(
 }
 
 /// 定时任务清单（管理面板）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_list(
     state: State<'_, AppState>,
 ) -> HostResult<Vec<riot_protocol::ScheduledTask>> {
@@ -598,7 +603,7 @@ async fn schedule_list(
 
 /// 表单手动创建一个定时任务。模型那条路不走这里（内核经反向 RPC 调
 /// `schedule_create`，发起会话是上下文）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_create(
     state: State<'_, AppState>,
     draft: riot_protocol::ScheduleDraft,
@@ -607,7 +612,7 @@ async fn schedule_create(
 }
 
 /// 暂停 / 恢复一个定时任务。返回更新后的任务。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_set_enabled(
     state: State<'_, AppState>,
     id: String,
@@ -617,7 +622,7 @@ async fn schedule_set_enabled(
 }
 
 /// 编辑一个定时任务（详情面板的保存）。返回更新后的任务。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_update(
     state: State<'_, AppState>,
     id: String,
@@ -627,32 +632,32 @@ async fn schedule_update(
 }
 
 /// 删除一个定时任务。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_delete(state: State<'_, AppState>, id: String) -> HostResult<()> {
     Ok(state.schedule_delete(&id).await?)
 }
 
 /// 立即跑一次（「立即运行」按钮和错过补跑共用）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_run_now(state: State<'_, AppState>, id: String) -> HostResult<()> {
     Ok(state.schedule_run_now(&id).await?)
 }
 
 /// 启动时发现的错过运行清单。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_missed(state: State<'_, AppState>) -> HostResult<Vec<riot_protocol::MissedRun>> {
     Ok(state.schedule_missed().await)
 }
 
 /// 用户看过错过提示了，清掉别再弹。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn schedule_ack_missed(state: State<'_, AppState>) -> HostResult<()> {
     state.schedule_ack_missed().await;
     Ok(())
 }
 
 /// 排队面板：当前排着的插话清单。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn queue_list(
     state: State<'_, AppState>,
     session_id: String,
@@ -661,7 +666,7 @@ async fn queue_list(
 }
 
 /// 删掉一条排队插话。false = 条目已经不在（被注入或早被删了）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn queue_remove(
     state: State<'_, AppState>,
     session_id: String,
@@ -671,7 +676,7 @@ async fn queue_remove(
 }
 
 /// 撤回一条排队插话，还给前端原始输入（放回输入框编辑）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn queue_take(
     state: State<'_, AppState>,
     session_id: String,
@@ -681,7 +686,7 @@ async fn queue_take(
 }
 
 /// 停掉一个后台子 agent（面板上的停止键）。false = 没这个任务或它已结束。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn task_cancel(
     state: State<'_, AppState>,
     session_id: String,
@@ -691,7 +696,7 @@ async fn task_cancel(
 }
 
 /// 一个子 agent 的会话（右侧抽屉的只读视图）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn task_history(
     state: State<'_, AppState>,
     session_id: String,
@@ -700,14 +705,14 @@ async fn task_history(
     state.task_history(&session_id, &agent_id).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn interrupt(state: State<'_, AppState>, session_id: String) -> HostResult<bool> {
     state.interrupt(&session_id).await
 }
 
 /// 本会话改了哪些文件、哪些行。只含经 Edit / Write 落下的改动 ——
 /// 用户自己在编辑器里的改动不算，那正是这个视图和 `git diff` 的区别。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn session_changes(
     state: State<'_, AppState>,
     session_id: String,
@@ -717,7 +722,7 @@ async fn session_changes(
 
 /// 回答里的补丁块「应用到文件」/「撤销」（见 patch_apply）。路径限定在
 /// 会话的项目根下，整份补丁对得上才动文件。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn apply_patch(
     state: State<'_, AppState>,
     session_id: String,
@@ -733,7 +738,7 @@ async fn apply_patch(
 /// 回答里组件的 `riot.fetch`：代组件 GET 一个公网地址（见 widget_fetch）。
 /// 组件的域名同意、频率限制在前端。`app` 是发起请求的应用（对话里的组件
 /// 没有）：应用能访问哪些域名由这里把关，请求记进它的活动记录。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn widget_fetch(
     state: State<'_, AppState>,
     url: String,
@@ -801,12 +806,12 @@ async fn apps_blocking<T: Send + 'static>(
         .map_err(|e| ui_error!("host.apps.failed"; e))??)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn apps_list(state: State<'_, AppState>) -> HostResult<Vec<apps::AppInfo>> {
     apps_blocking(&state, |r| Ok(apps::list(r))).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_create(
     state: State<'_, AppState>,
     name: String,
@@ -819,12 +824,12 @@ async fn app_create(
 }
 
 /// 应用的信息和当前源码。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_get(state: State<'_, AppState>, id: String) -> HostResult<(apps::AppInfo, String)> {
     apps_blocking(&state, move |r| apps::get(r, &id)).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_update(
     state: State<'_, AppState>,
     id: String,
@@ -835,36 +840,36 @@ async fn app_update(
 }
 
 /// 确认页的「信任并打开」：这台电脑从此信任这个应用，清单里声明的权限生效。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_trust(state: State<'_, AppState>, id: String) -> HostResult<apps::AppInfo> {
     apps_blocking(&state, move |r| apps::trust(r, &id)).await
 }
 
 /// 用户打开了这个应用（应用库按最近用过排）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_opened(state: State<'_, AppState>, id: String) -> HostResult<()> {
     apps_blocking(&state, move |r| apps::opened(r, &id)).await
 }
 
 /// 某个会话改过哪些应用（对话里每一轮末尾的应用更新条）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_updates(state: State<'_, AppState>, session_id: String) -> HostResult<Vec<apps::AppUpdate>> {
     apps_blocking(&state, move |r| Ok(apps::updates(r, &session_id))).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_delete(state: State<'_, AppState>, id: String) -> HostResult<()> {
     state.app_host().stop(&id).await;
     state.app_host().menubar_clear(&id, None);
     apps_blocking(&state, move |r| apps::delete(r, &id)).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_storage_get(state: State<'_, AppState>, id: String) -> HostResult<serde_json::Value> {
     apps_blocking(&state, move |r| apps::storage_get(r, &id)).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_storage_set(
     state: State<'_, AppState>,
     id: String,
@@ -875,12 +880,12 @@ async fn app_storage_set(
 }
 
 /// 把没记录的改动收进一版（点「修改」前）。一轮里的改动由宿主在轮次结束时存。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_snapshot(state: State<'_, AppState>, id: String) -> HostResult<bool> {
     apps_blocking(&state, move |r| apps::snapshot(r, &id)).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_versions(state: State<'_, AppState>, id: String) -> HostResult<Vec<apps::AppVersion>> {
     apps_blocking(&state, move |r| apps::versions(r, &id)).await
 }
@@ -891,7 +896,7 @@ async fn app_versions(state: State<'_, AppState>, id: String) -> HostResult<Vec<
 /// `apps_changed`，版本页跟着刷新。一次最多补 [`VERSION_NAMES_PER_VISIT`]
 /// 个（新的先补）—— 版本页一打开就为几十个旧版本各发一次请求，花的是用户的
 /// 额度；下次再打开接着补剩下的。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_versions_name(state: State<'_, AppState>, id: String) -> HostResult<()> {
     apps::check_id(&id)?;
     let state = (*state).clone();
@@ -904,7 +909,7 @@ async fn app_versions_name(state: State<'_, AppState>, id: String) -> HostResult
 /// 打开一次版本页最多给多少个旧版本补名字。
 const VERSION_NAMES_PER_VISIT: usize = 20;
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_restore(
     state: State<'_, AppState>,
     id: String,
@@ -919,18 +924,18 @@ async fn app_restore(
 
 /// 应用界面地址里的令牌（见 app_host 模块头）。前端拼成
 /// `riot-widget://localhost/app/<id>/<令牌>/`。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_frame_token(state: State<'_, AppState>, id: String) -> HostResult<String> {
     Ok(state.app_host().token(&id)?)
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_server_status(state: State<'_, AppState>, id: String) -> HostResult<app_host::ServerInfo> {
     Ok(state.app_host().status(&state.apps_dir(), &id).await?)
 }
 
 /// 界面打开时调：应用已信任、后台服务没被关掉就起（在跑就不动），否则只回状态。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_server_start(state: State<'_, AppState>, id: String) -> HostResult<app_host::ServerInfo> {
     let mode = state.config().await.sandbox;
     Ok(state.app_host().start(&state.apps_dir(), &id, mode).await?)
@@ -938,12 +943,12 @@ async fn app_server_start(state: State<'_, AppState>, id: String) -> HostResult<
 
 /// 后台服务在这台电脑上实际能做什么（看当前的命令隔离设置和平台）。确认页、
 /// 权限页如实写给用户看。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_server_scope(state: State<'_, AppState>) -> HostResult<app_host::ServerScope> {
     Ok(app_host::server_scope(state.config().await.sandbox))
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_server_stop(state: State<'_, AppState>, id: String) -> HostResult<app_host::ServerInfo> {
     // 用户亲手停的：常驻的也不再自动拉起，直到他自己再启动。
     state.app_host().stop_by_user(&id).await;
@@ -953,13 +958,13 @@ async fn app_server_stop(state: State<'_, AppState>, id: String) -> HostResult<a
 }
 
 /// 详情页「权限」、确认页：声明的每一项和它在这台电脑上的状态（见 app_perms）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_permissions(state: State<'_, AppState>, id: String) -> HostResult<Vec<app_perms::PermissionItem>> {
     apps_blocking(&state, move |r| app_perms::of(r, &id)).await
 }
 
 /// 权限页上开 / 关一项。关了后台服务的就把它停掉。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_permission_set(
     state: State<'_, AppState>,
     id: String,
@@ -981,26 +986,26 @@ async fn app_permission_set(
 
 /// 应用的请求跳转到了清单没声明的域名，用户点了「允许」：记进清单（见
 /// apps::allow_domain），界面随后重发。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_allow_domain(state: State<'_, AppState>, id: String, host: String) -> HostResult<()> {
     apps_blocking(&state, move |r| apps::allow_domain(r, &id, &host)).await
 }
 
 /// 已信任的应用，权限声明和用户上次知道的不一样了（在对话之外被改的）。
 /// 运行页据此在应用上方告知一次。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_perm_news(state: State<'_, AppState>, id: String) -> HostResult<app_perms::PermChanges> {
     apps_blocking(&state, move |r| app_perms::news(r, &id)).await
 }
 
 /// 用户看到了权限的变化（点了「知道了」）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_perm_ack(state: State<'_, AppState>, id: String) -> HostResult<()> {
     apps_blocking(&state, move |r| app_perms::ack(r, &id)).await
 }
 
 /// 详情页「日志 → 活动记录」：最近的越界访问，新的在前。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_activity(
     state: State<'_, AppState>,
     id: String,
@@ -1012,7 +1017,7 @@ async fn app_activity(
 }
 
 /// 详情页「日志 → 服务端输出」的一页（1 是最新的）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_server_log(
     state: State<'_, AppState>,
     id: String,
@@ -1024,7 +1029,7 @@ async fn app_server_log(
 }
 
 /// 清除日志：`which` 是 `activity`（活动记录）或 `server`（服务端输出）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_log_clear(state: State<'_, AppState>, id: String, which: String) -> HostResult<()> {
     apps_blocking(&state, move |r| match which.as_str() {
         "activity" => app_perms::activity_clear(r, &id),
@@ -1034,13 +1039,13 @@ async fn app_log_clear(state: State<'_, AppState>, id: String, which: String) ->
 }
 
 /// 卡片封面（清单里声明的图片，作 data: 网址）。没有是 null，前端画占位图。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_cover(state: State<'_, AppState>, id: String) -> HostResult<Option<String>> {
     apps_blocking(&state, move |r| app_perms::cover(r, &id)).await
 }
 
 /// 详情页「数据」：应用包、版本历史、本机数据各占多少。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_usage(state: State<'_, AppState>, id: String) -> HostResult<app_perms::Usage> {
     apps_blocking(&state, move |r| app_perms::usage(r, &id)).await
 }
@@ -1048,7 +1053,7 @@ async fn app_usage(state: State<'_, AppState>, id: String) -> HostResult<app_per
 /// 清空 riot.storage。
 /// 换封面（`data` 是图片的 base64，带不带 `data:…;base64,` 前缀都行）或
 /// 移除封面（`null`）。图片由界面选好、缩好再传过来 —— 桌面版和网页版同一条路。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_cover_set(state: State<'_, AppState>, id: String, data: Option<String>) -> HostResult<apps::AppInfo> {
     use base64::Engine as _;
     let image = match data {
@@ -1069,20 +1074,20 @@ async fn app_cover_set(state: State<'_, AppState>, id: String, data: Option<Stri
     apps_blocking(&state, move |r| apps::set_cover(r, &id, image)).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_storage_clear(state: State<'_, AppState>, id: String) -> HostResult<()> {
     apps_blocking(&state, move |r| apps::storage_clear(r, &id)).await
 }
 
 /// 服务端正在跑的应用（卡片角标）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_running(state: State<'_, AppState>) -> HostResult<Vec<String>> {
     Ok(state.app_host().running().await)
 }
 
 /// 应用界面里的 `riot.ai.complete`：Riot 替应用调模型，把回答给它（见 app_ai）。
 /// 声明、信任、开关在宿主这里判；次数和大小不设上限。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_ai_complete(state: State<'_, AppState>, id: String, request: app_ai::Request) -> HostResult<String> {
     state.app_complete(&id, request).await
 }
@@ -1095,7 +1100,7 @@ async fn app_ai_complete(state: State<'_, AppState>, id: String, request: app_ai
 ///
 /// 模型调用不走这里（`app_ai_complete`，宿主自己发请求）；桌面版读写文件也
 /// 不走（`app_file_read` / `app_file_write`，宿主自己落盘）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_use(
     state: State<'_, AppState>,
     id: String,
@@ -1126,7 +1131,7 @@ async fn app_use(
 /// 应用界面里的 `riot.menubar.set` / `.clear`：在系统菜单栏（Windows 是托盘）
 /// 放一项、换一项，`title` 是 null 或空就收走（见 app_host 的「菜单栏」）。
 /// 界面卸载时前端也调一次收走。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn app_menubar_set(
     state: State<'_, AppState>,
     id: String,
@@ -1183,7 +1188,7 @@ async fn app_import(state: State<'_, AppState>, path: String) -> HostResult<apps
 
 /// 工作区相对所选基线的差异（侧边抽屉的 Git 面板）。
 /// `base` 空 = 当前分支 / HEAD。只换对比对象，不 checkout。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn session_git_changes(
     state: State<'_, AppState>,
     session_id: String,
@@ -1192,7 +1197,7 @@ async fn session_git_changes(
     state.git_changes(&session_id, base.as_deref()).await
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn respond_permission(
     state: State<'_, AppState>,
     session_id: String,
@@ -1205,7 +1210,7 @@ async fn respond_permission(
 }
 
 /// 换这个会话的权限档（动手之前问不问）。不动"在不在规划"。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_permission_mode(
     state: State<'_, AppState>,
     session_id: String,
@@ -1215,13 +1220,13 @@ async fn set_permission_mode(
 }
 
 /// 进 / 出规划模式。不动权限档 —— 两个维度各有各的命令。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_session_planning(state: State<'_, AppState>, session_id: String, planning: bool) -> HostResult<()> {
     state.set_planning(&session_id, planning).await
 }
 
 /// 本会话已授权的渗透 scope（host 列表），给前端管理面板看。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_scope_list(
     state: State<'_, AppState>,
     session_id: String,
@@ -1230,7 +1235,7 @@ async fn browser_scope_list(
 }
 
 /// 撤销一个渗透 scope 授权。之后对该目标的侵入性动作会重新要求授权。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_scope_revoke(
     state: State<'_, AppState>,
     session_id: String,
@@ -1240,7 +1245,7 @@ async fn browser_scope_revoke(
 }
 
 /// 会话级采样覆盖。空字段继承 provider 的设置；下一轮生效。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_session_sampling(
     state: State<'_, AppState>,
     session_id: String,
@@ -1253,13 +1258,13 @@ async fn set_session_sampling(
 ///
 /// 系统的目录选择框默认隐藏点开头的目录，用户看不到 `.venv` ——
 /// 探测出来给前端做一键填入。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn detect_venvs(state: State<'_, AppState>, session_id: String) -> HostResult<Vec<String>> {
     state.detect_venvs(&session_id).await
 }
 
 /// 会话的 Python 虚拟环境。空字符串清除；宿主会验证目录像不像一个 venv。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_session_python_venv(
     state: State<'_, AppState>,
     session_id: String,
@@ -1269,7 +1274,7 @@ async fn set_session_python_venv(
 }
 
 /// 会话级追加的系统提示词。空字符串清除；下一轮生效。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_session_system_prompt(
     state: State<'_, AppState>,
     session_id: String,
@@ -1279,7 +1284,7 @@ async fn set_session_system_prompt(
 }
 
 /// 会话级思考策略（默认 High）；下一轮生效。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_session_thinking(
     state: State<'_, AppState>,
     session_id: String,
@@ -1289,7 +1294,7 @@ async fn set_session_thinking(
 }
 
 /// 这个会话用的服务方 / 模型。下一轮生效。只改这一个会话。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_session_model(
     state: State<'_, AppState>,
     session_id: String,
@@ -1300,7 +1305,7 @@ async fn set_session_model(
 }
 
 /// 会话的多任务模式开关。下一轮生效。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_session_multitask(
     state: State<'_, AppState>,
     session_id: String,
@@ -1311,7 +1316,7 @@ async fn set_session_multitask(
 
 /// 界面按钮（转到后台 / 并行构建）→ 塞给当前轮的一条带外提醒。
 /// false = 此刻没有轮在跑。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn turn_nudge(
     state: State<'_, AppState>,
     session_id: String,
@@ -1324,7 +1329,7 @@ async fn turn_nudge(
 ///
 /// `[约束]` 只回 `has_api_key` / `key_source`，不回 key 本身。前端不需要它，
 /// 而一旦返回过，它就会出现在 devtools、日志和错误上报里。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn get_config(state: State<'_, AppState>) -> HostResult<config::ConfigStatus> {
     Ok(config::ConfigStatus::of(state.config().await))
 }
@@ -1340,7 +1345,7 @@ async fn get_config(state: State<'_, AppState>) -> HostResult<config::ConfigStat
 ///
 /// `[约束]` 走 `spawn_blocking`：Linux 上这一查是真跑一次 bwrap（同步等，
 /// 带上限），不能占着 tokio 的工作线程。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn sandbox_status() -> riot_runtime::SandboxStatus {
     tokio::task::spawn_blocking(riot_runtime::sandbox::status)
         .await
@@ -1358,7 +1363,7 @@ async fn sandbox_status() -> riot_runtime::SandboxStatus {
 ///
 /// `[约束]` 走 `spawn_blocking`。这个调用里等的是**用户去点系统对话框**，
 /// 时长完全不可控；占着 tokio 的工作线程会把别的命令一起拖住。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn sandbox_install() -> HostResult<()> {
     tokio::task::spawn_blocking(riot_runtime::sandbox::install)
         .await
@@ -1370,7 +1375,7 @@ async fn sandbox_install() -> HostResult<()> {
 /// 卸载命令隔离（删掉沙箱专用账户与凭证）。**Windows 上会弹一次 UAC。**
 ///
 /// `[约束]` 和安装同一条：走 `spawn_blocking`，等的是用户点系统对话框。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn sandbox_uninstall() -> HostResult<()> {
     tokio::task::spawn_blocking(riot_runtime::sandbox::uninstall)
         .await
@@ -1519,7 +1524,7 @@ async fn notify(app: tauri::AppHandle, title: String, body: String) {
     }
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_config(
     state: State<'_, AppState>,
     remote: State<'_, remote::Remote>,
@@ -1542,7 +1547,7 @@ async fn set_config(
 }
 
 /// 远程访问的运行状态：在不在听、地址、令牌、二维码。设置页用。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn remote_status(
     state: State<'_, AppState>,
     remote: State<'_, remote::Remote>,
@@ -1554,19 +1559,19 @@ async fn remote_status(
 /// 换一枚远程访问令牌。旧链接和旧二维码即刻作废，已经连着的不掉线。
 ///
 /// `[约束]` 令牌不进日志 —— 这个函数体内不允许有 tracing 调用。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn remote_rotate_token(remote: State<'_, remote::Remote>) -> HostResult<String> {
     remote.rotate_token().map_err(HostError::Config)
 }
 
 /// 给网页版的目录选择器翻宿主机的目录。桌面窗口用系统对话框，不走这里。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browse_dirs(path: Option<String>) -> HostResult<dir_browse::DirBrowse> {
     Ok(dir_browse::browse(path).await)
 }
 
 /// MCP 服务器的连接状态（设置页轮询它显示状态点和工具数）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn mcp_status(
     state: State<'_, AppState>,
 ) -> HostResult<Vec<riot_protocol::rpc::McpServerStatus>> {
@@ -1574,14 +1579,14 @@ async fn mcp_status(
 }
 
 /// 手动重连一个 MCP 服务器（设置页的「重连」按钮）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn mcp_restart(state: State<'_, AppState>, server_id: String) -> HostResult<()> {
     state.mcp_restart(&server_id).await
 }
 
 /// 当前可用的技能清单（含解析失败的，带原因）。
 /// `root` 传当前会话的项目根；不传只列全局 + 插件 + 内置技能。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn skills_list(
     state: State<'_, AppState>,
     root: Option<String>,
@@ -1594,7 +1599,7 @@ async fn skills_list(
 }
 
 /// 当前 MCP 服务器的标准 JSON（`{"mcpServers": {...}}`，生态通用格式）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn mcp_export_json(state: State<'_, AppState>) -> HostResult<String> {
     Ok(config::mcp_servers_to_json(
         &state.config().await.mcp_servers,
@@ -1606,7 +1611,7 @@ async fn mcp_export_json(state: State<'_, AppState>) -> HostResult<String> {
 /// 语义是替换不是追加：JSON 视图显示的就是全部，保存回来的也该是
 /// 全部 —— 追加语义下删除一个服务器要去表单里点，两个视图就打架了。
 /// 显示名不属于标准格式，按 id 从旧配置捡回来。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn mcp_import_json(
     state: State<'_, AppState>,
     raw: String,
@@ -1631,13 +1636,13 @@ async fn mcp_import_json(
 // ── 插件 ──────────────────────────────────────────────
 
 /// 已登记的插件：装了什么、开没开、各带了什么、哪里坏了。设置页看。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_status(state: State<'_, AppState>) -> HostResult<Vec<plugins::PluginStatus>> {
     Ok(state.plugins_status().await)
 }
 
 /// 市场清单。`refresh` 强制重拉，否则有缓存用缓存。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_market(
     state: State<'_, AppState>,
     refresh: bool,
@@ -1646,7 +1651,7 @@ async fn plugins_market(
 }
 
 /// 准备安装：取下来、读清单、给确认页一份预览。不改任何配置。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_prepare(
     state: State<'_, AppState>,
     source: plugins::SourceRequest,
@@ -1658,7 +1663,7 @@ async fn plugins_prepare(
 ///
 /// 装完立刻接线，不要求重启：MCP 服务器现连，技能目录每轮重扫，PATH 注入
 /// 每轮现装。让用户重启一次应用才能用刚装好的东西，是很容易被当成"没装上"的。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_commit(
     state: State<'_, AppState>,
     token: String,
@@ -1680,14 +1685,14 @@ async fn plugins_commit(
 }
 
 /// 放弃一次准备好的安装（确认页点了取消）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_discard(state: State<'_, AppState>, token: String) -> HostResult<()> {
     state.plugins_discard(&token).await;
     Ok(())
 }
 
 /// 启停一个插件。关掉 = 它的技能、命令、hooks、MCP、PATH 全部摘下，目录留着。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_set_enabled(
     state: State<'_, AppState>,
     id: String,
@@ -1697,13 +1702,13 @@ async fn plugins_set_enabled(
 }
 
 /// 卸载一个插件，连带摘掉它带的 MCP 服务器。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_uninstall(state: State<'_, AppState>, id: String) -> HostResult<()> {
     state.plugins_uninstall(&id).await
 }
 
 /// 升级到来源里的最新版。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_update(
     state: State<'_, AppState>,
     id: String,
@@ -1722,7 +1727,7 @@ async fn plugins_update(
 }
 
 /// 整体替换市场列表。回保存后的配置，和 `set_config` 一样让设置页原地刷新。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn plugins_set_marketplaces(
     state: State<'_, AppState>,
     marketplaces: Vec<config::MarketplaceConfig>,
@@ -1734,7 +1739,7 @@ async fn plugins_set_marketplaces(
 ///
 /// `[约束]` key 参数不能出现在任何日志或错误消息里 —— 这个函数体内
 /// 不允许有 tracing 调用。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn set_api_key(
     state: State<'_, AppState>,
     provider_id: String,
@@ -1749,7 +1754,7 @@ async fn set_api_key(
 }
 
 /// 设置 → 环境变量：名字和打码后的值。整值不出宿主。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn env_vars_list(state: State<'_, AppState>) -> HostResult<Vec<config::UserEnvEntry>> {
     Ok(state.user_env_names().await)
 }
@@ -1760,7 +1765,7 @@ async fn env_vars_list(state: State<'_, AppState>) -> HostResult<Vec<config::Use
 ///
 /// `[约束]` 同 `set_api_key`：`value` 不能出现在任何日志或错误消息里，
 /// 这个函数体内不允许有 tracing 调用。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn env_var_set(
     state: State<'_, AppState>,
     name: String,
@@ -1771,7 +1776,7 @@ async fn env_var_set(
 }
 
 /// 改一个用户环境变量的范围（设置页），回新的清单。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn env_var_set_scope(
     state: State<'_, AppState>,
     name: String,
@@ -1782,7 +1787,7 @@ async fn env_var_set_scope(
 }
 
 /// 环境变量组的说明清单（按前缀排序）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn env_groups_list(
     state: State<'_, AppState>,
 ) -> HostResult<Vec<riot_protocol::UserEnvGroup>> {
@@ -1790,7 +1795,7 @@ async fn env_groups_list(
 }
 
 /// 写或删一条环境变量组的说明（空 = 删除），回新的清单。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn env_group_set(
     state: State<'_, AppState>,
     prefix: String,
@@ -1806,7 +1811,7 @@ async fn env_group_set(
 // 都是用户在界面上的操作，不经过模型。
 
 /// 会话层机密值列表（不含值）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn secrets_list(
     state: State<'_, AppState>,
     session_id: String,
@@ -1829,7 +1834,7 @@ async fn secrets_reveal(
 }
 
 /// 删掉一个会话层机密值，回新的列表。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn secrets_remove(
     state: State<'_, AppState>,
     session_id: String,
@@ -1840,7 +1845,7 @@ async fn secrets_remove(
 }
 
 /// 改一个会话层机密值的范围，回新的列表。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn secrets_set_scope(
     state: State<'_, AppState>,
     session_id: String,
@@ -1852,7 +1857,7 @@ async fn secrets_set_scope(
 }
 
 /// 存为永久：移到「设置 → 环境变量」，回新的列表。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn secrets_promote(
     state: State<'_, AppState>,
     session_id: String,
@@ -1924,7 +1929,7 @@ async fn browser_close(
 
 /// 地址栏跳转。用户自己输的，不问权限 —— 但 scheme 要过白名单，
 /// 理由见 [`browser::access::panel_navigable`]。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_navigate(
     state: State<'_, AppState>,
     session_id: String,
@@ -1942,7 +1947,7 @@ async fn browser_navigate(
 ///
 /// 合成一条命令而不是 back / forward 两条:两边的实现只差一个符号，
 /// 而每多一条命令就要同步 build.rs、capabilities 和 ACL 用例三处。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_history(
     state: State<'_, AppState>,
     session_id: String,
@@ -1953,14 +1958,14 @@ async fn browser_history(
 }
 
 /// 刷新当前页面。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_reload(state: State<'_, AppState>, session_id: String) -> HostResult<()> {
     let b = state.panel_browser(&session_id).await?;
     b.reload().await.map_err(HostError::Browser)
 }
 
 /// 标签栏 + 工具栏的状态。面板定期问，用来跟上页面自己发起的跳转。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_state(
     state: State<'_, AppState>,
     session_id: String,
@@ -1970,7 +1975,7 @@ async fn browser_state(
 }
 
 /// 新开一个标签页并切过去。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_new_tab(
     state: State<'_, AppState>,
     session_id: String,
@@ -1981,7 +1986,7 @@ async fn browser_new_tab(
 
 /// 关一个标签页。关掉最后一个就是空清单，不补新页 —— 界面据此收掉
 /// 浏览器标签（见 access::close_tab 的说明）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_close_tab(
     state: State<'_, AppState>,
     session_id: String,
@@ -1993,7 +1998,7 @@ async fn browser_close_tab(
 
 /// 切到某个标签页。画面和工具栏都跟着它 —— 模型的浏览器工具也一样，
 /// 见 `BrowserAccess for HostBrowser` 的说明。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_select_tab(
     state: State<'_, AppState>,
     session_id: String,
@@ -2034,7 +2039,7 @@ async fn browser_watch_tabs(
 /// `scale` 是面板所在屏幕的像素密度。它决定同一块地方用多少物理像素去画，
 /// 不改变页面的排版尺寸。画面被缩小显示时（Web 模式），页面的渲染密度由
 /// 宿主按缩放比往下折，见 `access::render_scale`。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_resize(
     state: State<'_, AppState>,
     session_id: String,
@@ -2051,7 +2056,7 @@ async fn browser_resize(
 }
 
 /// 把面板上的输入打到页面里。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_input(
     state: State<'_, AppState>,
     session_id: String,
@@ -2065,7 +2070,7 @@ async fn browser_input(
 ///
 /// 用户在"取件"模式下点面板某处 —— 前端不把它当真实点击转发，而是调这个
 /// 拿到 selector，再交给用户/模型。坐标是视口 CSS 坐标。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_pick(
     state: State<'_, AppState>,
     session_id: String,
@@ -2078,14 +2083,14 @@ async fn browser_pick(
 
 /// 页面里当前选中的文本。面板的"复制"用：页面在另一个进程里，选区得
 /// 取回来写进面板这一侧的剪贴板（网页版远程时那才是用户手里的剪贴板）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_selection(state: State<'_, AppState>, session_id: String) -> HostResult<String> {
     let b = state.panel_browser(&session_id).await?;
     b.selection_text().await.map_err(HostError::Browser)
 }
 
 /// 取件模式下鼠标移动:把高亮框移到光标下的元素上。前端已节流。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_pick_hover(
     state: State<'_, AppState>,
     session_id: String,
@@ -2097,7 +2102,7 @@ async fn browser_pick_hover(
 }
 
 /// 撤掉取件高亮框（退出取件模式、鼠标离开画面、点选完成）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn browser_pick_clear(state: State<'_, AppState>, session_id: String) -> HostResult<()> {
     // 浏览器没起来也算成功:没有页面就没有要清的高亮。
     if let Ok(b) = state.panel_browser(&session_id).await {
@@ -2135,13 +2140,13 @@ async fn term_open(
 }
 
 /// 把键盘输入写进 shell。`data` 是 xterm 给的原始串（含控制序列）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn term_write(terms: State<'_, term::Terminals>, id: u32, data: String) -> HostResult<()> {
     Ok(terms.write(id, &data)?)
 }
 
 /// 面板里的终端尺寸变了，PTY 跟着变 —— 不同步的话 shell 按旧宽度折行。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn term_resize(
     terms: State<'_, term::Terminals>,
     id: u32,
@@ -2152,14 +2157,14 @@ async fn term_resize(
 }
 
 /// 关一个终端（杀掉 shell）。幂等。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn term_close(terms: State<'_, term::Terminals>, id: u32) -> HostResult<()> {
     terms.close(id);
     Ok(())
 }
 
 /// 现有的终端。面板重建标签栏、以及发现模型起了新服务，都靠它。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn term_list(terms: State<'_, term::Terminals>) -> HostResult<Vec<term::TermSummary>> {
     Ok(terms.list())
 }
@@ -2184,7 +2189,7 @@ async fn term_attach(
 /// `[约束]` 这条命令只有面板会调 —— 模型侧的 `TerminalAccess` 里没有对应
 /// 方法，它不能给自己开权限。共享只给读，停仍然只认模型自己起的终端，
 /// 理由见 `term_access` 的模块文档。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn term_share(terms: State<'_, term::Terminals>, id: u32, shared: bool) -> HostResult<()> {
     terms.set_shared(id, shared);
     Ok(())
@@ -2192,7 +2197,7 @@ async fn term_share(terms: State<'_, term::Terminals>, id: u32, shared: bool) ->
 
 /// 这个终端的前台有没有正在跑的进程。关标签前的确认用 ——
 /// 一键杀掉正忙的 dev server 不该是无声的。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn term_busy(terms: State<'_, term::Terminals>, id: u32) -> HostResult<bool> {
     Ok(terms.is_busy(id))
 }
@@ -2208,7 +2213,7 @@ async fn term_busy(terms: State<'_, term::Terminals>, id: u32) -> HostResult<boo
 /// `[约束]` 必须限大小。一张手机拍的照片十几 MB，读进来再 base64 变二十
 /// 多 MB，光是 IPC 那一跳就能让界面卡住一两秒 —— 而它最终还是会被服务方
 /// 的单图上限拒掉。在这里拦住，用户立刻知道是哪张图的问题。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn read_image(state: State<'_, AppState>, path: String) -> HostResult<image_file::ImageOutput> {
     let path = preview::resolve(&state, &path).await?;
     // 读图报的是一句原文；这边包成键，原文留作细节。
@@ -2232,7 +2237,7 @@ const MAX_PREVIEW_FILE: u64 = 32 * 1024 * 1024;
 ///
 /// 只在用户点击界面上已展示的路径时调用，语义与 `read_image` 一致：
 /// 读的是用户自己机器上、自己点开的文件。范围见 [`preview`]。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn read_file_bytes(state: State<'_, AppState>, path: String) -> HostResult<ipc::Response> {
     let path = preview::resolve(&state, &path).await?;
     let meta = tokio::fs::metadata(&path)
@@ -2279,7 +2284,7 @@ fn content_sha256(bytes: &[u8]) -> String {
 /// 文件的权限位、扩展属性、指向它的硬链接会跟着丢。
 // 豁免理由：宿主层，写的就是用户点开的那个真实文件；不在黄金回放的确定性范围里。
 #[allow(clippy::disallowed_methods)]
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn write_file_text(
     state: State<'_, AppState>,
     path: String,
@@ -2316,7 +2321,7 @@ async fn write_file_text(
 ///
 /// 只是登记，不创建会话 —— 项目和会话是两层：项目是侧边栏的分组，
 /// 会话才绑定围栏。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn add_project(state: State<'_, AppState>, path: String) -> HostResult<String> {
     let f = fence::Fence::new(&path)?;
     let root = f.root().display().to_string();
@@ -2339,7 +2344,7 @@ async fn add_project(state: State<'_, AppState>, path: String) -> HostResult<Str
 }
 
 /// 在某个项目下开一个新会话。会话从创建起就绑定这个目录，永不改变。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn create_session(
     state: State<'_, AppState>,
     root: String,
@@ -2351,18 +2356,9 @@ async fn create_session(
 ///
 /// 侧栏和欢迎页用来标失效项目：目录是用户在访达里删的，配置里的
 /// 列表不会自己消失。每次点开再 canonicalize 失败再整页报错，太晚了。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 fn probe_dirs(paths: Vec<String>) -> Vec<String> {
     fence::missing_dirs(paths)
-}
-
-/// 这个路径在磁盘上存在吗。打开本地文件前的前置检查。
-///
-/// opener 插件是分离式启动（spawn 完不等结果），目标不存在也报成功，
-/// 用户看到的就是"点了没反应"。先问一句存在与否，界面才有机会说"打不开"。
-#[cfg_attr(feature = "desktop", tauri::command)]
-fn path_exists(path: String) -> bool {
-    std::path::Path::new(&path).exists()
 }
 
 /// 用系统默认应用打开本地文件；可执行类的改成在文件夹里显示。
@@ -2374,13 +2370,13 @@ fn open_local_path(app: tauri::AppHandle, path: String) -> HostResult<open_local
 }
 
 /// 所有活着的会话。前端启动或刷新后用它对齐侧边栏。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn list_sessions(state: State<'_, AppState>) -> HostResult<Vec<state::SessionInfo>> {
     Ok(state.list_sessions().await)
 }
 
 /// 一个会话的完整历史。切回这个会话时前端用它重建对话流。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn get_history(
     state: State<'_, AppState>,
     session_id: String,
@@ -2390,7 +2386,7 @@ async fn get_history(
 
 /// 删除会话（中断正在跑的轮子）。幂等。worktree 会话：`discard_worktree`
 /// 为 true 连 worktree 和分支一起删，false 留着，不给就干净才删。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn delete_session(
     state: State<'_, AppState>,
     session_id: String,
@@ -2403,7 +2399,7 @@ async fn delete_session(
 }
 
 /// 重命名会话。空标题清除手动名，回退到第一条消息。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn rename_session(
     state: State<'_, AppState>,
     session_id: String,
@@ -2414,7 +2410,7 @@ async fn rename_session(
 
 /// 把项目从列表移除并关闭它下面的会话。**不删磁盘上的目录。**
 /// 返回被关闭的会话 id，前端拿它清理界面。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn remove_project(state: State<'_, AppState>, root: String) -> HostResult<Vec<String>> {
     Ok(state.remove_project(&root).await)
 }
@@ -2423,7 +2419,7 @@ async fn remove_project(state: State<'_, AppState>, root: String) -> HostResult<
 ///
 /// `provider_id` / `model` 不传就用当前激活的 —— 设置页测的是
 /// "正在编辑的那个"，不一定是激活的。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn test_connection(
     state: State<'_, AppState>,
     provider_id: Option<String>,
@@ -2449,7 +2445,7 @@ async fn test_connection(
 }
 
 /// 测一个模型能不能看图（发一张纯红色小图问颜色）。引导页配视觉模型时用。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn test_vision(
     state: State<'_, AppState>,
     provider_id: String,
@@ -2471,7 +2467,7 @@ async fn test_vision(
 ///
 /// 传的是**正在编辑的**地址而不是已保存的配置 —— 用户的期待是"填完点
 /// 测试"，要求先保存再测会让他在两个按钮之间来回跑。空地址测内置实例。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn test_search_backend(state: State<'_, AppState>, base_url: String) -> HostResult<String> {
     Ok(probe_text(&state, Ok(riot_protocol::rpc::RpcRequest::ProbeSearch { base_url }))
         .await?
@@ -2500,7 +2496,7 @@ async fn probe_text(
 }
 
 /// 拉取某个 provider 的可用模型列表（`GET /v1/models`）。
-#[cfg_attr(feature = "desktop", tauri::command)]
+#[host_command]
 async fn list_models(state: State<'_, AppState>, provider_id: String) -> HostResult<Vec<String>> {
     let config = state.config().await;
     let p = config
@@ -2949,192 +2945,8 @@ pub fn run() {
         .manage(update::Pending::default())
         // [约束] invoke_handler 只能调用一次。调多次只有最后一次生效，
         // 而且是静默失败 —— 前面注册的命令全部变成 "command not found"。
-        .invoke_handler(tauri::generate_handler![
-            subscribe_session,
-            send_turn,
-            regenerate_turn,
-            resend_turn,
-            edit_message,
-            delete_message,
-            restore_preview,
-            restore_checkpoint,
-            redo_checkpoint,
-            fork_session,
-            fork_preview,
-            worktree_status,
-            orphan_worktrees,
-            discard_orphan_worktree,
-            queue_list,
-            queue_remove,
-            queue_take,
-            task_cancel,
-            task_history,
-            session_compact,
-            slash_commands,
-            slash_expand,
-            hooks_list,
-            memory_list,
-            memory_save,
-            memory_delete,
-            project_trust_status,
-            project_trust_set,
-            toolchain_check,
-            crash_latest,
-            cli_status,
-            test_vision,
-            cli_install,
-            global_agents_read,
-            global_agents_write,
-            search_files,
-            list_dir,
-            schedule_list,
-            schedule_create,
-            schedule_set_enabled,
-            schedule_update,
-            schedule_delete,
-            schedule_run_now,
-            schedule_missed,
-            schedule_ack_missed,
-            interrupt,
-            session_changes,
-            apply_patch,
-            widget_fetch,
-            apps_list,
-            app_create,
-            app_get,
-            app_update,
-            app_delete,
-            app_storage_get,
-            app_storage_set,
-            app_snapshot,
-            app_versions,
-            app_versions_name,
-            app_restore,
-            app_frame_token,
-            app_server_status,
-            app_server_start,
-            app_server_stop,
-            app_export,
-            app_import,
-            app_permissions,
-            app_permission_set,
-            app_allow_domain,
-            app_server_scope,
-            app_perm_news,
-            app_perm_ack,
-            app_trust,
-            app_opened,
-            app_updates,
-            app_activity,
-            app_server_log,
-            app_cover,
-            app_usage,
-            app_cover_set,
-            app_log_clear,
-            app_storage_clear,
-            app_running,
-            app_ai_complete,
-            app_use,
-            app_file_read,
-            app_file_write,
-            app_menubar_set,
-            session_git_changes,
-            session_context_breakdown,
-            respond_permission,
-            set_permission_mode,
-            set_session_planning,
-            set_session_sampling,
-            detect_venvs,
-            set_session_python_venv,
-            set_session_system_prompt,
-            set_session_thinking,
-            set_session_model,
-            set_session_multitask,
-            turn_nudge,
-            browser_open,
-            browser_close,
-            browser_navigate,
-            browser_history,
-            browser_reload,
-            browser_state,
-            browser_new_tab,
-            browser_close_tab,
-            browser_select_tab,
-            browser_watch_tabs,
-            browser_resize,
-            browser_input,
-            browser_selection,
-            browser_pick,
-            browser_pick_hover,
-            browser_pick_clear,
-            browser_scope_list,
-            browser_scope_revoke,
-            term_open,
-            term_write,
-            term_resize,
-            term_close,
-            term_list,
-            term_attach,
-            term_share,
-            term_busy,
-            read_image,
-            read_file_bytes,
-            write_file_text,
-            clipboard_paths,
-            get_config,
-            app_version,
-            set_appearance,
-            check_update,
-            update_download,
-            update_install,
-            native_labels,
-            notify,
-            set_config,
-            set_api_key,
-            env_vars_list,
-            env_var_set,
-            env_var_set_scope,
-            env_groups_list,
-            env_group_set,
-            secrets_list,
-            secrets_reveal,
-            secrets_remove,
-            secrets_set_scope,
-            secrets_promote,
-            mcp_status,
-            mcp_restart,
-            mcp_export_json,
-            mcp_import_json,
-            skills_list,
-            sandbox_status,
-            sandbox_install,
-            sandbox_uninstall,
-            plugins_status,
-            plugins_market,
-            plugins_prepare,
-            plugins_commit,
-            plugins_discard,
-            plugins_set_enabled,
-            plugins_uninstall,
-            plugins_update,
-            plugins_set_marketplaces,
-            add_project,
-            create_session,
-            probe_dirs,
-            path_exists,
-            open_local_path,
-            list_sessions,
-            get_history,
-            delete_session,
-            rename_session,
-            remove_project,
-            test_connection,
-            test_search_backend,
-            list_models,
-            remote_status,
-            remote_rotate_token,
-            browse_dirs,
-        ])
+        // 命令表只有一份：src/command_table.rs。
+        .invoke_handler(invoke_handler())
         // 启动时把 MCP 连接对齐配置。放 setup 里而不是 restore：
         // spawn 连接任务要求 runtime 已经起来，restore 跑在那之前。
         .on_window_event(main_tray::on_window_event)

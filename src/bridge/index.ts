@@ -35,6 +35,7 @@ export {
   splitUiError,
 } from "./errors";
 export type { SplitError, UiErrorPayload, UiTextPayload } from "./errors";
+import type { HostCommand } from "./commands";
 import { type UiErrorPayload, type UiTextPayload, toHostError } from "./errors";
 import { t } from "../i18n";
 
@@ -176,7 +177,7 @@ const NO_DEADLINE = null;
  * 被节流时会攒成一批一起烧。
  */
 function invoke<T>(
-  command: string,
+  command: HostCommand,
   args?: Record<string, unknown>,
   timeoutMs: number | null = T_FAST,
 ): Promise<T> {

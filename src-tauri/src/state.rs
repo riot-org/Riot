@@ -843,7 +843,7 @@ impl AppState {
 
     /// 配置和持久化都指向 `p` 所在目录而不是用户真实的配置目录。**只给测试用。**
     #[cfg(test)]
-    fn with_config_path(p: PathBuf) -> Self {
+    pub(crate) fn with_config_path(p: PathBuf) -> Self {
         Self::restore_at(p)
     }
 

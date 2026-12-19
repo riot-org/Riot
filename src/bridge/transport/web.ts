@@ -23,6 +23,7 @@
  */
 
 import { t } from "../../i18n";
+import type { HostCommand } from "../commands";
 import { type UiTextPayload, renderUiText } from "../errors";
 import type { AppearanceApplied, HostChannel, LinkStatus, Transport } from "./types";
 import { TransportDisconnected } from "./types";
@@ -126,7 +127,7 @@ export class WebTransport implements Transport {
 
   /* ── Transport ─────────────────────────────── */
 
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  invoke<T>(cmd: HostCommand, args?: Record<string, unknown>): Promise<T> {
     if (this.linkStatus === "auth-required") {
       return Promise.reject(new TransportDisconnected(t("errors.authRequired")));
     }

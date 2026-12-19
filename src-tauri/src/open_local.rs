@@ -124,7 +124,7 @@ const RISKY_MACOS: &[&str] = &[
 ];
 
 /// 豁免理由：宿主层，判断的是用户磁盘上真实文件的权限位，没有注入的
-/// FileSystem 可走（同 lib.rs 里 path_exists 的直接 `Path::exists`）。
+/// FileSystem 可走。
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods)]
 fn has_exec_bit(path: &Path) -> bool {

@@ -162,6 +162,22 @@ pub struct ConnCtx {
 }
 
 impl ConnCtx {
+    /// 没有真连接的上下文：通道消息发进一个没人读的队列。只给测试用。
+    #[cfg(test)]
+    pub fn detached(viewer: &str) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel::<Out>();
+        std::mem::forget(rx);
+        Self {
+            viewer: viewer.to_owned(),
+            out: Arc::new(Outbound {
+                tx,
+                pending: AtomicUsize::new(0),
+                raw_pending: Mutex::default(),
+                closed: AtomicBool::new(false),
+            }),
+        }
+    }
+
     /// 把 args 里的一个通道号变成一条真正的 [`Channel`]：宿主那头照常
     /// `send`，消息落到这条连接的出口队列。连接断了 `send` 报错，持有它的
     /// 一方（终端读线程、浏览器扇出）据此把出口摘掉。
