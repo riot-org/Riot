@@ -342,7 +342,7 @@ SessionForkPreview { session_id, message_id }
 | `crates/riot-protocol/src/fork.rs`（新）、`rpc.rs` | `ForkWorktree`、`ForkPreview`、`ForkFiles`；两个请求和应答。`pnpm gen` 重新生成 `schemas/protocol.json` 和 `src/bridge/generated.ts` |
 | `crates/riot-kernel/src/checkpoint.rs` | `copy_slices`（按 id 复制切片 + 引用到的 blob，硬链接优先，可选路径改写）；`FileSnapshot::relocated` |
 | `crates/riot-kernel/src/tasks.rs` | `copy_for_fork`：按调用 id 复制子 agent transcript 和 `tasks.json` |
-| `crates/riot-kernel/src/session.rs`、`manager.rs`、`lib.rs`、`slash.rs` | 分叉点、预览、物化、落文件；首轮一次性提醒；`/fork` |
+| `crates/riot-kernel/src/session/`（`fork.rs` 为主）、`manager.rs`、`lib.rs`、`slash.rs` | 分叉点、预览、物化、落文件；首轮一次性提醒；`/fork` |
 | `src-tauri/src/worktree.rs`（新） | 建（带未提交状态）、查状态、删、列孤儿 |
 | `src-tauri/src/state.rs`、`persist.rs`、`lib.rs`、`remote/dispatch.rs`、`build.rs`、`capabilities/` | 上面那些宿主命令；`forked_from` 进索引和 `SessionInfo`；删除时的 worktree 收尾 |
 | `src/bridge/index.ts`、`src/lib/sessionList.ts` | 命令封装、`projectRootOf`；会话列表比对带上分叉来源 |

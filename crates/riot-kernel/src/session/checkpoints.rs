@@ -1,0 +1,248 @@
+//! 按用户气泡回退文件：拍照、预览、回退与重做（见 crate::checkpoint）。
+
+use super::*;
+
+impl Session {
+    /// 本会话经工具改过的文件，及各自改动前的内容。改动视图用。
+    pub async fn changes(&self) -> Vec<crate::changes::FileChange> {
+        // 基线在水合时从磁盘（或对话记录）装回来。不先水合的话，
+        // 重启后只打开改动面板会看到空的 —— 历史还没加载，基线也没有。
+        self.hydrate().await;
+        crate::changes::collect(&self.cwd, self.file_state.baselines()).await
+    }
+
+    /// 工作区相对所选基线的差异(Git 面板)。跟对话历史无关,
+    /// 不用水合 —— 只是以会话的项目目录为根跑 git。
+    pub async fn git_changes(&self, base: Option<&str>) -> riot_protocol::GitChanges {
+        crate::git_changes::collect(&self.cwd, base).await
+    }
+
+    pub(super) fn checkpoints_dir(&self) -> Option<std::path::PathBuf> {
+        self.persist
+            .as_ref()
+            .map(|p| crate::checkpoint::dir_of(p.store.dir(), self.id.as_str()))
+    }
+
+    /// 有文件切片的用户提问 id。切回会话时界面靠它决定画不画回退。
+    pub fn checkpoint_ids(&self) -> Vec<String> {
+        self.checkpoints_dir()
+            .map(|d| crate::checkpoint::list_ids(&d))
+            .unwrap_or_default()
+    }
+
+    /// 还有没走完的 Restore 可以 Redo（栈非空）。
+    pub fn redo_available(&self) -> bool {
+        self.checkpoints_dir()
+            .is_some_and(|d| crate::checkpoint::redo_available(&d))
+    }
+
+    pub(super) fn clear_redo(&self) {
+        if let Some(dir) = self.checkpoints_dir() {
+            crate::checkpoint::clear_redo(&dir);
+        }
+    }
+
+    pub(super) fn baseline_paths(&self) -> Vec<std::path::PathBuf> {
+        self.file_state
+            .baselines()
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    pub(super) async fn capture_checkpoint(&self, user_msg_id: &str) {
+        let Some(dir) = self.checkpoints_dir() else {
+            return;
+        };
+        let snap = crate::checkpoint::capture(&dir, self.baseline_paths()).await;
+        if let Err(e) = crate::checkpoint::save_snapshot(
+            &crate::checkpoint::slice_path(&dir, user_msg_id),
+            &snap,
+        ) {
+            tracing::warn!(error = %e, "检查点没写上盘");
+        }
+    }
+
+    /// 轮次结束 / 回退 / 前进之后：刷 head，顺手清掉没人引用的 blob。
+    /// 这些时刻都在 `running` 下，和拍切片串行（见 checkpoint 模块文档）。
+    pub(super) async fn write_head_checkpoint(&self) {
+        let Some(dir) = self.checkpoints_dir() else {
+            return;
+        };
+        let snap = crate::checkpoint::capture(&dir, self.baseline_paths()).await;
+        if let Err(e) = crate::checkpoint::save_snapshot(&crate::checkpoint::head_path(&dir), &snap)
+        {
+            tracing::warn!(error = %e, "head 检查点没写上盘");
+        }
+        crate::checkpoint::gc(&dir);
+    }
+
+    pub(super) async fn apply_snapshot(
+        &self,
+        dir: &std::path::Path,
+        snap: &crate::checkpoint::FileSnapshot,
+    ) -> RestoreResult {
+        crate::checkpoint::apply(
+            dir,
+            snap,
+            &self.file_state.baselines(),
+            self.file_state_for_tools().as_ref(),
+            &self.cwd,
+        )
+        .await
+    }
+
+    pub(super) async fn apply_checkpoint_if_present(&self, user_msg_id: &str) {
+        let Some(dir) = self.checkpoints_dir() else {
+            return;
+        };
+        let Some(snap) =
+            crate::checkpoint::load_snapshot(&crate::checkpoint::slice_path(&dir, user_msg_id))
+        else {
+            return;
+        };
+        let report = self.apply_snapshot(&dir, &snap).await;
+        if !report.failed.is_empty() {
+            tracing::warn!(failed = report.failed.len(), "重发前写回检查点有文件失败");
+        }
+    }
+
+    pub(super) async fn require_live_user_prompt(&self, message_id: &str) -> Result<(), SessionError> {
+        let live = self.history.lock().await;
+        let Some(m) = live.iter().find(|m| m.id().as_str() == message_id) else {
+            drop(live);
+            return Err(self.missing_message_error(message_id).await);
+        };
+        if !m.is_user_prompt() {
+            return Err(SessionError::invalid(ui_error!(
+                "kernel.history.resendNotPrompt"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 回退预览：会动哪些文件、有没有手改、哪些跳过。不占 `running`。
+    pub async fn restore_preview(
+        &self,
+        message_id: &str,
+    ) -> Result<riot_protocol::RestorePreview, SessionError> {
+        self.hydrate().await;
+        self.require_live_user_prompt(message_id).await?;
+        let Some(dir) = self.checkpoints_dir() else {
+            return Err(SessionError::invalid(ui_error!(
+                "kernel.history.noCheckpoint"
+            )));
+        };
+        let Some(snap) =
+            crate::checkpoint::load_snapshot(&crate::checkpoint::slice_path(&dir, message_id))
+        else {
+            return Err(SessionError::invalid(ui_error!(
+                "kernel.history.noCheckpoint"
+            )));
+        };
+        let head = crate::checkpoint::load_snapshot(&crate::checkpoint::head_path(&dir));
+        Ok(crate::checkpoint::preview(
+            message_id,
+            &snap,
+            &self.file_state.baselines(),
+            head.as_ref(),
+            &self.cwd,
+        )
+        .await)
+    }
+
+    /// 丢掉这条用户提问的回复及之后的对话，文件回到它发出时。提问留下。
+    pub async fn restore(&self, message_id: &str) -> Result<RestoreResult, SessionError> {
+        self.with_idle_lock(async {
+            self.require_live_user_prompt(message_id).await?;
+            let Some(dir) = self.checkpoints_dir() else {
+                return Err(SessionError::invalid(ui_error!(
+                    "kernel.history.noCheckpoint"
+                )));
+            };
+            let Some(snap) =
+                crate::checkpoint::load_snapshot(&crate::checkpoint::slice_path(&dir, message_id))
+            else {
+                return Err(SessionError::invalid(ui_error!(
+                    "kernel.history.noCheckpoint"
+                )));
+            };
+            // 校验都过了才动手。先停子 agent 再拍现场、再写盘：被截掉的轮次
+            // 后面可能还有子 agent 在往这些文件里写，晚一步它就把刚写回的
+            // 内容又盖掉（cancel 只是令牌，尽力而为；after_history_cut 里
+            // 还会再喊一次，幂等）。
+            self.tasks.cancel_all();
+            let files = crate::checkpoint::capture(&dir, self.baseline_paths()).await;
+            let baselines = crate::checkpoint::store_baselines(&dir, &self.file_state.baselines());
+            let cut = self.cut_history_to(message_id).await?;
+            if let Err(e) = crate::checkpoint::push_redo(
+                &dir,
+                &crate::checkpoint::RedoDump {
+                    files,
+                    baselines,
+                    discarded_live: cut.discarded_live,
+                    discarded_archived: cut.discarded_archived,
+                },
+            ) {
+                tracing::warn!(error = %e, "redo 栈没写上盘，这次回退将无法 Redo");
+            }
+            let mut result = self.apply_snapshot(&dir, &snap).await;
+            // head 是脏检查的对照。回退刚把磁盘换成切片，不刷的话下一次
+            // 预览会把这次回退本身当成"用户手改过"报出来。
+            self.write_head_checkpoint().await;
+            if let Some(p) = &self.persist {
+                p.log.append_rewind(&cut.keep_id);
+            }
+            let env_seen = crate::env::last_snapshot_text(&self.history.lock().await);
+            self.after_history_cut(env_seen).await;
+            result.redo_available = crate::checkpoint::redo_available(&dir);
+            Ok(result)
+        })
+        .await
+    }
+
+    /// 把最近一次 Restore 撤回去。
+    pub async fn redo(&self) -> Result<RestoreResult, SessionError> {
+        self.with_idle_lock(async {
+            let Some(dir) = self.checkpoints_dir() else {
+                return Err(SessionError::invalid(ui_error!("kernel.history.noRedo")));
+            };
+            let Some(dump) = crate::checkpoint::pop_redo(&dir) else {
+                return Err(SessionError::invalid(ui_error!("kernel.history.noRedo")));
+            };
+            let mut result = self.apply_snapshot(&dir, &dump.files).await;
+            // 回退时被 forget 掉的基线（切片之后新建的文件）补回来，不然
+            // 文件在盘上、改动栏里却没了。`note_baseline` 只补空缺，已有的
+            // 不会被盖；只挑缺的补是为了少写几次基线 sidecar。
+            {
+                let have: std::collections::HashSet<std::path::PathBuf> =
+                    self.baseline_paths().into_iter().collect();
+                let cache = self.file_state_for_tools();
+                for (path, before) in crate::checkpoint::resolve_baselines(&dir, &dump.baselines) {
+                    if !have.contains(&path) {
+                        cache.note_baseline(path, before);
+                    }
+                }
+            }
+            // `[约束]` 必须在上面读完这层的正文和 v0 之后：弹掉的层不再被
+            // redo.json 引用，这里面的 gc 会把只有它引用的 blob 删掉。
+            self.write_head_checkpoint().await;
+            {
+                let mut live = self.history.lock().await;
+                let mut archived = self.ui_archive.lock().await;
+                archived.extend(dump.discarded_archived);
+                live.extend(dump.discarded_live);
+            }
+            if let Some(p) = &self.persist {
+                p.log.append_unrewind();
+            }
+            result.redo_available = crate::checkpoint::redo_available(&dir);
+            let env_seen = crate::env::last_snapshot_text(&self.history.lock().await);
+            *self.live_stream.lock().await = LiveStream::default();
+            // 只换指纹：档位和多任务准则不动（和截断类的改写不同，见 forget_injected）。
+            self.env_memory.lock().await.seen = env_seen;
+            Ok(result)
+        })
+        .await
+    }
+}

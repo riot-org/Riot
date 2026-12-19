@@ -49,7 +49,7 @@
 |------|------|------|
 | `RequestEnv` 表单 | `riot-tools/src/tools/env.rs` | 用户填的值由表单直接存进设置（auth.json），模型只拿到变量名 |
 | `${env:NAME}` 填表 | `riot-tools/src/tools/browser.rs`（`resolve_env_refs`、`env_fill_consent`） | BrowserType / FillForm 在工具层展开，每次确认，回执里把值换回引用 |
-| 进程注入 | `riot-kernel/src/session.rs`（`UserEnvRunner`） | 设置里**全部**变量注入每个子进程，命令里写 `$NAME` |
+| 进程注入 | `riot-kernel/src/session/runners.rs`（`UserEnvRunner`） | 设置里**全部**变量注入每个子进程，命令里写 `$NAME` |
 | 配置里的引用 | `riot-config/src/config.rs`（`expand_env_refs`） | MCP 服务器 env、SSH 连接里写 `${env:NAME}` |
 | 出口遮蔽 | `riot-tools/src/scheduler.rs`（`redact`）、`user_env::mask`、`redact` | 工具结果发给模型前：按厂商前缀认 key，再把设置里的值按原文换成 `[已遮蔽：$NAME]` |
 

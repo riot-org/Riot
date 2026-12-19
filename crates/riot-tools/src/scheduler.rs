@@ -70,7 +70,7 @@ pub struct Scheduler {
     ///
     /// `[约束]` `None` 表示**不检查**，只在测试里可以这样 —— 那些用例
     /// 验证的是调度行为（顺序、配对、级联），权限会把它们变成两件事。
-    /// 生产路径必须调 [`Scheduler::with_gate`]，`session.rs` 里有一个
+    /// 生产路径必须调 [`Scheduler::with_gate`]，riot-kernel 的 `session/run.rs` 里有一个
     /// 测试盯着这一点。
     gate: Option<Arc<dyn PermissionGate>>,
     /// 工具产物（截图原图等）的落盘目录。宿主按会话装配；默认指向

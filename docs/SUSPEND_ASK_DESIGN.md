@@ -156,7 +156,7 @@ Resume 回合
 - `crates/riot-tools/src/scheduler.rs`：挂起和推迟
 - `crates/riot-core/src/agent_loop.rs`、`invariants.rs`：以挂起收场
 - `crates/riot-kernel/src/gate.rs`：`suspendable`、`apply_answer`
-- `crates/riot-kernel/src/session.rs`：`suspended` 状态、`TurnStart::Resume`、`submit` / 停止 / `after_history_cut` 的处理、快照
+- `crates/riot-kernel/src/session/`（`suspend.rs`、`run.rs` 的 `resume_or_close`）：`suspended` 状态、`TurnStart::Resume`、`submit` / 停止 / `after_history_cut` 的处理、快照
 - `crates/riot-kernel/src/manager.rs`：`respond_permission` 命中挂起记录
 - `crates/riot-store`：`Suspend` / `SuspendAnswer` 记录和重建
 - `src-tauri/src/schedule.rs`：等待处理状态和通知

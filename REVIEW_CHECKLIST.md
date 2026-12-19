@@ -382,11 +382,14 @@
 
 ## E 组:内核 riot-kernel + 存储
 
-### ☐ E1 · session.rs —— 🔴 极高 · 约 3.8k 行(单文件,核心枢纽)
+### ☐ E1 · session/ —— 🔴 极高 · 约 5.6k 行(核心枢纽，按职责分文件)
 
-| 文件 | 行数 |
+| 文件 | 内容 |
 |---|---|
-| `crates/riot-kernel/src/session.rs` | 3829 |
+| `crates/riot-kernel/src/session/mod.rs` | 类型、`Session` 字段、构造与访问器 |
+| `crates/riot-kernel/src/session/run.rs` | 跑一轮：装配（`turn_guard` / `assemble_tools` / `turn_runner`）、准备历史、驱动主循环、收尾与唤醒 |
+| `crates/riot-kernel/src/session/control.rs` | 发消息 / 排队 / 中断 / 后台通知投递 |
+| `crates/riot-kernel/src/session/{edit,fork,checkpoints,compact,suspend,persist,settings,breakdown,runners}.rs` | 改历史、分叉、回退、压缩、挂起、落盘水合、会话设置、上下文明细、子进程执行器 |
 
 **审查要点**
 - 会话状态机:所有状态迁移画出来,找不可达/卡死状态;turn 的开始/结束边界

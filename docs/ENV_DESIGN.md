@@ -64,7 +64,7 @@
 
 ### 3.1 采样点：轮次开始，一轮一次
 
-`[约束]` 采样只发生在 `turn.submit` 的路径上（`run_inner` 里 `input.is_some()` 的分支），
+`[约束]` 采样只发生在 `turn.submit` 的路径上（用户发消息那一路，`session/run.rs` 的 `push_user_message`），
 在主动压缩**之后**、用户消息定稿**之前**。`turn.regenerate` 不采样——重放的历史内容是定死的。
 
 `[取舍]` 为什么不在每次模型调用前（工具轮之间）采样：
@@ -278,6 +278,6 @@ Provider 层已有的附件渲染（两条协议都包成 `<system-reminder>`）
 | 内核远程探针 | `crates/riot-kernel/src/bridge.rs`（`RemoteEnv`） |
 | 渲染 / 指纹 / 档位 / 时钟行 / 间隔 / 作废文案 / 指纹恢复 | `crates/riot-kernel/src/env.rs` |
 | 时区来源 | `crates/riot-protocol/src/tool.rs`（`Clock::tz_offset_minutes`）、`crates/riot-providers/src/watchdog.rs`（`TokioClock`，unix `localtime_r`） |
-| 注入点 | `crates/riot-kernel/src/session.rs`（`run_inner`，用户输入分支） |
-| 指纹水合恢复 | `crates/riot-kernel/src/session.rs`（`hydrate`） |
+| 注入点 | `crates/riot-kernel/src/session/run.rs`（`push_user_message`） |
+| 指纹水合恢复 | `crates/riot-kernel/src/session/persist.rs`（`hydrate`） |
 | TerminalList 工具 | `crates/riot-tools/src/tools/terminal.rs` |

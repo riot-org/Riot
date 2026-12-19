@@ -351,7 +351,7 @@ pub struct SandboxedRunner {
     /// `Arc` 而不是独占：沙箱按**会话**激活一次、跨轮复用。Windows 上
     /// 激活要给可写目录写可继承的 ACE，而 `SetNamedSecurityInfoW` 会把它
     /// 传播到已有子对象 —— `~/.cargo` 的 registry 缓存动辄十万文件，每轮
-    /// 授权一次回收一次是实打实的卡顿。见 `session.rs` 的沙箱缓存。
+    /// 授权一次回收一次是实打实的卡顿。见 riot-kernel `session/run.rs` 的沙箱缓存（`active_sandbox`）。
     sandbox: std::sync::Arc<ActiveSandbox>,
 }
 
