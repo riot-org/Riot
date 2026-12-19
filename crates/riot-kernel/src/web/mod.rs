@@ -28,7 +28,6 @@ use riot_protocol::web::{
 use riot_runtime::SystemWebClient;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::AppConfig;
 use distill::Distiller;
 
 /// 发给外部服务的 UA。
@@ -52,48 +51,10 @@ struct Searxng {
 }
 
 impl HostWeb {
-    /// 按当前配置装一套联网能力。
+    /// 从 RPC 传入的 [`riot_protocol::WebSetup`] 装一套联网能力。
     ///
     /// 不返回 `Result`：任何一块配坏了都只让那一块变成"未配置"，其余的
     /// 照常能用。搜索地址填错不该连带着让 WebFetch 也用不了。
-    ///
-    /// `session_id` 是装它的那个会话（展开辅助模型额外请求头里的
-    /// `${session_id}`）。
-    pub fn from_config(cfg: &AppConfig, session_id: &str) -> Self {
-        let fetch = cfg
-            .web
-            .fetch_enabled
-            .then(SystemWebClient::new)
-            .and_then(|r| {
-                r.inspect_err(|e| tracing::warn!(error = %e, "抓取客户端没建起来"))
-                    .ok()
-            });
-
-        let search = cfg.web.search_ready().then(|| Searxng {
-            client: search_client(),
-            base_url: cfg.web.effective_searxng_url(),
-        });
-
-        let distiller = cfg.web.distill_target().and_then(|(pid, model)| {
-            let resolved = cfg
-                .resolve_named(pid, model)
-                .inspect_err(|e| tracing::warn!(error = %e, "辅助模型解析失败"))
-                .ok()?;
-            crate::models::provider_for(&resolved, session_id)
-                .inspect_err(|e| tracing::warn!(error = %e, "辅助模型的 provider 建不出来"))
-                .ok()
-                .map(|p| Distiller::new(p, resolved.model))
-        });
-
-        Self {
-            fetch,
-            search,
-            distiller,
-        }
-    }
-
-    /// 从 RPC 传入的 [`riot_protocol::WebSetup`] 装一套联网能力(拆进程后
-    /// 内核走这条,不碰 AppConfig)。语义和 [`Self::from_config`] 一致。
     pub fn from_setup(setup: &riot_protocol::WebSetup) -> Self {
         let fetch = setup
             .fetch_enabled

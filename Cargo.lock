@@ -4155,9 +4155,7 @@ name = "riot-kernel"
 version = "0.1.27"
 dependencies = [
  "async-trait",
- "encoding_rs",
  "futures",
- "htmd",
  "pretty_assertions",
  "regex-lite",
  "reqwest 0.12.28",
@@ -4175,7 +4173,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "shell-words",
  "similar",
  "srt-win",
  "tempfile",
@@ -4237,7 +4234,6 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
- "shell-words",
  "thiserror 2.0.19",
  "tracing",
  "tree-sitter",

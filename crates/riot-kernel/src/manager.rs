@@ -371,11 +371,6 @@ impl SessionManager {
         riot_tools::user_env::session_drop(session_id);
     }
 
-    pub async fn history(&self, session_id: &str) -> Option<(Vec<Message>, Vec<Message>)> {
-        let s = self.get(session_id).await?;
-        Some((s.history().await, s.ui_archive().await))
-    }
-
     pub async fn interrupt(&self, session_id: &str) -> bool {
         match self.get(session_id).await {
             Some(s) => s.interrupt().await,

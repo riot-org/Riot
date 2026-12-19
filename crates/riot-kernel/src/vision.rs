@@ -22,7 +22,6 @@ use riot_protocol::provider::{
 use riot_protocol::vision::{DescribeRequest, VisionAccess, VisionError};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::AppConfig;
 
 /// 描述输出的上限。
 ///
@@ -66,28 +65,7 @@ struct Aux {
 }
 
 impl HostVision {
-    /// 按当前配置装一套图片能力。`session_id` 是装它的那个会话（展开额外
-    /// 请求头里的 `${session_id}`）。
-    pub fn from_config(cfg: &AppConfig, session_id: &str) -> Self {
-        let accepts = cfg.active_takes_images();
-        let aux = cfg.vision_target().and_then(|(pid, model)| {
-            let resolved = cfg
-                .resolve_named(pid, model)
-                .inspect_err(|e| tracing::warn!(error = %e, "视觉兼容模型解析失败"))
-                .ok()?;
-            crate::models::provider_for(&resolved, session_id)
-                .inspect_err(|e| tracing::warn!(error = %e, "视觉兼容模型的 provider 建不出来"))
-                .ok()
-                .map(|provider| Aux {
-                    provider,
-                    model: resolved.model,
-                })
-        });
-        Self { accepts, aux }
-    }
-
-    /// 从 RPC 传入的 [`riot_protocol::VisionSetup`] 装图片能力(拆进程后
-    /// 内核走这条)。语义和 [`Self::from_config`] 一致。
+    /// 从 RPC 传入的 [`riot_protocol::VisionSetup`] 装图片能力。
     pub fn from_setup(setup: &riot_protocol::VisionSetup) -> Self {
         let aux = setup.describe.as_ref().and_then(|ep| {
             crate::models::provider_from_endpoint(ep)

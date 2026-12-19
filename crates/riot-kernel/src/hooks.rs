@@ -121,6 +121,7 @@ impl HookEngine {
         }
     }
 
+    #[cfg(test)]
     /// 什么都没配的引擎。各检查点都会短路（`has_*` 全 false）。
     pub fn empty() -> Self {
         Self {

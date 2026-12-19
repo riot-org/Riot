@@ -22,11 +22,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::*;
 use crate::config::WebConfig;
 
-fn cfg(web: WebConfig) -> AppConfig {
-    // 不用 `..Default::default()`：AppConfig 有跨 crate 不可见的废弃字段。
-    let mut c = AppConfig::default();
-    c.web = web;
-    c
+/// 用户的联网设置 → 内核收到的那份。和宿主组 `TurnConfig::web` 的规则
+/// 一致（见 src-tauri 的 state.rs），用设置写测试更好读。
+fn setup(web: WebConfig) -> riot_protocol::WebSetup {
+    riot_protocol::WebSetup {
+        fetch_enabled: web.fetch_enabled,
+        search_enabled: web.search_ready(),
+        searxng_url: crate::config::normalize_searxng_url(&web.searxng_url),
+        distill: None,
+    }
 }
 
 // ────────────────────────────────────────────────────────────
@@ -35,13 +39,10 @@ fn cfg(web: WebConfig) -> AppConfig {
 
 #[tokio::test]
 async fn 关掉抓取之后抓取报未配置() {
-    let w = HostWeb::from_config(
-        &cfg(WebConfig {
+    let w = HostWeb::from_setup(&setup(WebConfig {
             fetch_enabled: false,
             ..Default::default()
-        }),
-        "ses_test",
-    );
+        }));
     let e = w
         .get(
             WebRequest {
@@ -59,14 +60,11 @@ async fn 关掉抓取之后抓取报未配置() {
 
 #[test]
 fn 开关开着空地址装配内置搜索() {
-    let w = HostWeb::from_config(
-        &cfg(WebConfig {
+    let w = HostWeb::from_setup(&setup(WebConfig {
             search_enabled: true,
             searxng_url: "   ".into(),
             ..Default::default()
-        }),
-        "ses_test",
-    );
+        }));
     assert_eq!(
         w.search_base(),
         Some(crate::config::BUILTIN_SEARXNG_URL),
@@ -87,14 +85,11 @@ fn 内核setup空地址也走内置() {
 
 #[tokio::test]
 async fn 填了地址但开关没开也不搜() {
-    let w = HostWeb::from_config(
-        &cfg(WebConfig {
+    let w = HostWeb::from_setup(&setup(WebConfig {
             search_enabled: false,
             searxng_url: "http://127.0.0.1:8080".into(),
             ..Default::default()
-        }),
-        "ses_test",
-    );
+        }));
     let e = w
         .search(SearchQuery::default(), &CancellationToken::new())
         .await
@@ -105,7 +100,7 @@ async fn 填了地址但开关没开也不搜() {
 #[tokio::test]
 async fn 没配辅助模型时蒸馏报未配置而不是panic() {
     // 调用方（WebFetch）必须能据此降级成截断原文
-    let w = HostWeb::from_config(&cfg(WebConfig::default()), "ses_test");
+    let w = HostWeb::from_setup(&setup(WebConfig::default()));
     let e = w
         .distill(
             DistillRequest {
@@ -121,15 +116,21 @@ async fn 没配辅助模型时蒸馏报未配置而不是panic() {
 }
 
 #[test]
-fn 辅助模型指向不存在的provider时只是不蒸馏() {
-    // 配置写坏了不该连带把抓取也搞挂 —— 每一块独立降级
-    let w = HostWeb::from_config(
-        &cfg(WebConfig {
-            distill_model: "不存在的家伙/some-model".into(),
-            ..Default::default()
-        }),
-        "ses_test",
-    );
+fn 辅助模型建不起来时只是不蒸馏() {
+    // 辅助模型配坏了（这里是缺密钥）不该连带把抓取也搞挂 —— 每一块独立降级
+    let mut st = setup(WebConfig::default());
+    st.distill = Some(riot_protocol::ModelEndpoint {
+        protocol: riot_protocol::ApiProtocol::Openai,
+        openai_api: riot_protocol::OpenaiApi::ChatCompletions,
+        base_url: "https://api.deepseek.com".into(),
+        api_path: String::new(),
+        api_key: String::new(),
+        model: "deepseek-chat".into(),
+        fallback_model: None,
+        sampling: riot_protocol::EndpointSampling::default(),
+        extra_headers: Default::default(),
+    });
+    let w = HostWeb::from_setup(&st);
     assert!(w.distiller.is_none());
     assert!(w.fetch.is_some(), "蒸馏配坏了，抓取必须照常能用");
 }
@@ -195,14 +196,11 @@ const OK_JSON: &str = r#"{"results":[
 ]}"#;
 
 fn web(base_url: &str) -> HostWeb {
-    HostWeb::from_config(
-        &cfg(WebConfig {
+    HostWeb::from_setup(&setup(WebConfig {
             search_enabled: true,
             searxng_url: base_url.to_owned(),
             ..Default::default()
-        }),
-        "ses_test",
-    )
+        }))
 }
 
 fn query(q: &str) -> SearchQuery {
@@ -235,7 +233,7 @@ async fn 抓取走的客户端仍然拦内网() {
     // 也一样能测过。
     let (base, _) = fake_server(OK_JSON, "application/json").await;
 
-    let e = HostWeb::from_config(&cfg(WebConfig::default()), "ses_test")
+    let e = HostWeb::from_setup(&setup(WebConfig::default()))
         .get(
             WebRequest {
                 url: format!("{base}/"),

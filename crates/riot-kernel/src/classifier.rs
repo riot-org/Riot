@@ -86,17 +86,6 @@ impl HostClassifier {
         })
     }
 
-    /// 按配置装。复用子 agent 的便宜档 —— 一个配置管两处省钱的地方，
-    /// 用户少配一次，而这两件事要的正好是同一种模型（便宜、够用、可降级）。
-    ///
-    /// 没配便宜档返回 None，调用方装 `NoClassifier`。
-    pub fn from_config(config: &crate::config::AppConfig, session_id: &str) -> Option<Self> {
-        let cheap = crate::subagent::CheapModel::from_config(config, session_id)?;
-        Some(Self {
-            provider: cheap.provider,
-            model: cheap.model,
-        })
-    }
 }
 
 /// 解析模型那一行。
@@ -242,8 +231,7 @@ mod tests {
     /// 没配便宜档就不该装分类器 —— 该问的照常弹窗。
     #[test]
     fn 没配便宜档时装不出分类器() {
-        let cfg = crate::config::AppConfig::default();
-        assert!(HostClassifier::from_config(&cfg, "ses_test").is_none());
+        assert!(HostClassifier::from_cheap(None).is_none());
     }
 
     #[tokio::test]

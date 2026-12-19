@@ -32,9 +32,6 @@ riot-permissions = { path = "crates/riot-permissions" }
 riot-store = { path = "crates/riot-store" }
 riot-runtime = { path = "crates/riot-runtime" }
 riot-config = { path = "crates/riot-config" }
-# 内核是 lib+bin:bin 是独立进程入口,lib 承载会话装配与内核逻辑,
-# 供宿主在阶段 A 内嵌、阶段 B 由 riot-kernel 二进制承载(见 ARCHITECTURE.md §2.2)。
-riot-kernel = { path = "crates/riot-kernel" }
 
 # 依赖版本在此统一，成员 crate 一律用 { workspace = true }
 anyhow = "1"
@@ -109,8 +106,6 @@ tree-sitter = "0.26"
 tree-sitter-bash = "0.25"
 # URL 解析。抓取工具的准入检查是安全边界，手写解析器在这里是不可接受的风险。
 url = "2"
-# tree-sitter 解析失败时的降级分词。倾向 Ask，不倾向放行。
-shell-words = "1.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

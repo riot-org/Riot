@@ -45,7 +45,6 @@ use riot_runtime::{MemoryFileState, SystemFs, SystemProcessRunner};
 use riot_tools::registry::Registry;
 use riot_tools::scheduler::Scheduler;
 
-use crate::config::Sampling;
 use crate::content::{ImageInput, MentionCtx};
 use crate::gate::{HostGate, PendingAsks};
 
@@ -277,15 +276,6 @@ impl QueuedKind {
 
 /// 给前端排队面板的一条摘要。形状在 protocol(跨进程走 queue.list)。
 pub use riot_protocol::QueuedSummary;
-
-/// 撤回一条排队插话时还给前端的原始输入。
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueuedInputOut {
-    pub text: String,
-    pub images: Vec<ImageInput>,
-    pub refs: Vec<String>,
-}
 
 /// 跑轮中插话的宿主队列（内核 [`riot_core::state::InputQueue`] 的实现）。
 ///
@@ -568,23 +558,6 @@ pub struct SessionPersist {
     pub artifacts_root: std::path::PathBuf,
 }
 
-/// 恢复一个会话时需要的可变设置。
-///
-/// 宿主从自己的会话索引里读出这些值来构造它 —— 内核不依赖宿主的索引
-/// 类型 `crate::persist`(拆进程后那是宿主私有的 UI 元数据,见 ARCHITECTURE.md
-/// §2.2 决策:侧边栏/标题/模式等 UI 状态由宿主维护)。
-#[derive(Debug, Clone)]
-pub struct SessionSettings {
-    pub id: String,
-    pub sampling: crate::config::Sampling,
-    pub mode: riot_protocol::permission::PermissionMode,
-    pub python_venv: Option<String>,
-    pub system_prompt: Option<String>,
-    pub thinking: riot_protocol::ThinkingPolicy,
-    pub custom_title: Option<String>,
-    pub auto_title: Option<String>,
-}
-
 pub struct Session {
     pub id: SessionId,
     pub cwd: std::path::PathBuf,
@@ -622,10 +595,6 @@ pub struct Session {
     suspended: Mutex<riot_protocol::suspend::SuspendState>,
     /// 进行中的半截流（见 [`LiveStream`]）。随 session.resume 快照回给界面。
     live_stream: Mutex<LiveStream>,
-    /// 会话级采样覆盖。字段为 None 表示继承模型/provider 那两层。
-    /// 模型由宿主按这个会话自己记的那份解析，每轮传入 —— 内核不存，
-    /// 换模型下一轮生效。
-    sampling_override: Mutex<Sampling>,
     /// 会话级 Python 虚拟环境（venv 根目录）。
     ///
     /// 设置后，工具子进程带上 `VIRTUAL_ENV` 且 `<venv>/bin` 排在 PATH
@@ -1124,7 +1093,6 @@ impl Session {
             pending_asks: Arc::new(PendingAsks::default()),
             suspended: Mutex::new(Default::default()),
             live_stream: Mutex::new(LiveStream::default()),
-            sampling_override: Mutex::new(Sampling::default()),
             python_venv: Mutex::new(None),
             plugins: Mutex::new(Vec::new()),
             system_prompt_extra: Mutex::new(None),
@@ -1136,78 +1104,6 @@ impl Session {
             sandbox: Mutex::new(None),
             custom_title: Mutex::new(None),
             auto_title: Mutex::new(None),
-            persist,
-            discovered_tools: Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
-            hydrated: tokio::sync::OnceCell::new(),
-            file_state: MemoryFileState::shared(),
-            ids: Arc::new(NanoIdGenerator),
-            compacting: AtomicBool::new(false),
-            ui_archive: Mutex::new(Vec::new()),
-            precompact: Mutex::new(None),
-            pending_user: Mutex::new(None),
-            terminal: std::sync::OnceLock::new(),
-            env: std::sync::OnceLock::new(),
-            schedule: std::sync::OnceLock::new(),
-            env_seen: Mutex::new(None),
-            env_band: Mutex::new(0),
-            last_turn: Mutex::new(None),
-            mcp_refresh: Arc::default(),
-            fork_seed: Mutex::new(None),
-            fork_note_pending: std::sync::Mutex::new(None),
-            pending_notices: std::sync::Mutex::new(Vec::new()),
-            closing: AtomicBool::new(false),
-            multitask: AtomicBool::new(false),
-            next_step: AtomicBool::new(true),
-            multitask_announced: AtomicBool::new(false),
-            multitask_exit_pending: AtomicBool::new(false),
-            digests: std::sync::OnceLock::new(),
-            created_at_ms: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
-            test_provider: std::sync::OnceLock::new(),
-        }
-    }
-
-    /// 从索引恢复一个会话。历史**不在这里加载** —— 惰性水合，见 [`Self::hydrate`]。
-    ///
-    /// `[约束]` 权限规则（"总是允许"、渗透 scope）刻意**不恢复**，回到空。
-    /// 那些授权是对着一个活着的会话给出的；跨越重启把它们静默续上，等于
-    /// 用户某天的一次点击变成了永久放行 —— Claude Code 的会话级授权同样
-    /// 死于会话结束。
-    pub fn restored(
-        settings: &SessionSettings,
-        cwd: std::path::PathBuf,
-        persist: Option<SessionPersist>,
-    ) -> Self {
-        let id = SessionId::from_raw(settings.id.clone());
-        let sink = SessionSink::default();
-        let tasks = Self::tasks_for(&id, persist.as_ref(), &sink);
-        Self {
-            id,
-            cwd,
-            browser: std::sync::OnceLock::new(),
-            history: Mutex::new(Vec::new()),
-            running: Mutex::new(None),
-            stopped_by_user: AtomicBool::new(false),
-            talked: AtomicBool::new(false),
-            queue: Arc::new(HostInputQueue::default()),
-            tasks,
-            sink,
-            pending_asks: Arc::new(PendingAsks::default()),
-            suspended: Mutex::new(Default::default()),
-            live_stream: Mutex::new(LiveStream::default()),
-            sampling_override: Mutex::new(settings.sampling),
-            python_venv: Mutex::new(settings.python_venv.clone()),
-            plugins: Mutex::new(Vec::new()),
-            system_prompt_extra: Mutex::new(settings.system_prompt.clone()),
-            thinking_override: Mutex::new(settings.thinking),
-            rules: Arc::new(Mutex::new(Vec::new())),
-            // 旧数据里"规划"写在权限档的位置上：拆开。
-            mode: Arc::new(Mutex::new(settings.mode.split().0)),
-            planning: Arc::new(Mutex::new(settings.mode.split().1)),
-            prev_turn_mode: Mutex::new(None),
-            sandbox: Mutex::new(None),
-            custom_title: Mutex::new(settings.custom_title.clone()),
-            auto_title: Mutex::new(settings.auto_title.clone()),
             persist,
             discovered_tools: Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
             hydrated: tokio::sync::OnceCell::new(),
@@ -1380,24 +1276,6 @@ impl Session {
                 *self.history.lock().await = parts.live;
             })
             .await;
-    }
-
-    /// 记下会话的第一句话作为自动标题。返回是否发生了变化（要不要重写索引）。
-    pub async fn note_first_prompt(&self, text: &str) -> bool {
-        // 先水合：恢复的会话在这里第一次被碰历史。不水合就判断的话，
-        // 一个有历史但索引丢了标题的会话会把**新**消息当成第一句。
-        self.hydrate().await;
-        let mut auto = self.auto_title.lock().await;
-        if auto.is_some() {
-            return false;
-        }
-        match title_excerpt(text) {
-            Some(t) => {
-                *auto = Some(t);
-                true
-            }
-            None => false,
-        }
     }
 
     /// 等待所有已提交的追加落盘（transcript 和子 agent 登记表快照）。退出钩子用。
@@ -1613,6 +1491,7 @@ impl Session {
         *self.planning.lock().await = on;
     }
 
+    #[cfg(test)]
     pub async fn planning(&self) -> bool {
         *self.planning.lock().await
     }
@@ -1728,6 +1607,7 @@ impl Session {
         true
     }
 
+    #[cfg(test)]
     pub async fn mode(&self) -> PermissionMode {
         *self.mode.lock().await
     }
@@ -1757,14 +1637,6 @@ impl Session {
             .lock()
             .await
             .retain(|r| !(r.tool == "Pentest" && r.pattern.as_deref() == Some(want.as_str())));
-    }
-
-    pub async fn set_sampling(&self, s: Sampling) {
-        *self.sampling_override.lock().await = s;
-    }
-
-    pub async fn sampling(&self) -> Sampling {
-        *self.sampling_override.lock().await
     }
 
     /// 设置 Python 虚拟环境。None 表示清除，回到宿主默认环境。
@@ -2732,17 +2604,6 @@ impl Session {
         self.refresh_digest().await;
     }
 
-    /// 手动标题本身（不合并自动标题）。索引落盘用 —— 索引要分开存两者，
-    /// 否则"清除手动名回退到第一条消息"在重启之后就失效了。
-    pub async fn custom_title(&self) -> Option<String> {
-        self.custom_title.lock().await.clone()
-    }
-
-    /// 自动标题本身。索引落盘用。
-    pub async fn auto_title(&self) -> Option<String> {
-        self.auto_title.lock().await.clone()
-    }
-
     /// 会话标题：手动改过的优先，其次自动标题（第一句用户输入的截断，或者
     /// 模型按那句话起的名字，见 [`crate::naming`]）。都没有就是 None（还没
     /// 说过话）。
@@ -2753,6 +2614,8 @@ impl Session {
         self.auto_title.lock().await.clone()
     }
 
+    // 只有测试用：生产路径是宿主经 turn.submit 起轮（见 [`Self::submit`]）。
+    #[cfg(test)]
     /// 跑一轮。事件边产生边推给 `sink`，返回时这一轮已经结束。
     ///
     /// `model` 是宿主对"此刻激活配置"的解析结果（含会话覆盖合并后的
@@ -8619,7 +8482,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn 第一句话定下自动标题且只定一次() {
+    async fn 手动标题优先_清除后回退到自动标题() {
         // 自动标题是缓存的，不再每次从历史推导 —— 历史是惰性水合的，
         // 启动画侧边栏时它还没加载。
         let s = Session::new(
@@ -8629,13 +8492,8 @@ mod tests {
         );
         assert_eq!(s.title().await, None, "还没说过话");
 
-        assert!(
-            s.note_first_prompt("  你好，世界  ").await,
-            "第一句要触发索引落盘"
-        );
-        assert_eq!(s.title().await.as_deref(), Some("你好，世界"));
-
-        assert!(!s.note_first_prompt("第二句").await, "标题只定一次");
+        // 自动标题由宿主算好同步过来（session.set_auto_title）。
+        s.set_auto_title(Some("你好，世界".into())).await;
         assert_eq!(s.title().await.as_deref(), Some("你好，世界"));
 
         // 手动标题优先，清除后回退到自动标题

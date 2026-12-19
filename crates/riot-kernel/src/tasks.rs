@@ -90,7 +90,6 @@ pub struct TaskHistory {
 #[derive(Debug)]
 pub struct ResumeSource {
     pub kind: Kind,
-    pub title: String,
     pub messages: Vec<Message>,
 }
 
@@ -494,11 +493,7 @@ impl BackgroundTasks {
             (e.kind, e.view.title.clone(), e.messages.clone())
         };
         if let Some(messages) = in_memory {
-            return Ok(ResumeSource {
-                kind,
-                title,
-                messages,
-            });
+            return Ok(ResumeSource { kind, messages });
         }
         if kind == Kind::Fork {
             return Err(format!(
@@ -513,11 +508,7 @@ impl BackgroundTasks {
                  它的记录，不能续接。重新发起一个新任务，把要点写进 prompt。"
             ));
         }
-        Ok(ResumeSource {
-            kind,
-            title,
-            messages,
-        })
+        Ok(ResumeSource { kind, messages })
     }
 
     fn emit(&self, view: BackgroundTaskView) {

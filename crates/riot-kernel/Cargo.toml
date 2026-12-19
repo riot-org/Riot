@@ -24,16 +24,13 @@ riot-store = { workspace = true }
 riot-tools = { workspace = true }
 
 async-trait = { workspace = true }
-encoding_rs = { workspace = true }
 futures = { workspace = true }
-htmd = { workspace = true }
 regex-lite = "0.1.9"
 reqwest = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-shell-words = { workspace = true }
 similar = { version = "3.1.2", default-features = false, features = ["text", "inline"] }
 thiserror = { workspace = true }
 # io-std:stdin()/stdout() 是内核的 JSON-RPC 传输通道。workspace 基础

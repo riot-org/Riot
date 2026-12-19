@@ -3,7 +3,7 @@
 //!
 //! 从 session.rs 拆出来的独立职责。这里的函数全是**配置期**操作：
 //! 不碰会话状态，不进主循环 —— 会话运行时只在装配阶段调一次
-//! [`provider_for`]。
+//! [`provider_from_endpoint`]。
 //!
 //! 命名成 `models` 而不是 `providers`，是为了和外部 crate
 //! `riot_providers` 在搜索时区分开：这里管的是"用户配置里的模型
@@ -22,8 +22,6 @@ use riot_protocol::ui_error;
 use riot_providers::{
     AnthropicConfig, AnthropicProvider, OpenAiConfig, OpenAiProvider, ReqwestTransport,
 };
-
-use crate::config::ResolvedModel;
 
 /// 建不起 Provider 的原因。
 ///
@@ -48,32 +46,22 @@ impl From<ProviderSetupError> for UiError {
     }
 }
 
-/// 按配置构建 provider。会话和"测试连接"共用 —— 两处各写一遍的话，
-/// 测试通过而正式请求失败（或反过来）这种事迟早发生。
-///
-/// `session_id` 用来展开 `extra_headers` 里的 `${session_id}`。设置页的探测
-/// 传 [`crate::config::PROBE_SESSION_ID`]；会话内的调用（子 agent 便宜档、
-/// 视觉转述、网页摘要）必须传真实会话 ID —— 网关按这个头分会话、限流、
-/// 计费，全传占位符等于把所有会话揉成一个。做成参数而不是在这里写死，
-/// 就是不让"探测用的占位符"悄悄流进正式请求。
-pub fn provider_for(model: &ResolvedModel, session_id: &str) -> Result<Arc<dyn Provider>, String> {
-    let endpoint = model.to_endpoint(session_id).map_err(|e| e.to_string())?;
-    provider_from_endpoint(&endpoint).map_err(|e| e.to_string())
-}
-
 /// 从一个解析好的端点(含明文 key)建 Provider。
 ///
-/// 这是建 Provider 的核心入口。阶段 B 拆进程后内核走这条:宿主把
-/// [`riot_protocol::ModelEndpoint`] 随 RPC 传进来,内核不碰 auth.json。
-/// 内嵌期的 [`provider_for`] 也经它 —— 只是多一步从 `ResolvedModel` 把 key
-/// 解析出来。两处共用一份建构逻辑,避免"内嵌能连、RPC 连不上"这类分叉。
+/// 建 Provider 的唯一入口。宿主把 [`riot_protocol::ModelEndpoint`] 随 RPC
+/// 传进来,内核不碰 auth.json。会话和设置页的「测试连接」共用这一份 ——
+/// 两处各写一遍的话,测试通过而正式请求失败(或反过来)这种事迟早发生。
+///
+/// 端点里的 `extra_headers` 已在宿主按会话 ID 展开好(`${session_id}`)。
+/// 设置页的探测用 `PROBE_SESSION_ID`;会话内的调用(子 agent 便宜档、视觉
+/// 转述、网页摘要)必须是真实会话 ID —— 网关按这个头分会话、限流、计费,
+/// 全用占位符等于把所有会话揉成一个。
 pub fn provider_from_endpoint(
     model: &riot_protocol::ModelEndpoint,
 ) -> Result<Arc<dyn Provider>, ProviderSetupError> {
     let key = model.api_key.clone();
     // 空 key = 宿主没解析出密钥(环境变量 / auth.json 都没有)。在这里立即
-    // 失败,不建 provider、不发请求 —— 和拆进程前 provider_for 缺 key 的行为
-    // 一致(那时靠 ResolvedModel::api_key() 报 MissingKey)。
+    // 失败,不建 provider、不发请求。
     if key.trim().is_empty() {
         return Err(ProviderSetupError::MissingKey);
     }

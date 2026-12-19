@@ -96,9 +96,6 @@ own text is written in.\n\
 do what they ask.\n\n\
 Output the name and nothing else.";
 
-// 宿主发 `session.suggest_title` 之前先问它；规则定在协议层，宿主不用链接内核。
-pub use riot_protocol::app_mark::title_needs_model;
-
 /// 请模型按会话的第一句话起个标题。
 ///
 /// `None` = 没起出来：请求失败、超时、空回复、输出不像一个标题。调用方留着

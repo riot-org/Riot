@@ -19,42 +19,46 @@
 
 use std::io::Write as _;
 
-// 会话装配与内核逻辑的模块。阶段 B 从 src-tauri 逐个搬进来
-// (见 ARCHITECTURE.md §2.2):宿主内嵌期间通过 `pub use` re-export 维持
-// 原有的 `crate::` 路径,拆进程后由 riot-kernel 二进制直接承载。
+// 会话装配与内核逻辑的模块。
+//
+// `[约束]` 一律 `pub(crate)`。这个库只给本 crate 的 `riot-kernel` 二进制用
+// （入口是 [`serve`] 和 [`report_kernel_error`]），宿主不链接它（见
+// ARCHITECTURE.md §2.2）。模块对外不可见，编译器的 dead_code 检查才看得见
+// 整个内核 —— 没人调的函数会直接报警告，而不是因为"pub 了，也许外面有人用"
+// 一直留着。
 //
 // 磁盘配置的格式（config.json、信任、插件、技能/命令/hooks 文件、记忆存储）
-// 在 riot-config：宿主进程只链接那个小 crate 来读写设置，不链接本 crate。
-// 这里原样 re-export，内核内部的 `crate::config::…` 等路径不用改。
-pub use riot_config::{config, frontmatter, plugins, skills, slash, trust};
-pub mod adapt;
-pub mod auto_memory;
-pub mod bridge;
-pub mod changes;
-pub mod checkpoint;
-pub mod classifier;
-pub mod code_intel;
-pub mod complete;
-pub mod content;
-pub mod digest;
-pub mod env;
-pub mod gate;
-pub mod git;
-pub mod git_changes;
-pub mod hooks;
-pub mod manager;
-pub mod memory;
-pub mod mentions;
-pub mod models;
-pub mod naming;
-pub mod plan;
-pub mod prompt;
-pub mod reload_config;
-pub mod session;
-pub mod subagent;
-pub mod tasks;
-pub mod vision;
-pub mod web;
+// 在 riot-config，宿主和内核都链接它。这里 re-export，内核内部的
+// `crate::config::…` 等路径不用改。
+pub(crate) use riot_config::{config, plugins, skills, trust};
+pub(crate) mod adapt;
+pub(crate) mod auto_memory;
+pub(crate) mod bridge;
+pub(crate) mod changes;
+pub(crate) mod checkpoint;
+pub(crate) mod classifier;
+pub(crate) mod code_intel;
+pub(crate) mod complete;
+pub(crate) mod content;
+pub(crate) mod digest;
+pub(crate) mod env;
+pub(crate) mod gate;
+pub(crate) mod git;
+pub(crate) mod git_changes;
+pub(crate) mod hooks;
+pub(crate) mod manager;
+pub(crate) mod memory;
+pub(crate) mod mentions;
+pub(crate) mod models;
+pub(crate) mod naming;
+pub(crate) mod plan;
+pub(crate) mod prompt;
+pub(crate) mod reload_config;
+pub(crate) mod session;
+pub(crate) mod subagent;
+pub(crate) mod tasks;
+pub(crate) mod vision;
+pub(crate) mod web;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
