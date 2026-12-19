@@ -23,9 +23,10 @@ use std::io::Write as _;
 // (见 ARCHITECTURE.md §2.2):宿主内嵌期间通过 `pub use` re-export 维持
 // 原有的 `crate::` 路径,拆进程后由 riot-kernel 二进制直接承载。
 //
-// crate 归属 ≠ 进程归属:宿主进程和内核进程都链接本 crate,只是入口不同。
-// config 的文件读写代码在这里,宿主进程照常在自己进程内调用它(设置页归宿主);
-// 内核进程不碰配置文件,每轮所需的配置值随 RPC 传入。
+// 磁盘配置的格式（config.json、信任、插件、技能/命令/hooks 文件、记忆存储）
+// 在 riot-config：宿主进程只链接那个小 crate 来读写设置，不链接本 crate。
+// 这里原样 re-export，内核内部的 `crate::config::…` 等路径不用改。
+pub use riot_config::{config, frontmatter, plugins, skills, slash, trust};
 pub mod adapt;
 pub mod auto_memory;
 pub mod bridge;
@@ -34,11 +35,9 @@ pub mod checkpoint;
 pub mod classifier;
 pub mod code_intel;
 pub mod complete;
-pub mod config;
 pub mod content;
 pub mod digest;
 pub mod env;
-pub mod frontmatter;
 pub mod gate;
 pub mod git;
 pub mod git_changes;
@@ -49,16 +48,11 @@ pub mod mentions;
 pub mod models;
 pub mod naming;
 pub mod plan;
-pub mod plugins;
 pub mod prompt;
 pub mod reload_config;
 pub mod session;
-pub mod skills;
-pub mod slash;
 pub mod subagent;
 pub mod tasks;
-pub mod toolchain;
-pub mod trust;
 pub mod vision;
 pub mod web;
 
@@ -483,6 +477,15 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
                 .suggest_version_name(&model, said.as_deref(), &changes)
                 .await,
         },
+        Req::ProbeConnection { model } => probed(crate::models::test_connection(&model).await),
+        Req::ProbeVision { model } => probed(crate::models::test_vision(&model).await),
+        Req::ProbeListModels { provider } => RpcResponse::Probed {
+            outcome: match crate::models::list_models(&provider).await {
+                Ok(ids) => riot_protocol::rpc::ProbeOutcome::Models { ids },
+                Err(detail) => riot_protocol::rpc::ProbeOutcome::Failed { detail },
+            },
+        },
+        Req::ProbeSearch { base_url } => probed(crate::web::test_searxng(&base_url).await),
         Req::AppComplete {
             model,
             system,
@@ -615,6 +618,17 @@ pub(crate) fn set_user_env(
     riot_tools::user_env::set_groups(groups);
 }
 
+/// 一句话结论的探测（`probe.connection` / `probe.vision` / `probe.search`）。
+fn probed(r: Result<String, String>) -> RpcResponse {
+    use riot_protocol::rpc::ProbeOutcome;
+    RpcResponse::Probed {
+        outcome: match r {
+            Ok(detail) => ProbeOutcome::Ok { detail },
+            Err(detail) => ProbeOutcome::Failed { detail },
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -640,6 +654,25 @@ mod tests {
             v["result"]["data"]["version"].as_str().is_some(),
             "pong 要带内核版本:{out}"
         );
+    }
+
+    /// 设置页的探测经 RPC 交给内核：失败原因随 `probed` 应答回去（不是
+    /// RPC 错误），宿主据此套自己的词典键。不带 scheme 的地址在发请求之前
+    /// 就会被拒，测试不碰网络。
+    #[tokio::test]
+    async fn 探测失败随应答回去_不当成_rpc_错误() {
+        let mgr = test_manager();
+        let line = r#"{"jsonrpc":"2.0","id":3,"method":"probe.search","params":{"base_url":"example.com"}}"#;
+        let out = handle_line(line, &mgr).await.expect("探测要有应答");
+        let v: Value = serde_json::from_str(&out).expect("应答是合法 JSON");
+        let resp: RpcResponse =
+            serde_json::from_value(v["result"].clone()).expect("应答能按协议类型读回");
+        match resp {
+            RpcResponse::Probed {
+                outcome: riot_protocol::rpc::ProbeOutcome::Failed { detail },
+            } => assert!(detail.contains("scheme"), "要说清缺了什么：{detail}"),
+            other => panic!("该是 Probed/Failed：{other:?}"),
+        }
     }
 
     #[tokio::test]

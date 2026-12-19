@@ -58,7 +58,7 @@ use std::path::{Path, PathBuf};
 
 use riot_protocol::text::UiError;
 use riot_protocol::ui_error;
-use riot_tools::tools::skill::SkillCard;
+use riot_protocol::tool::SkillCard;
 use serde::Serialize;
 
 /// 单个技能正文的上限。超过的基本是往目录里塞错了东西（数据文件该放

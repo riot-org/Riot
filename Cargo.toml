@@ -31,6 +31,7 @@ riot-lsp = { path = "crates/riot-lsp" }
 riot-permissions = { path = "crates/riot-permissions" }
 riot-store = { path = "crates/riot-store" }
 riot-runtime = { path = "crates/riot-runtime" }
+riot-config = { path = "crates/riot-config" }
 # 内核是 lib+bin:bin 是独立进程入口,lib 承载会话装配与内核逻辑,
 # 供宿主在阶段 A 内嵌、阶段 B 由 riot-kernel 二进制承载(见 ARCHITECTURE.md §2.2)。
 riot-kernel = { path = "crates/riot-kernel" }

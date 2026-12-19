@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use riot_kernel::plugins::Loaded;
+use riot_config::plugins::Loaded;
 use riot_protocol::{UiError, ui_error};
 
 /// 安装链路的错误。`Display` 是给日志的英文；给前端看的形态见 [`Self::to_ui`]。
@@ -98,7 +98,7 @@ impl InstallError {
 /// 一个插件"—— 报错时把实际看到的东西列出来，"下错了文件"和"多裹了一层
 /// 目录"的排查方向相反。
 pub fn has_manifest(dir: &Path) -> bool {
-    riot_kernel::plugins::Format::ALL
+    riot_config::plugins::Format::ALL
         .iter()
         .any(|f| dir.join(f.manifest_path()).is_file())
 }
@@ -508,10 +508,10 @@ fn clear_quarantine(dir: &Path) {
 /// 把问题摁在用户还知道自己刚点了"安装"的时刻。
 pub fn finalize(root: &Path, data_root: &Path) -> Result<Loaded, InstallError> {
     let loaded =
-        riot_kernel::plugins::load(root, data_root).map_err(|f| InstallError::Invalid(f.reason))?;
+        riot_config::plugins::load(root, data_root).map_err(|f| InstallError::Invalid(f.reason))?;
     if !loaded.platform_ok {
         return Err(InstallError::Unsupported(
-            riot_kernel::plugins::platform_key(),
+            riot_config::plugins::platform_key(),
         ));
     }
     // 数据目录先建好：自检里的命令可能就要往里写。

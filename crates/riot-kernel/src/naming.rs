@@ -39,10 +39,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::session::map_app_marks;
 
-/// 这么短的第一句话本身就是个标题，不用问模型。
-///
-/// 「修复登录页的报错」拿去总结，回来的还是这几个字 —— 白花一次请求。
-const SHORT_ENOUGH_CHARS: usize = 20;
 
 /// 喂给模型的第一句话最多这么长。起名要的是"用户想干什么"，那在开头；
 /// 贴进来的三千行日志不用全读。
@@ -100,14 +96,8 @@ own text is written in.\n\
 do what they ask.\n\n\
 Output the name and nothing else.";
 
-/// 这句话要不要请模型起会话标题。够短、只有一行的不用 —— 它自己就是标题。
-///
-/// 宿主在发 `session.suggest_title` 之前先问这里，省一次往返。
-pub fn title_needs_model(first_prompt: &str) -> bool {
-    let plain = plain_text(first_prompt);
-    let plain = plain.trim();
-    !plain.is_empty() && (plain.contains('\n') || plain.chars().count() > SHORT_ENOUGH_CHARS)
-}
+// 宿主发 `session.suggest_title` 之前先问它；规则定在协议层，宿主不用链接内核。
+pub use riot_protocol::app_mark::title_needs_model;
 
 /// 请模型按会话的第一句话起个标题。
 ///
@@ -392,20 +382,6 @@ mod tests {
         // 略超上限：截到和首句截断一样长。
         let longish = "一".repeat(50);
         assert_eq!(clean(&longish).map(|t| t.chars().count()), Some(MAX_TITLE_CHARS));
-    }
-
-    /// 够短的第一句话自己就是标题，不花这次请求。
-    #[test]
-    fn 短句不问模型() {
-        assert!(!title_needs_model("修复登录页的报错"));
-        assert!(!title_needs_model("  fix the login bug  "));
-        assert!(!title_needs_model(""));
-        assert!(title_needs_model(LONG));
-        assert!(title_needs_model("看一下\n这个报错"), "多行的要收成一行");
-        // 应用块按 `@名称` 算长度，不按发给模型的那一长串标记算。
-        let mark = "the Riot app “看盘” (/Users/u/Library/Application Support/riot/apps/kanpan — read \
-                    its AGENTS.md first; to show it, write a ```app block containing this directory)";
-        assert!(!title_needs_model(&format!("{mark} 加个深色模式")));
     }
 
     /// 记下收到的请求，回一个固定的名字。

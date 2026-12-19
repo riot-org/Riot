@@ -6,6 +6,7 @@
 //!
 //! **TS 类型必须是生成的，不允许手写。** 见 docs/VERIFICATION.md §2
 
+pub mod app_mark;
 pub mod browser;
 pub mod changes;
 pub mod compact;

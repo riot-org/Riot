@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use riot_kernel::config::PluginSource;
+use riot_config::config::PluginSource;
 use serde::{Deserialize, Serialize};
 
 use super::install::{self, InstallError};

@@ -560,7 +560,7 @@ pub struct SystemSection {
 
 格式：YAML frontmatter（只认单行 `key: value`）+ Markdown 正文，正文支持 `$ARGUMENTS` 与 `${SKILL_DIR}` 占位符。正文上限 64KB（`skills.rs:57`）。`allowed-tools` / `model` 等字段**当前忽略而不报错**（`skills.rs:330`）。frontmatter 支持 `disable-model-invocation: true`（只给用户调，`skills.rs:97`）。
 
-**9 个内置技能**（`crates/riot-kernel/builtin/skills/`，合计 27391 字符）：
+**9 个内置技能**（`crates/riot-config/builtin/skills/`，合计 27391 字符）：
 
 | 技能 | 字符数 |
 | --- | ---: |

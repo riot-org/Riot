@@ -19,14 +19,15 @@
 
 pub mod browser;
 pub mod fence;
-// 阶段 B:内核逻辑搬进 riot-kernel crate,这里 re-export 维持 `crate::changes`
-// 等旧路径,宿主其它模块无需改动(见 ARCHITECTURE.md §2.2)。
-// 留在宿主的是需要 OS/tauri 能力的部分:browser、term、term_access、fence、
-// persist、gui_env、askpass、kernel(进程监管)。
-pub use riot_kernel::{
-    changes, checkpoint, classifier, config, content, git, hooks, memory, mentions, models,
-    session, skills, slash, subagent, vision, web,
-};
+// `[约束]` 宿主不链接 riot-kernel。内核逻辑只经 RPC 调（kernel/client.rs）；
+// 两个进程都要读写的磁盘格式在 riot-config（设置、信任、插件、技能/命令/
+// hooks 文件、记忆存储），会话目录的旁路文件在 riot-store::side，正文约定
+// （应用标记、标题截断）在 riot-protocol::app_mark。这里 re-export 维持
+// `crate::config` 等旧路径。
+pub use riot_config::{config, hooks, skills, slash};
+mod file_search;
+mod image_file;
+mod toolchain;
 mod askpass;
 mod gui_env;
 pub use askpass::run_client as run_askpass;
@@ -469,8 +470,8 @@ async fn crash_latest() -> Option<String> {
 
 /// 设置页「运行环境」：git、gh、node 和各语言服务器能不能用。
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn toolchain_check(root: Option<String>) -> Vec<riot_kernel::toolchain::ToolCheck> {
-    riot_kernel::toolchain::check(root.as_deref().map(std::path::Path::new)).await
+async fn toolchain_check(root: Option<String>) -> Vec<crate::toolchain::ToolCheck> {
+    crate::toolchain::check(root.as_deref().map(std::path::Path::new)).await
 }
 
 /// 项目信任状态：信没信任、项目里带了哪些要信任才加载的配置。
@@ -478,15 +479,15 @@ async fn toolchain_check(root: Option<String>) -> Vec<riot_kernel::toolchain::To
 #[serde(rename_all = "camelCase")]
 pub struct ProjectTrust {
     trusted: bool,
-    items: Vec<riot_kernel::trust::ProjectConfigItem>,
+    items: Vec<riot_config::trust::ProjectConfigItem>,
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn project_trust_status(root: String) -> HostResult<ProjectTrust> {
     let root = std::path::Path::new(&root);
     Ok(ProjectTrust {
-        trusted: riot_kernel::trust::is_trusted(root),
-        items: riot_kernel::trust::project_config(root),
+        trusted: riot_config::trust::is_trusted(root),
+        items: riot_config::trust::project_config(root),
     })
 }
 
@@ -494,7 +495,7 @@ async fn project_trust_status(root: String) -> HostResult<ProjectTrust> {
 /// 技能、命令都是每轮现读的。
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn project_trust_set(root: String, trusted: bool) -> HostResult<()> {
-    riot_kernel::trust::set_trusted(std::path::Path::new(&root), trusted)
+    riot_config::trust::set_trusted(std::path::Path::new(&root), trusted)
         .map_err(|e| ui_error!("host.trust.failed"; e).into())
 }
 
@@ -504,12 +505,12 @@ async fn project_trust_set(root: String, trusted: bool) -> HostResult<()> {
 pub struct MemoryOverview {
     /// 当前会话项目对应的 key；没有活跃会话时为 None。
     current_key: Option<String>,
-    projects: Vec<riot_kernel::auto_memory::ProjectMemoryView>,
+    projects: Vec<riot_config::auto_memory::ProjectMemoryView>,
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn memory_list(root: Option<String>) -> HostResult<MemoryOverview> {
-    use riot_kernel::auto_memory as am;
+    use riot_config::auto_memory as am;
     let current_key = root.as_deref().map(|r| am::project_key(std::path::Path::new(r)));
     let mut projects = am::list_projects();
     if let Some(key) = &current_key
@@ -535,7 +536,7 @@ async fn memory_save(
     description: String,
     body: String,
 ) -> HostResult<()> {
-    riot_kernel::auto_memory::save_from_ui(
+    riot_config::auto_memory::save_from_ui(
         &key,
         root.as_deref().map(std::path::Path::new),
         &name,
@@ -548,7 +549,7 @@ async fn memory_save(
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn memory_delete(key: String, name: String) -> HostResult<()> {
-    riot_kernel::auto_memory::delete_from_ui(&key, &name)
+    riot_config::auto_memory::delete_from_ui(&key, &name)
         .map_err(|e| ui_error!("host.memory.failed"; e).into())
 }
 
@@ -655,7 +656,7 @@ async fn schedule_ack_missed(state: State<'_, AppState>) -> HostResult<()> {
 async fn queue_list(
     state: State<'_, AppState>,
     session_id: String,
-) -> HostResult<Vec<session::QueuedSummary>> {
+) -> HostResult<Vec<riot_protocol::QueuedSummary>> {
     state.queue_list(&session_id).await
 }
 
@@ -710,7 +711,7 @@ async fn interrupt(state: State<'_, AppState>, session_id: String) -> HostResult
 async fn session_changes(
     state: State<'_, AppState>,
     session_id: String,
-) -> HostResult<Vec<changes::FileChange>> {
+) -> HostResult<Vec<riot_protocol::FileChange>> {
     state.changes(&session_id).await
 }
 
@@ -2208,10 +2209,10 @@ async fn term_busy(terms: State<'_, term::Terminals>, id: u32) -> HostResult<boo
 /// 多 MB，光是 IPC 那一跳就能让界面卡住一两秒 —— 而它最终还是会被服务方
 /// 的单图上限拒掉。在这里拦住，用户立刻知道是哪张图的问题。
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn read_image(state: State<'_, AppState>, path: String) -> HostResult<content::ImageOutput> {
+async fn read_image(state: State<'_, AppState>, path: String) -> HostResult<image_file::ImageOutput> {
     let path = preview::resolve(&state, &path).await?;
-    // 图片读取在内核 crate 里，报的是一句原文；这边包成键，原文留作细节。
-    Ok(content::read_image(&path.display().to_string())
+    // 读图报的是一句原文；这边包成键，原文留作细节。
+    Ok(image_file::read_image(&path.display().to_string())
         .await
         .map_err(|e| ui_error!("host.image.readFailed"; e))?)
 }
@@ -2439,8 +2440,11 @@ async fn test_connection(
         probe.active_model = m;
     }
     let resolved = probe.resolve()?;
-    Ok(models::test_connection(&resolved)
-        .await
+    let req = resolved
+        .to_endpoint(config::PROBE_SESSION_ID)
+        .map(|model| riot_protocol::rpc::RpcRequest::ProbeConnection { model: Box::new(model) });
+    Ok(probe_text(&state, req)
+        .await?
         .map_err(|e| ui_error!("host.provider.testFailed"; e))?)
 }
 
@@ -2455,8 +2459,11 @@ async fn test_vision(
     probe.active_provider = provider_id;
     probe.active_model = model;
     let resolved = probe.resolve()?;
-    Ok(models::test_vision(&resolved)
-        .await
+    let req = resolved
+        .to_endpoint(config::PROBE_SESSION_ID)
+        .map(|model| riot_protocol::rpc::RpcRequest::ProbeVision { model: Box::new(model) });
+    Ok(probe_text(&state, req)
+        .await?
         .map_err(|e| ui_error!("host.provider.visionFailed"; e))?)
 }
 
@@ -2465,10 +2472,31 @@ async fn test_vision(
 /// 传的是**正在编辑的**地址而不是已保存的配置 —— 用户的期待是"填完点
 /// 测试"，要求先保存再测会让他在两个按钮之间来回跑。空地址测内置实例。
 #[cfg_attr(feature = "desktop", tauri::command)]
-async fn test_search_backend(base_url: String) -> HostResult<String> {
-    Ok(web::test_searxng(&base_url)
-        .await
+async fn test_search_backend(state: State<'_, AppState>, base_url: String) -> HostResult<String> {
+    Ok(probe_text(&state, Ok(riot_protocol::rpc::RpcRequest::ProbeSearch { base_url }))
+        .await?
         .map_err(|e| ui_error!("host.web.searchTestFailed"; e))?)
+}
+
+/// 设置页的探测交给内核发（宿主不链接 provider / 搜索代码）。
+///
+/// 结论是 `Ok(佐证)` 或 `Err(技术细节)`，调用方用自己的词典键包 `Err`。
+/// 端点建不起来（密钥解析不出）也算探测失败，报的细节和探测在本进程里跑
+/// 时是同一句。
+async fn probe_text(
+    state: &AppState,
+    req: Result<riot_protocol::rpc::RpcRequest, config::ConfigError>,
+) -> HostResult<Result<String, String>> {
+    use riot_protocol::rpc::ProbeOutcome;
+    let req = match req {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    Ok(match state.probe(req).await? {
+        ProbeOutcome::Ok { detail } => Ok(detail),
+        ProbeOutcome::Failed { detail } => Err(detail),
+        ProbeOutcome::Models { .. } => Err("unexpected reply".to_owned()),
+    })
 }
 
 /// 拉取某个 provider 的可用模型列表（`GET /v1/models`）。
@@ -2478,9 +2506,18 @@ async fn list_models(state: State<'_, AppState>, provider_id: String) -> HostRes
     let p = config
         .provider(&provider_id)
         .ok_or_else(|| ui_error!("host.provider.notFound", id = &provider_id))?;
-    Ok(models::list_models(p)
-        .await
-        .map_err(|e| ui_error!("host.provider.listModelsFailed"; e))?)
+    let provider = p
+        .probe_endpoint()
+        .map_err(|e| ui_error!("host.provider.listModelsFailed"; e.to_string()))?;
+    let outcome = state
+        .probe(riot_protocol::rpc::RpcRequest::ProbeListModels { provider: Box::new(provider) })
+        .await?;
+    let ids = match outcome {
+        riot_protocol::rpc::ProbeOutcome::Models { ids } => Ok(ids),
+        riot_protocol::rpc::ProbeOutcome::Failed { detail } => Err(detail),
+        riot_protocol::rpc::ProbeOutcome::Ok { .. } => Err("unexpected reply".to_owned()),
+    };
+    Ok(ids.map_err(|e| ui_error!("host.provider.listModelsFailed"; e))?)
 }
 
 /// 没人设变量时的日志级别。
@@ -2675,7 +2712,7 @@ pub fn start_background(state: &AppState) {
     // 项目记为信任，否则老用户项目里的 hooks / 技能 / 命令会悄悄失效。
     let s = state.clone();
     ipc::spawn(async move {
-        riot_kernel::trust::migrate_existing(&s.config().await.projects);
+        riot_config::trust::migrate_existing(&s.config().await.projects);
     });
     // 应用的后台服务：先起它们回头调 Riot 的本机接口，再把该常驻的拉起来 ——
     // 服务起来时要拿得到 `RIOT_API_URL`。只有常开的宿主（桌面版、riot-server）

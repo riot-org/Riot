@@ -251,6 +251,24 @@ impl<'de> Deserialize<'de> for ModelConfig {
 }
 
 impl ProviderConfig {
+    /// 不针对某个模型的端点：拉模型清单（`probe.list_models`）用，`model`
+    /// 留空。密钥在这里解析，请求头模板按 [`PROBE_SESSION_ID`] 展开。
+    pub fn probe_endpoint(&self) -> Result<riot_protocol::ModelEndpoint, ConfigError> {
+        ResolvedModel {
+            protocol: self.protocol,
+            openai_api: self.openai_api,
+            base_url: self.base_url.clone(),
+            api_path: self.api_path.clone(),
+            api_key_env: self.api_key_env.clone(),
+            model: String::new(),
+            fallback_model: self.fallback_model.clone(),
+            context_window: None,
+            sampling: self.sampling,
+            extra_headers: self.extra_headers.clone(),
+        }
+        .to_endpoint(PROBE_SESSION_ID)
+    }
+
     /// 按模型名找配置。
     pub fn model(&self, id: &str) -> Option<&ModelConfig> {
         self.models.iter().find(|m| m.id == id)
@@ -868,7 +886,7 @@ pub struct AppConfig {
     pub remote: RemoteConfig,
     /// 插件注册表：装了哪些、开没开、从哪装的。
     ///
-    /// 目录里有什么由内核每轮现读（`riot_kernel::plugins`），这里只记
+    /// 目录里有什么由内核每轮现读（`crate::plugins`），这里只记
     /// "宿主认哪些"。两者分开是因为启停是**设置**（用户点的开关，要跨重启
     /// 保留），而目录内容是**事实**（改了下一轮就该生效，缓存只会让它漂移）。
     #[serde(default)]

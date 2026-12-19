@@ -1,6 +1,6 @@
 //! 插件的安装侧：注册表、来源、市场、安装/卸载/升级、旧能力包的迁移。
 //!
-//! 读的那一半（清单、组件发现、运行时注入）在内核 `riot_kernel::plugins`，
+//! 读的那一半（清单、组件发现、运行时注入）在内核 `riot_config::plugins`，
 //! 宿主和内核共用同一份加载器 —— 装的时候按它校验、预览，跑的时候按它
 //! 发现组件，两边看到的必须是同一个解释。
 //!
@@ -26,8 +26,8 @@ pub mod source;
 
 use std::path::{Path, PathBuf};
 
-use riot_kernel::config::{AppConfig, MarketplaceConfig, PluginEntry, PluginSource};
-use riot_kernel::plugins::{self as kp, Loaded};
+use riot_config::config::{AppConfig, MarketplaceConfig, PluginEntry, PluginSource};
+use riot_config::plugins::{self as kp, Loaded};
 use riot_protocol::UiError;
 use riot_protocol::rpc::{McpServerSpec, McpTransport};
 use serde::Serialize;
@@ -39,7 +39,7 @@ pub use source::{Pending, PluginPreview, SourceRequest, Staged};
 // ── 目录 ──────────────────────────────────────────────
 
 pub fn plugins_dir(config_path: &Path) -> PathBuf {
-    riot_kernel::config::plugins_dir(config_path)
+    riot_config::config::plugins_dir(config_path)
 }
 
 pub fn data_root(config_path: &Path) -> PathBuf {
@@ -178,18 +178,18 @@ pub fn mcp_server_id(plugin: &str, server: &str) -> String {
 /// 把一个读好的插件摊成组件清单。
 pub fn components_of(loaded: &Loaded) -> ComponentsView {
     let one = std::slice::from_ref(loaded);
-    let skills = riot_kernel::skills::discover_opt(None, one)
+    let skills = riot_config::skills::discover_opt(None, one)
         .cards
         .into_iter()
         .filter(|c| c.name.starts_with(&format!("{}:", loaded.id)))
         .map(|c| c.name)
         .collect();
-    let commands = riot_kernel::slash::discover(None, one)
+    let commands = riot_config::slash::discover(None, one)
         .into_iter()
         .filter(|c| c.source == "plugin")
         .map(|c| c.name)
         .collect();
-    let hooks = riot_kernel::hooks::list(None, one)
+    let hooks = riot_config::hooks::list(None, one)
         .into_iter()
         .filter(|h| h.source == "plugin" && h.error.is_none())
         .map(|h| HookView {
@@ -332,7 +332,7 @@ fn fill_from_loaded(status: &mut PluginStatus, loaded: &Loaded) {
     status.components = components_of(loaded);
     // 技能 / 命令 / hooks 解析失败的也算问题（内核发现层报出来的）。
     let one = std::slice::from_ref(loaded);
-    for s in riot_kernel::skills::list(None, one) {
+    for s in riot_config::skills::list(None, one) {
         if let Some(e) = s.error
             && s.plugin.as_deref() == Some(loaded.id.as_str())
         {
@@ -502,7 +502,7 @@ pub async fn prepare(
                         id: name.clone(),
                         enabled: true,
                         version: version.clone(),
-                        root: riot_kernel::config::plugin_dir(config_path, &name)
+                        root: riot_config::config::plugin_dir(config_path, &name)
                             .display()
                             .to_string(),
                         linked: false,
@@ -603,7 +603,7 @@ async fn prepare_git(
         id: id.clone(),
         enabled: true,
         version: version.clone(),
-        root: riot_kernel::config::plugin_dir(config_path, &id)
+        root: riot_config::config::plugin_dir(config_path, &id)
             .display()
             .to_string(),
         linked: false,
@@ -660,7 +660,7 @@ pub async fn fetch(
     let Staged::Archive { asset } = &pending.staged else {
         return Ok(pending);
     };
-    let dest = riot_kernel::config::plugin_dir(config_path, &pending.id);
+    let dest = riot_config::config::plugin_dir(config_path, &pending.id);
     let (staging, archive) = source::fetch_archive(
         &pending.id,
         &pending.version,
@@ -691,7 +691,7 @@ pub async fn commit(
 ) -> Result<PluginEntry, InstallError> {
     let pending = fetch(pending, config_path, progress).await?;
     let data = data_root(config_path);
-    let dest = riot_kernel::config::plugin_dir(config_path, &pending.id);
+    let dest = riot_config::config::plugin_dir(config_path, &pending.id);
     let mut entry = PluginEntry {
         id: pending.id.clone(),
         enabled: true,
@@ -785,7 +785,7 @@ pub fn discard(pending: Pending) {
 /// `AppState::plugins_uninstall`）。
 pub fn uninstall(entry: &PluginEntry, config_path: &Path) -> Result<(), InstallError> {
     if entry.linked_path.is_none() {
-        install::remove_tree(&riot_kernel::config::plugin_dir(config_path, &entry.id))?;
+        install::remove_tree(&riot_config::config::plugin_dir(config_path, &entry.id))?;
     }
     // 数据目录删不掉不算卸载失败：插件本体已经不在了，留几个状态文件
     // 不影响任何功能，下次装回来还接着用。
@@ -833,7 +833,7 @@ fn token() -> String {
 /// 条目摘掉（现在由插件派生）、数据目录跟着走。迁不动的（读不出 pack.json）
 /// 留在原地不碰 —— 删掉几百 MB 用户可能还想手工救回来的东西不是我们的事。
 pub fn migrate_legacy_packs(config: &mut AppConfig, config_path: &Path) -> bool {
-    let legacy = riot_kernel::config::legacy_packs_dir(config_path);
+    let legacy = riot_config::config::legacy_packs_dir(config_path);
     let Ok(rd) = std::fs::read_dir(&legacy) else {
         return false;
     };
@@ -991,7 +991,7 @@ fn migrate_one(
     }
 
     // 搬目录。目标已存在（用户已经装了插件版）就只删旧的。
-    let new_root = riot_kernel::config::plugin_dir(config_path, id);
+    let new_root = riot_config::config::plugin_dir(config_path, id);
     if new_root.exists() {
         let _ = std::fs::remove_dir_all(old_root);
     } else {
@@ -1029,7 +1029,7 @@ fn migrate_one(
             enabled: true,
             version,
             source: PluginSource::Legacy,
-            marketplace: Some(riot_kernel::config::OFFICIAL_MARKETPLACE.to_owned()),
+            marketplace: Some(riot_config::config::OFFICIAL_MARKETPLACE.to_owned()),
             linked_path: None,
         });
     }
@@ -1051,7 +1051,7 @@ mod tests {
         let t = tempfile::tempdir().expect("临时目录");
         let config_path = t.path().join("riot/config.json");
         std::fs::create_dir_all(config_path.parent().unwrap()).expect("建目录");
-        let packs = riot_kernel::config::legacy_packs_dir(&config_path);
+        let packs = riot_config::config::legacy_packs_dir(&config_path);
         let old = packs.join("doc-runtime");
         write(&old, "bin/node", "#!/bin/sh\n");
         write(&old, "path/soffice", "#!/bin/sh\n");
@@ -1082,7 +1082,7 @@ mod tests {
         // 旧 sync_mcp 写进配置的那条要被摘掉。
         config
             .mcp_servers
-            .push(riot_kernel::config::McpServerConfig {
+            .push(riot_config::config::McpServerConfig {
                 id: "doc-artifact-tool".into(),
                 name: "doc-runtime".into(),
                 command: old.join("bin/node").display().to_string(),
@@ -1096,7 +1096,7 @@ mod tests {
             "该报告改动"
         );
 
-        let new_root = riot_kernel::config::plugin_dir(&config_path, "doc-runtime");
+        let new_root = riot_config::config::plugin_dir(&config_path, "doc-runtime");
         assert!(new_root.join("plugin.json").is_file(), "要补标准清单");
         assert!(new_root.join("mcp.json").is_file());
         assert!(!new_root.join("pack.json").exists(), "旧清单不留");

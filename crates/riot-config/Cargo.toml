@@ -1,0 +1,30 @@
+[package]
+name = "riot-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "宿主和内核共用的磁盘配置：config.json、项目信任、插件、技能/命令/hooks 文件、自动记忆的存储"
+
+# `[约束]` 这个 crate 只管「文件在哪、长什么样、怎么读写」，不放运行时逻辑
+# （执行 hooks、调模型、跑工具都在 riot-kernel）。宿主进程只链接它、不链接
+# 内核 —— 设置页改配置、信任提示列项目配置、插件安装都在宿主进程里直接
+# 读写这些文件，内核每轮现读同一批文件。依赖保持轻：不许引 riot-tools /
+# riot-providers / riot-core，要共享的数据结构放 riot-protocol。
+
+[dependencies]
+riot-permissions = { workspace = true }
+riot-protocol = { workspace = true }
+riot-runtime = { workspace = true }
+
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tempfile = { workspace = true }

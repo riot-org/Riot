@@ -394,7 +394,7 @@ impl Note {
 /// 用户这一轮说的话 → 版本说明里那一句：去掉应用标记（版本页本来就是这个
 /// 应用的，不用再说一遍），取第一行有字的，截到 [`SAID_MAX`] 字。没有字是 `None`。
 pub fn said_excerpt(text: &str) -> Option<String> {
-    let plain = crate::session::map_app_marks(text, |_| String::new());
+    let plain = riot_protocol::app_mark::map_app_marks(text, |_| String::new());
     let line = plain.lines().map(str::trim).find(|l| !l.is_empty())?;
     let mut out: String = line.chars().take(SAID_MAX).collect();
     if line.chars().count() > SAID_MAX {

@@ -23,10 +23,10 @@ use super::*;
 use crate::config::WebConfig;
 
 fn cfg(web: WebConfig) -> AppConfig {
-    AppConfig {
-        web,
-        ..Default::default()
-    }
+    // 不用 `..Default::default()`：AppConfig 有跨 crate 不可见的废弃字段。
+    let mut c = AppConfig::default();
+    c.web = web;
+    c
 }
 
 // ────────────────────────────────────────────────────────────

@@ -194,7 +194,7 @@ pub fn project_config(root: &Path) -> Vec<ProjectConfigItem> {
 }
 
 /// 加载点用：项目可信就返回 true；不可信且确实带了配置时记一条日志。
-pub(crate) fn allow_project_config(root: &Path, what: &str) -> bool {
+pub fn allow_project_config(root: &Path, what: &str) -> bool {
     if is_trusted(root) {
         return true;
     }

@@ -173,8 +173,14 @@ impl Provider for WaitAwareCache {
 /// 恰好都是 `{"data":[{"id":...}]}`）。
 ///
 /// 独立于 Provider trait：列模型是配置期操作，不该走流式管线。
-pub async fn list_models(p: &crate::config::ProviderConfig) -> Result<Vec<String>, String> {
-    let key = p.api_key().map_err(|e| e.to_string())?;
+///
+/// `p` 是不带模型的端点（`model` 为空）：宿主已经把密钥解析好、请求头模板
+/// 展开好了（见 `ProviderConfig::probe_endpoint`）。
+pub async fn list_models(p: &riot_protocol::ModelEndpoint) -> Result<Vec<String>, String> {
+    if p.api_key.trim().is_empty() {
+        return Err(ProviderSetupError::MissingKey.to_string());
+    }
+    let key = p.api_key.clone();
     let client = reqwest::Client::new();
 
     let mut ids: Vec<String> = Vec::new();
@@ -182,8 +188,8 @@ pub async fn list_models(p: &crate::config::ProviderConfig) -> Result<Vec<String
 
     for url in model_list_urls(&p.base_url, &p.api_path) {
         let req = match p.protocol {
-            crate::config::Protocol::Openai => client.get(&url).bearer_auth(key.clone()),
-            crate::config::Protocol::Anthropic => client
+            riot_protocol::ApiProtocol::Openai => client.get(&url).bearer_auth(key.clone()),
+            riot_protocol::ApiProtocol::Anthropic => client
                 .get(&url)
                 .header("x-api-key", key.clone())
                 .header("anthropic-version", "2023-06-01"),
@@ -277,10 +283,10 @@ fn apply_extra_headers(
     mut req: reqwest::RequestBuilder,
     extra: &std::collections::BTreeMap<String, String>,
 ) -> reqwest::RequestBuilder {
-    let expanded = crate::config::expand_header_templates(extra, crate::config::PROBE_SESSION_ID);
+    // 模板已经在宿主展开过（端点里的就是最终值）。
     let merged = riot_providers::headers::merge_headers(
         Vec::new(),
-        &expanded.into_iter().collect::<Vec<_>>(),
+        &extra.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>(),
     );
     for (k, v) in merged {
         req = req.header(k, v);
@@ -330,10 +336,10 @@ async fn fetch_models(req: reqwest::RequestBuilder) -> Result<Vec<String>, Strin
 ///
 /// 两边都是**技术细节**，不带界面文案：`Ok` 是 `模型 @ 地址`，`Err` 是
 /// 英文原因。"连接正常 / 测试失败"那句话由宿主按词典键说（它包这个结果）。
-pub async fn test_connection(model: &ResolvedModel) -> Result<String, String> {
+pub async fn test_connection(model: &riot_protocol::ModelEndpoint) -> Result<String, String> {
     use riot_protocol::provider::{ProviderEvent, ProviderRequest};
 
-    let provider = provider_for(model, crate::config::PROBE_SESSION_ID)?;
+    let provider = provider_from_endpoint(model).map_err(|e| e.to_string())?;
     let req = ProviderRequest {
         model: model.model.clone(),
         messages: vec![Message::User {
@@ -390,12 +396,12 @@ const TEST_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAIAAAD4YuoOAAAAIklEQVR4
 /// 只测"连得上"不够 —— 很多服务方对不支持图片的模型照样返回 200，然后
 /// 无视图片瞎答，或者回一句"我看不到图片"。用户把它配成视觉兼容模型之后，
 /// 表现是截图工具转述出一堆和画面无关的东西，而没有任何报错。
-pub async fn test_vision(model: &ResolvedModel) -> Result<String, String> {
+pub async fn test_vision(model: &riot_protocol::ModelEndpoint) -> Result<String, String> {
     use futures::StreamExt;
     use riot_protocol::message::{AssistantContent, Attachment};
     use riot_protocol::provider::{ProviderEvent, ProviderRequest};
 
-    let provider = provider_for(model, crate::config::PROBE_SESSION_ID)?;
+    let provider = provider_from_endpoint(model).map_err(|e| e.to_string())?;
     let req = ProviderRequest {
         model: model.model.clone(),
         messages: vec![Message::User {

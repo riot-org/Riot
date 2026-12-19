@@ -101,6 +101,8 @@ Agent 的正确性大部分体现在**编译器检查不到的地方**:中断后
 
 **当前状态:阶段 B 已落地。**会话装配在 `crates/riot-kernel`(`SessionManager`),宿主 `AppState` 是 RPC 客户端(`kernel/client.rs`),职责划分:宿主是会话注册表与设置的权威(id/标题/mode 等,纯本地),内核会话是按需水合的运行时投影(`session.resume` 幂等),每轮配置随 `TurnConfig` 传输。终端/浏览器走反向 RPC(`protocol::hostcall`,内核经同一条 stdio 管道调宿主)。内核崩溃后合成 Done、按退避自动重启;打包经 externalBin(`scripts/stage-kernel.mjs` 按 target triple 命名放进 `src-tauri/binaries/`)。宿主↔真内核的端到端链路由 `src-tauri/tests/kernel_e2e.rs` 盯着。
 
+`[约束]` **宿主不链接 `riot-kernel`。**内核逻辑只经 RPC 调（设置页的连接/看图/模型清单/搜索测试走 `probe.*`）。两个进程都要读写的磁盘格式放在两边都链接的小 crate 里：设置、项目信任、插件、技能/命令/hooks 文件、自动记忆的存储在 `riot-config`；会话目录里检查点和基线的位置在 `riot-store::side`；应用标记和标题截断这类正文约定在 `riot-protocol::app_mark`。只有界面用的功能（`@` 补全的文件搜索、附图读取、运行环境检查）在宿主自己的模块里。宿主的依赖里出现 `riot-kernel`、`riot-core`、`riot-providers` 或 `riot-mcp`，就说明有内核逻辑被搬回了宿主进程。
+
 ### 2.3 内核进程的 spawn 与关闭 ⭐
 
 `[约束]` **不要用 `tauri-plugin-shell` 的 `sidecar().spawn()` 来启动内核。**用 `externalBin` 只做打包分发,实际进程用 `tokio::process::Command` + `process-wrap` 自己管。
@@ -158,6 +160,7 @@ Riot/
 │   ├── riot-providers/        # 模型适配层
 │   ├── riot-permissions/      # 权限决策 + Bash AST 分析
 │   ├── riot-store/            # JSONL transcript 持久化
+│   ├── riot-config/           # 宿主和内核共用的磁盘配置：设置、信任、插件、技能/命令/hooks、记忆存储
 │   ├── riot-mcp/              # MCP 客户端
 │   ├── riot-lsp/              # LSP 客户端（代码智能：定义/引用/符号/诊断）
 │   ├── riot-runtime/          # 文件系统 / 进程 / 网络的真实实现
@@ -174,14 +177,14 @@ Riot/
 ### 3.1 依赖方向
 
 ```
-protocol  ←  core  ←  kernel
-    ↑         ↑
+protocol  ←  core  ←  kernel ─┬── config ── runtime, permissions
+    ↑         ↑               ├── lsp
     │         ├── tools ── permissions
     │         ├── providers
     │         ├── store
     │         └── mcp
     │
-  src-tauri ── runtime
+  src-tauri ── config, store, tools, lsp, runtime, permissions   （不依赖 kernel / core / providers / mcp）
 ```
 
 `[约束]` **依赖方向不可逆。**具体禁令:
@@ -189,6 +192,8 @@ protocol  ←  core  ←  kernel
 - `riot-core` 不得依赖 `src-tauri` 或任何 UI 相关 crate;
 - `riot-protocol` 不得依赖 workspace 内任何其它 crate(它是叶子,只依赖 serde / schemars);
 - `riot-tools` 不得直接依赖 `riot-core`,工具通过 `protocol` 里定义的 trait 和类型与内核交互(否则会形成循环)。
+- `src-tauri` 不得依赖 `riot-kernel`(及 `riot-core` / `riot-providers` / `riot-mcp`):宿主要的内核能力走 RPC,要共享的磁盘格式进 `riot-config`;
+- `riot-config` 只放「文件在哪、长什么样、怎么读写」,不得依赖 `riot-tools` / `riot-providers` / `riot-core`,跨 crate 共享的数据结构放 `riot-protocol`。
 
 违反这条的后果不是"不好看",是阶段 B 拆进程时会发现拆不开。
 
@@ -1542,7 +1547,7 @@ UI 的上下文占用环用的是同一个口径(最后一条 usage 的 `total()
 
 `[取舍]` 这个兜底值往**高**了取。猜高只是晚压几轮,真顶穿了还有 §10.3 的 413 反应式压缩;猜低是每个会话都被无谓地砍一次历史 —— 压缩吞掉的旧工具结果找不回来,而且每压一次要多付一次模型调用。窗口小的模型该做的是把窗口填上(填了就按窗口算,这个数不参与)。
 
-换算在宿主侧(`riot-kernel/src/config.rs::compact_threshold_for_window`,由 `ResolvedModel::compact_threshold` 调用)做完,内核只收最终阈值 —— 窗口是配置概念,不值得在协议里多传一层。
+换算在宿主侧(`riot-config/src/config.rs::compact_threshold_for_window`,由 `ResolvedModel::compact_threshold` 调用)做完,内核只收最终阈值 —— 窗口是配置概念,不值得在协议里多传一层。
 
 `[约束]` 结果不低于窗口的一半。32k 及以下的窗口减完两笔预留会归零,那等于每轮开工前都跑一次总结(一次真实的模型调用),压完立刻又超 —— 比不压更贵。
 
@@ -2036,7 +2041,7 @@ Riot 自己的额外能力放在标准规定的**客户端扩展命名空间** `
 
 ### 15.2 读的一半在内核，装的一半在宿主
 
-`riot_kernel::plugins` 是加载器：读清单、按固定位置发现组件、做路径包含检查、展开占位符、读出运行时注入。**宿主装插件时用同一份加载器做校验和预览，内核每轮用它发现组件** —— 两边看到的必须是同一个解释，否则"安装时说没问题、用起来却不生效"没人查得出来。
+`riot_config::plugins` 是加载器（宿主和内核都链接 `riot-config`）：读清单、按固定位置发现组件、做路径包含检查、展开占位符、读出运行时注入。**宿主装插件时用同一份加载器做校验和预览，内核每轮用它发现组件** —— 两边看到的必须是同一个解释，否则"安装时说没问题、用起来却不生效"没人查得出来。
 
 宿主是注册表的权威：`AppConfig::plugins` 记装了什么、开没开、从哪装的。每轮随 `TurnConfig::plugins` 把**启用中**的插件根传给内核（按 id 排序 —— 技能清单进工具 prompt、进缓存前缀，插件顺序抖一下缓存就失效）。内核不缓存目录内容：清单、技能、hooks 每轮现读，和 SKILL.md、hooks.json 同一条"改完下一轮生效"的规矩。这让「链接本地目录」这条开发者路径的热重载是**免费**的。
 

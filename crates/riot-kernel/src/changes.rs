@@ -181,9 +181,8 @@ struct BaselineRec {
     before: Option<String>,
 }
 
-pub fn baselines_path(sessions_dir: &Path, id: &str) -> PathBuf {
-    sessions_dir.join(format!("{id}.baselines.json"))
-}
+// 文件位置和删除在 riot-store（宿主删会话时也要用）。
+pub use riot_store::side::{baselines_path, remove_baselines};
 
 pub fn save_baselines(path: &Path, items: &[(PathBuf, Option<String>)]) -> std::io::Result<()> {
     let dump = BaselineDump {
@@ -219,14 +218,6 @@ pub fn load_baselines(path: &Path) -> Vec<(PathBuf, Option<String>)> {
             tracing::warn!(error = %e, path = %path.display(), "基线文件读不懂，改动面板先空着");
             Vec::new()
         }
-    }
-}
-
-pub fn remove_baselines(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(error = %e, path = %path.display(), "基线文件没删掉");
     }
 }
 

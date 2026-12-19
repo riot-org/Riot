@@ -29,7 +29,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use riot_kernel::config::MarketplaceConfig;
+use riot_config::config::MarketplaceConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -341,7 +341,7 @@ pub fn parse(
         .and_then(Value::as_str)
         .unwrap_or(marketplace_id)
         .to_owned();
-    let platform = riot_kernel::plugins::platform_key();
+    let platform = riot_config::plugins::platform_key();
     let mut out = Vec::new();
     for item in v
         .get("plugins")
@@ -493,7 +493,7 @@ mod tests {
             }
         );
         assert!(matches!(entries[3].source, ResolvedSource::Archive { .. }));
-        let here = riot_kernel::plugins::platform_key();
+        let here = riot_config::plugins::platform_key();
         assert_eq!(entries[3].supported, here == "darwin-arm64");
     }
 

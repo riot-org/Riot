@@ -977,6 +977,30 @@ export type RpcRequest =
       };
     }
   | {
+      method: "probe.connection";
+      params: {
+        model: ModelEndpoint;
+      };
+    }
+  | {
+      method: "probe.vision";
+      params: {
+        model: ModelEndpoint;
+      };
+    }
+  | {
+      method: "probe.list_models";
+      params: {
+        provider: ModelEndpoint;
+      };
+    }
+  | {
+      method: "probe.search";
+      params: {
+        base_url: string;
+      };
+    }
+  | {
       method: "app.complete";
       params: {
         /**
@@ -1368,6 +1392,12 @@ export type RpcResponse =
     }
   | {
       data: {
+        outcome: ProbeOutcome;
+      };
+      result: "probed";
+    }
+  | {
+      data: {
         input_tokens?: number;
         output_tokens?: number;
         text: string;
@@ -1427,6 +1457,25 @@ export type RpcResponse =
     };
 export type LineKind = "context" | "add" | "del";
 export type ChangeStatus = ("created" | "modified" | "deleted") | "renamed";
+/**
+ * 设置页一次探测（`probe.*`）的结论。
+ *
+ * 失败不走 [`RpcResponse::Error`]：失败原因是一句技术细节（英文，来自服务方
+ * 或网络层），"连接正常 / 测试失败"那句由宿主按各自的词典键说。
+ */
+export type ProbeOutcome =
+  | {
+      detail: string;
+      status: "ok";
+    }
+  | {
+      ids: string[];
+      status: "models";
+    }
+  | {
+      detail: string;
+      status: "failed";
+    };
 export type String = string;
 export type RpcErrorCode = ("session_not_found" | "invalid_params" | "internal") | "turn_in_progress";
 /**

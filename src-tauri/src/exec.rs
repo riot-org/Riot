@@ -326,7 +326,7 @@ pub fn run_cli(args: Vec<String>) -> u8 {
         // SAFETY: 这时还没有任何别的线程（runtime 在下面才建，init_process
         // 也还没跑）。内核子进程继承环境，读到它就把这个目录当作信任。
         unsafe {
-            std::env::set_var(riot_kernel::trust::ENV_VAR, &opts.cwd);
+            std::env::set_var(riot_config::trust::ENV_VAR, &opts.cwd);
         }
     }
     crate::init_process_stderr();
@@ -399,8 +399,8 @@ async fn run(state: AppState, opts: Options, sessions_dir: PathBuf) -> u8 {
     }
 
     let root = opts.cwd.display().to_string();
-    let untrusted = riot_kernel::trust::project_config(&opts.cwd);
-    if !opts.trust && !untrusted.is_empty() && !riot_kernel::trust::is_trusted(&opts.cwd) {
+    let untrusted = riot_config::trust::project_config(&opts.cwd);
+    if !opts.trust && !untrusted.is_empty() && !riot_config::trust::is_trusted(&opts.cwd) {
         let what: Vec<&str> = untrusted.iter().map(|i| i.kind.as_str()).collect();
         eprintln!(
             "riot exec: this project has its own Riot config ({}) that is not loaded \

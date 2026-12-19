@@ -191,7 +191,7 @@ fn from_scan(s: riot_store::ScannedTranscript) -> PersistedSession {
         auto_title: s
             .first_prompt
             .as_deref()
-            .and_then(crate::session::title_excerpt),
+            .and_then(riot_protocol::app_mark::title_excerpt),
         provider: String::new(),
         model: String::new(),
         mode: PermissionMode::Default,

@@ -582,3 +582,18 @@ mod tests {
         );
     }
 }
+
+/// 一个可用的技能（Skill 工具的清单项）。
+///
+/// 放在协议层是因为两边都要：`riot-config` 从磁盘发现技能、产出它，
+/// `riot-tools` 的 Skill 工具消费它。
+#[derive(Debug, Clone)]
+pub struct SkillCard {
+    pub name: String,
+    /// 一句话描述：什么时候该用它。进清单，是模型选择的唯一依据。
+    pub description: String,
+    /// SKILL.md 所在目录。正文里的相对路径以它为基准。
+    pub dir: PathBuf,
+    /// SKILL.md 去掉 frontmatter 之后的正文。
+    pub body: String,
+}

@@ -2487,6 +2487,64 @@
       ],
       "type": "object"
     },
+    "ProbeOutcome": {
+      "description": "设置页一次探测（`probe.*`）的结论。\n\n失败不走 [`RpcResponse::Error`]：失败原因是一句技术细节（英文，来自服务方\n或网络层），\"连接正常 / 测试失败\"那句由宿主按各自的词典键说。",
+      "oneOf": [
+        {
+          "description": "通了。`detail` 是给用户看的一句佐证（模型回的话、搜到几条）。",
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "ok",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`probe.list_models` 拉到的模型 id，已排序去重。",
+          "properties": {
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "status": {
+              "const": "models",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProgressPayload": {
       "oneOf": [
         {
@@ -4029,6 +4087,106 @@
           "type": "object"
         },
         {
+          "description": "设置页「测试连接」：发一句 ping，等到第一段回复就算通。\n\n设置页的这几样探测都要真的去连模型服务或搜索后端。建 provider、发\n请求是内核的事，宿主不链接那套代码：宿主把解析好密钥的端点交过来，\n内核替它发。",
+          "properties": {
+            "method": {
+              "const": "probe.connection",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "model": {
+                  "$ref": "#/$defs/ModelEndpoint"
+                }
+              },
+              "required": [
+                "model"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "设置页 / 引导页「测试看图」：发一张两色小图问颜色。",
+          "properties": {
+            "method": {
+              "const": "probe.vision",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "model": {
+                  "$ref": "#/$defs/ModelEndpoint"
+                }
+              },
+              "required": [
+                "model"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "拉一个服务方的可用模型清单（`GET …/models`）。端点的 `model` 留空。",
+          "properties": {
+            "method": {
+              "const": "probe.list_models",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "provider": {
+                  "$ref": "#/$defs/ModelEndpoint"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "测搜索后端通不通。空地址 = 测内置实例。",
+          "properties": {
+            "method": {
+              "const": "probe.search",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "base_url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "base_url"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "应用的一次模型调用（应用界面里的 `riot.ai.complete`）。\n\n给能力，不给秘密：应用要用模型，由 Riot 替它调、把结果给它，密钥不出\nRiot。和起名是同一类请求 —— 独立的一次小调用，不读也不写任何会话状态，\n**不带任何工具**：材料是应用（模型写的代码）给的，拿到工具就是一条\n\"一段文字能触发本地执行\"的路。\n\n能不能调（声明、信任、开关、额度）由宿主在发这条之前判，内核不管。",
           "properties": {
             "method": {
@@ -5097,6 +5255,31 @@
             },
             "result": {
               "const": "name_suggested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`probe.*` 的结果。",
+          "properties": {
+            "data": {
+              "properties": {
+                "outcome": {
+                  "$ref": "#/$defs/ProbeOutcome"
+                }
+              },
+              "required": [
+                "outcome"
+              ],
+              "type": "object"
+            },
+            "result": {
+              "const": "probed",
               "type": "string"
             }
           },

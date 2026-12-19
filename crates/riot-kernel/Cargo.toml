@@ -12,6 +12,7 @@ rust-version.workspace = true
 srt-win = { path = "../../vendor/srt-win" }
 
 [dependencies]
+riot-config = { workspace = true }
 riot-core = { workspace = true }
 riot-lsp = { workspace = true }
 riot-mcp = { workspace = true }
@@ -23,11 +24,9 @@ riot-store = { workspace = true }
 riot-tools = { workspace = true }
 
 async-trait = { workspace = true }
-base64 = "0.22"
 encoding_rs = { workspace = true }
 futures = { workspace = true }
 htmd = { workspace = true }
-ignore = "0.4.33"
 regex-lite = "0.1.9"
 reqwest = { workspace = true }
 schemars = { workspace = true }
@@ -43,7 +42,6 @@ tokio = { workspace = true, features = ["io-std"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-url = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

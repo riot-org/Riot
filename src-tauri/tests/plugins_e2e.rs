@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use riot_host_lib::plugins::{self, SourceRequest};
-use riot_kernel::config::{AppConfig, MarketplaceConfig};
+use riot_config::config::{AppConfig, MarketplaceConfig};
 
 /// 合成一个插件目录。结构和 plugin-doc-runtime 打出来的包一致。
 fn build_plugin(dir: &Path, version: &str) {
@@ -54,7 +54,7 @@ fn build_plugin(dir: &Path, version: &str) {
             "version": version,
             "description": "合成的文档运行时",
             "extensions": { "dev.riot": {
-                "platforms": [riot_kernel::plugins::platform_key()],
+                "platforms": [riot_config::plugins::platform_key()],
                 "env": { "RUNTIME_BIN_DIR": "./bin", "RUNTIME_NODE": "./bin/fake-python3" },
                 "pathPrepend": ["./path"],
                 "selfCheck": [{ "command": "./bin/fake-python3", "args": ["--version"] }],
@@ -180,7 +180,7 @@ fn marketplace_json(base: &str, version: &str, size: u64, sha256: &str) -> serde
             "description": "文档运行时",
             "version": version,
             "source": { "source": "archive", "platforms": {
-                riot_kernel::plugins::platform_key(): {
+                riot_config::plugins::platform_key(): {
                     "url": format!("{base}/doc-runtime.tar.zst"),
                     "sha256": sha256,
                     "size": size,
@@ -274,7 +274,7 @@ async fn 从市场一路装到能用() {
     assert_eq!(entry.version, "1.0.0");
     config.plugins.push(entry.clone());
 
-    let root = riot_kernel::config::plugin_dir(&config_path, "doc-runtime");
+    let root = riot_config::config::plugin_dir(&config_path, "doc-runtime");
     assert!(
         root.join("plugin.json").is_file(),
         "plugin.json 应该直接在插件根下（顶层目录被剥掉），实际 {}",
@@ -295,7 +295,7 @@ async fn 从市场一路装到能用() {
     // 之后按路径比对都用 canonicalize 过的根：macOS 的临时目录在 /var 下，
     // 而 /var 是 /private/var 的 symlink。
     let root = loaded[0].root.clone();
-    let skills = riot_kernel::skills::list(None, &loaded);
+    let skills = riot_config::skills::list(None, &loaded);
     let demo = skills
         .iter()
         .find(|s| s.name == "doc-runtime:demo")
@@ -337,7 +337,7 @@ async fn 从市场一路装到能用() {
     assert_eq!(cwd.as_deref(), Some(root.as_path()), "缺省 cwd 是插件根");
 
     // —— 接线三：PATH 只放声明的目录，env 解析成绝对路径 ————
-    let rt = riot_kernel::plugins::runtime_of(&loaded);
+    let rt = riot_config::plugins::runtime_of(&loaded);
     assert_eq!(
         rt.path_dirs,
         vec![root.join("bin"), root.join("path")],
@@ -380,7 +380,7 @@ async fn 从市场一路装到能用() {
     );
     config.plugins.clear();
     assert!(
-        riot_kernel::skills::list(None, &plugins::loaded_enabled(&config, &config_path))
+        riot_config::skills::list(None, &plugins::loaded_enabled(&config, &config_path))
             .iter()
             .all(|s| s.source != "plugin"),
         "卸载后技能也要消失"
@@ -434,7 +434,7 @@ async fn 校验和不匹配时拒绝安装() {
         "实际是 {err:?}"
     );
     assert!(
-        !riot_kernel::config::plugin_dir(&config_path, "doc-runtime").exists(),
+        !riot_config::config::plugin_dir(&config_path, "doc-runtime").exists(),
         "校验失败不能留下一个半装的插件 —— 状态会显示已安装，用起来到处报错"
     );
 }
@@ -489,7 +489,7 @@ async fn 自检失败会让安装失败() {
         "实际是 {err:?}"
     );
     assert!(
-        !riot_kernel::config::plugin_dir(&config_path, "doc-runtime").exists(),
+        !riot_config::config::plugin_dir(&config_path, "doc-runtime").exists(),
         "自检失败要把刚解出来的目录收掉"
     );
 }
@@ -524,7 +524,7 @@ async fn 链接本地目录_预览完整_不拷贝() {
         .expect("链接");
     assert!(entry.linked_path.is_some());
     assert!(
-        !riot_kernel::config::plugin_dir(&config_path, "doc-runtime").exists(),
+        !riot_config::config::plugin_dir(&config_path, "doc-runtime").exists(),
         "链接不拷贝"
     );
     config.plugins.push(entry.clone());
@@ -537,7 +537,7 @@ async fn 链接本地目录_预览完整_不拷贝() {
     )
     .expect("写");
     let loaded = plugins::loaded_enabled(&config, &config_path);
-    let names: Vec<String> = riot_kernel::skills::list(None, &loaded)
+    let names: Vec<String> = riot_config::skills::list(None, &loaded)
         .into_iter()
         .filter(|s| s.source == "plugin")
         .map(|s| s.name)
@@ -575,7 +575,7 @@ async fn 真包在最小环境里装得上() {
                 .join("plugin-doc-runtime")
                 .join("dist")
         })
-        .join(riot_kernel::plugins::platform_key());
+        .join(riot_config::plugins::platform_key());
     let manifest_path = dist.join("marketplace.json");
     // `[约束]` 清单**不存在**是「前置条件没满足」，不是「产品坏了」——跳过，
     // 不 panic。CI 的 chaos-host 跑的是 `-- --ignored`，它把所有 ignored 测试
@@ -601,7 +601,7 @@ async fn 真包在最小环境里装得上() {
         panic!("doc-runtime 该是压缩包来源");
     };
     let asset = platforms
-        .get(&riot_kernel::plugins::platform_key())
+        .get(&riot_config::plugins::platform_key())
         .expect("本平台的包");
     let file = asset.url.rsplit('/').next().expect("url 里取文件名");
     let archive = dist.join(file);
@@ -614,7 +614,7 @@ async fn 真包在最小环境里装得上() {
 
     let server = Server::bind().await;
     let mut local = serde_json::from_str::<serde_json::Value>(&raw).expect("json");
-    local["plugins"][0]["source"]["platforms"][riot_kernel::plugins::platform_key()]["url"] =
+    local["plugins"][0]["source"]["platforms"][riot_config::plugins::platform_key()]["url"] =
         serde_json::Value::String(format!("{}/{file}", server.base));
     server.serve(vec![(format!("/{file}"), bytes)]);
     let (_, entries) = plugins::market::parse("riot", &local.to_string(), None).expect("解析");

@@ -26,7 +26,7 @@ pub fn root(config_path: &Path) -> PathBuf {
 }
 
 /// 未跟踪文件单个超过这么大就不带过去（和切片同一条线）。
-const MAX_UNTRACKED_BYTES: u64 = riot_kernel::checkpoint::MAX_SNAPSHOT_BYTES as u64;
+const MAX_UNTRACKED_BYTES: u64 = riot_store::side::MAX_SNAPSHOT_BYTES as u64;
 /// 未跟踪文件最多带这么多个。没被忽略的构建产物可能有成千上万个。
 const MAX_UNTRACKED_FILES: usize = 2000;
 /// [`Carried::skipped`] 最多列几个。

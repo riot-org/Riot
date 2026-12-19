@@ -417,10 +417,10 @@
 
 | 文件 | 行数 |
 |---|---|
-| `crates/riot-kernel/src/config.rs` | 2267 |
+| `crates/riot-config/src/config.rs` | 2267 |
 | `crates/riot-kernel/src/models.rs` | 325 |
 | `crates/riot-kernel/src/env.rs` | 210 |
-| `crates/riot-kernel/src/plugins/` | — |
+| `crates/riot-config/src/plugins/` | — |
 
 **审查要点**
 - 配置来源合并优先级(默认值 < 全局 < 项目 < 会话?)与文档一致
@@ -433,10 +433,10 @@
 
 | 文件 | 行数 |
 |---|---|
-| `crates/riot-kernel/src/hooks.rs` | 960 |
+| `crates/riot-kernel/src/hooks.rs`（引擎）+ `crates/riot-config/src/hooks.rs`（配置格式） | 960 |
 | `crates/riot-kernel/src/subagent.rs` | 852 |
-| `crates/riot-kernel/src/skills.rs` | 735 |
-| `crates/riot-kernel/src/slash.rs` | 635 |
+| `crates/riot-config/src/skills.rs` | 735 |
+| `crates/riot-config/src/slash.rs` | 635 |
 
 **审查要点**
 - hooks:hook 命令的执行环境(过不过沙箱?过不过权限?);超时;hook 输出注入对话的清洗;hook 能否阻止/篡改工具调用

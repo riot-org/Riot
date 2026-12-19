@@ -494,7 +494,7 @@ pub async fn dispatch(
         "test_connection" => {
             ok(crate::test_connection(st, a.take("providerId")?, a.take("model")?).await)
         }
-        "test_search_backend" => ok(crate::test_search_backend(a.take("baseUrl")?).await),
+        "test_search_backend" => ok(crate::test_search_backend(st, a.take("baseUrl")?).await),
         "list_models" => ok(crate::list_models(st, a.take("providerId")?).await),
         "remote_status" => ok(crate::remote_status(st, remote).await),
         "remote_rotate_token" => ok(crate::remote_rotate_token(remote).await),

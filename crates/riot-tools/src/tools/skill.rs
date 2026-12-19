@@ -14,23 +14,14 @@
 
 use async_trait::async_trait;
 use serde::Deserialize;
-use std::path::PathBuf;
 
 use riot_protocol::text::UiText;
 use riot_protocol::tool::{PromptContext, Tool, ToolContext, ToolOutcome, UiPayload};
 use riot_protocol::ui_text;
 
-/// 一个可用的技能。
-#[derive(Debug, Clone)]
-pub struct SkillCard {
-    pub name: String,
-    /// 一句话描述：什么时候该用它。进清单，是模型选择的唯一依据。
-    pub description: String,
-    /// SKILL.md 所在目录。正文里的相对路径以它为基准。
-    pub dir: PathBuf,
-    /// SKILL.md 去掉 frontmatter 之后的正文。
-    pub body: String,
-}
+/// 技能卡片定义在协议层：发现技能的 `riot-config` 和这个工具都要用它，
+/// 而 `riot-config` 不该为一个数据结构去依赖整个工具库。
+pub use riot_protocol::tool::SkillCard;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct Input {
@@ -147,6 +138,7 @@ impl Tool for SkillTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use crate::testing::{FixedClock, NullFileState, NullFs, NullProc};
     use riot_protocol::id::{SessionId, ToolUseId};
     use riot_protocol::tool::{ProgressSink, ToolContext};

@@ -15,6 +15,20 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// 设置页一次探测（`probe.*`）的结论。
+///
+/// 失败不走 [`RpcResponse::Error`]：失败原因是一句技术细节（英文，来自服务方
+/// 或网络层），"连接正常 / 测试失败"那句由宿主按各自的词典键说。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ProbeOutcome {
+    /// 通了。`detail` 是给用户看的一句佐证（模型回的话、搜到几条）。
+    Ok { detail: String },
+    /// `probe.list_models` 拉到的模型 id，已排序去重。
+    Models { ids: Vec<String> },
+    Failed { detail: String },
+}
+
 /// 一条只有文字的消息（`app.complete` 用）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlainMessage {
@@ -243,6 +257,22 @@ pub enum RpcRequest {
         /// 这一版的改动摘要：文件清单和补丁的开头。
         changes: String,
     },
+    /// 设置页「测试连接」：发一句 ping，等到第一段回复就算通。
+    ///
+    /// 设置页的这几样探测都要真的去连模型服务或搜索后端。建 provider、发
+    /// 请求是内核的事，宿主不链接那套代码：宿主把解析好密钥的端点交过来，
+    /// 内核替它发。
+    #[serde(rename = "probe.connection")]
+    ProbeConnection { model: Box<ModelEndpoint> },
+    /// 设置页 / 引导页「测试看图」：发一张两色小图问颜色。
+    #[serde(rename = "probe.vision")]
+    ProbeVision { model: Box<ModelEndpoint> },
+    /// 拉一个服务方的可用模型清单（`GET …/models`）。端点的 `model` 留空。
+    #[serde(rename = "probe.list_models")]
+    ProbeListModels { provider: Box<ModelEndpoint> },
+    /// 测搜索后端通不通。空地址 = 测内置实例。
+    #[serde(rename = "probe.search")]
+    ProbeSearch { base_url: String },
     /// 应用的一次模型调用（应用界面里的 `riot.ai.complete`）。
     ///
     /// 给能力，不给秘密：应用要用模型，由 Riot 替它调、把结果给它，密钥不出
@@ -458,6 +488,8 @@ pub enum RpcResponse {
     NameSuggested {
         name: Option<String>,
     },
+    /// `probe.*` 的结果。
+    Probed { outcome: ProbeOutcome },
     /// `app.complete` 的结果：模型说的话，和这一次用了多少 token（服务方没报
     /// 就是 0）。失败走 [`RpcResponse::Error`]。
     Completion {

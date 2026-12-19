@@ -811,6 +811,14 @@ impl AppState {
         self.0.kernel.call(req).await.map_err(HostError::from)
     }
 
+    /// 设置页的一次探测（`probe.*`）。只认 `Probed` 应答。
+    pub async fn probe(&self, req: RpcRequest) -> HostResult<riot_protocol::rpc::ProbeOutcome> {
+        match self.kernel_call(req).await? {
+            RpcResponse::Probed { outcome } => Ok(outcome),
+            _ => Err(HostError::from(ui_error!("host.kernel.unexpectedReply"))),
+        }
+    }
+
     /// 确保内核那边有这个会话的活体(没有就从 transcript 水合)。
     /// 只对"要碰运行时"的操作调用;纯登记操作(改名、改设置)不需要。
     async fn ensure_hydrated(&self, session_id: &str) -> HostResult<()> {
@@ -1671,7 +1679,7 @@ impl AppState {
                     let first = messages.iter().find_map(|msg| match msg {
                         Message::User { content, .. } => content.iter().find_map(|c| match c {
                             riot_protocol::message::UserContent::Text { text } => {
-                                crate::session::title_excerpt(text)
+                                riot_protocol::app_mark::title_excerpt(text)
                             }
                             _ => None,
                         }),
@@ -1752,11 +1760,11 @@ impl AppState {
                     tracing::warn!(error = %e, "子 agent transcript 目录删除失败");
                 }
             }
-            crate::changes::remove_baselines(&crate::changes::baselines_path(
+            riot_store::side::remove_baselines(&riot_store::side::baselines_path(
                 &self.0.sessions_dir,
                 session_id,
             ));
-            crate::checkpoint::remove_all(&crate::checkpoint::dir_of(
+            riot_store::side::remove_checkpoints(&riot_store::side::checkpoints_dir(
                 &self.0.sessions_dir,
                 session_id,
             ));
@@ -2192,7 +2200,7 @@ impl AppState {
             if let Some(m) = g.get_mut(session_id)
                 && m.custom_title.is_none()
                 && m.auto_title.is_none()
-                && let Some(t) = crate::session::title_excerpt(&input.text)
+                && let Some(t) = riot_protocol::app_mark::title_excerpt(&input.text)
             {
                 m.auto_title = Some(t.clone());
                 first_title = Some(t);
@@ -2214,7 +2222,7 @@ impl AppState {
         // 只读侦察、判危是同一类活（便宜、够用、可降级）；没配就用这个会话
         // 自己的模型，不然绝大多数人（没配便宜档）永远看不到这个功能。
         let naming = first_title
-            .filter(|_| self.0.name_sessions && riot_kernel::naming::title_needs_model(&input.text))
+            .filter(|_| self.0.name_sessions && riot_protocol::app_mark::title_needs_model(&input.text))
             .map(|excerpt| {
                 let model = turn_config
                     .cheap_model
@@ -3326,7 +3334,7 @@ impl AppState {
         limit: Option<usize>,
     ) -> HostResult<Vec<String>> {
         let root = self.session_root(session_id).await?;
-        Ok(crate::mentions::search_files(&root, query, limit).await)
+        Ok(crate::file_search::search_files(&root, query, limit).await)
     }
 
     /// 文件树的一层目录。读目录是同步阻塞的（大目录几千次 stat），扔给
@@ -3362,7 +3370,7 @@ impl AppState {
 
     /// 启用中的插件，按内核那份加载器读好。设置页列技能 / 命令 / hooks
     /// 和展开斜杠命令都用它 —— 和内核每轮看到的是同一个解释。
-    pub async fn loaded_plugins(&self) -> Vec<riot_kernel::plugins::Loaded> {
+    pub async fn loaded_plugins(&self) -> Vec<riot_config::plugins::Loaded> {
         let config = self.config().await;
         let config_path = self.0.config_path.clone();
         tokio::task::spawn_blocking(move || crate::plugins::loaded_enabled(&config, &config_path))
@@ -3642,7 +3650,7 @@ impl AppState {
     /// 可见变化，看着像按钮坏了。
     pub async fn plugins_set_marketplaces(
         &self,
-        marketplaces: Vec<riot_kernel::config::MarketplaceConfig>,
+        marketplaces: Vec<riot_config::config::MarketplaceConfig>,
     ) -> HostResult<crate::config::ConfigStatus> {
         let mut config = self.config().await;
         // id 唯一、非空；来源非空。
@@ -3657,10 +3665,10 @@ impl AppState {
         }
         // 官方市场不可删（理由见 `OFFICIAL_MARKETPLACE`）。设置页不给它「移除」，
         // 走到这里的是旧版前端或远程客户端 —— 明说，别悄悄补回去让它以为删成了。
-        if !seen.contains(riot_kernel::config::OFFICIAL_MARKETPLACE) {
+        if !seen.contains(riot_config::config::OFFICIAL_MARKETPLACE) {
             return Err(HostError::Ui(ui_error!(
                 "host.plugin.officialMarketplaceRequired",
-                id = riot_kernel::config::OFFICIAL_MARKETPLACE
+                id = riot_config::config::OFFICIAL_MARKETPLACE
             )));
         }
         config.plugin_marketplaces = marketplaces;
@@ -6437,7 +6445,7 @@ mod tests {
             .create_session(&temp_ws("ckpt-del"))
             .await
             .expect("会话");
-        let dir = crate::checkpoint::dir_of(&state.0.sessions_dir, &info.id);
+        let dir = riot_store::side::checkpoints_dir(&state.0.sessions_dir, &info.id);
         std::fs::create_dir_all(&dir).expect("建检查点目录");
         std::fs::write(dir.join("u1.json"), "{}").expect("写切片");
 

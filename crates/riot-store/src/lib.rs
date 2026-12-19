@@ -26,6 +26,7 @@
 //! 正是那个抽象的"真实一侧"，mock 它没有意义。测试用临时目录注入路径。
 
 pub mod digests;
+pub mod side;
 mod task_index;
 
 pub use task_index::TaskIndex;

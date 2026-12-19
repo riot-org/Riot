@@ -41,9 +41,10 @@ use riot_protocol::tool::FileStateCache;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
-/// 单个文件超过这个体积就不进切片。回退不是备份工具，大文件 / 二进制
-/// 留给用户自己处理，但必须标出来，不能假装回退成功。
-pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
+// 目录位置、体积上限和整目录删除在 riot-store（宿主删会话时也要用）。
+pub use riot_store::side::{
+    MAX_SNAPSHOT_BYTES, checkpoints_dir as dir_of, remove_checkpoints as remove_all,
+};
 
 pub const HEAD_NAME: &str = "head.json";
 pub const REDO_NAME: &str = "redo.json";
@@ -159,10 +160,6 @@ impl FileSnapshot {
             _ => None,
         })
     }
-}
-
-pub fn dir_of(sessions_dir: &Path, id: &str) -> PathBuf {
-    sessions_dir.join(format!("{id}.checkpoints"))
 }
 
 pub fn slice_path(dir: &Path, user_msg_id: &str) -> PathBuf {
@@ -497,14 +494,6 @@ fn link_blob(src: &Path, dst: &Path, hash: &str) -> std::io::Result<()> {
     let tmp = blobs_dir(dst).join(format!("{hash}.tmp"));
     std::fs::copy(&from, &tmp)?;
     std::fs::rename(&tmp, &to)
-}
-
-pub fn remove_all(dir: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(dir)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(error = %e, path = %dir.display(), "检查点目录没删干净");
-    }
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {

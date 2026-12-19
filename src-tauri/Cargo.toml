@@ -50,12 +50,10 @@ tauri-build = { version = "2.6", features = [], optional = true }
 base64 = "0.22"
 # 浏览器截图按原生像素拍、在这边缩到 1×（见 browser/ops.rs 的 shot_at_1x）。
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-riot-core.workspace = true
-riot-kernel.workspace = true
-riot-mcp.workspace = true
+riot-config.workspace = true
+riot-lsp.workspace = true
 riot-permissions.workspace = true
 riot-protocol.workspace = true
-riot-providers.workspace = true
 riot-runtime.workspace = true
 riot-store.workspace = true
 riot-tools.workspace = true
