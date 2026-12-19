@@ -1470,6 +1470,10 @@ impl Session {
                 for m in all {
                     self.push_notice(&mut history, m, now);
                 }
+                // 和用户发新消息同一条规矩：历史往前长了，是一条新分支，之前
+                // 那次 Restore 的 Redo 作废 —— 接回去的旧尾巴会排在这一轮后面。
+                // （回退会停掉后台任务，但恰好在取消前跑完的那个照样会来通知。）
+                self.clear_redo();
                 Ok((history, None))
             }
             TurnStart::User(input) => {

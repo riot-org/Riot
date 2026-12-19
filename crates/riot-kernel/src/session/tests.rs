@@ -4602,6 +4602,53 @@ async fn 删除消息清掉redo() {
     );
 }
 
+/// 回退之后、前进之前，一个恰好在取消前跑完的后台任务把会话唤醒了：唤醒轮
+/// 往活历史末尾追加了通知和回复。这时 Redo 必须作废 —— 接回去的旧尾巴会排在
+/// 唤醒轮后面，顺序就错了；回退点在归档里时，重启重放还会把唤醒轮那几条整个
+/// 丢掉（内存和磁盘对不上）。和用户发新消息同一条规矩：新分支，Redo 作废。
+#[tokio::test]
+#[allow(clippy::disallowed_methods)]
+async fn 唤醒轮清掉redo() {
+    let (s, dir) = compact_session();
+    let s = Arc::new(s);
+    let a = dir.path().join("a.rs");
+    tokio::fs::write(&a, "c\n").await.unwrap();
+    s.file_state.note_baseline(a.clone(), Some("v0\n".into()));
+    if let Some(p) = &s.persist {
+        p.log.append(&hist_user("u1", "C"));
+        p.log.append(&hist_assistant("a1", "答"));
+        p.log.append(&hist_user("u2", "D"));
+        p.log.append(&hist_assistant("a2", "答 D"));
+        p.log.flush().await;
+    }
+    s.capture_checkpoint("u2").await;
+    s.restore("u2").await.expect("restore");
+    assert!(s.redo_available());
+
+    let scripted = Arc::new(riot_core::testing::ScriptedProvider::new(vec![vec![
+        riot_protocol::provider::ProviderEvent::Message(hist_assistant("a_wake", "收到通知")),
+    ]]));
+    assert!(s.test_provider.set(scripted as Arc<dyn Provider>).is_ok());
+    let cancel = CancellationToken::new();
+    *s.running.lock().await = Some(cancel.clone());
+    s.run_locked(
+        TurnStart::Notices(vec![notice("agt_late")]),
+        test_model(),
+        test_caps(),
+        test_sink(),
+        cancel,
+        test_limits(),
+    )
+    .await
+    .expect("唤醒轮要跑完");
+
+    assert!(
+        s.history().await.iter().any(|m| m.id().as_str() == "a_wake"),
+        "唤醒轮的回复该进历史"
+    );
+    assert!(!s.redo_available(), "唤醒轮开了新分支，Redo 必须作废");
+}
+
 #[tokio::test]
 #[allow(clippy::disallowed_methods)]
 async fn 连续回退再前进_更早那层还能前进() {

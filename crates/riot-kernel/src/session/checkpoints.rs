@@ -239,7 +239,12 @@ impl Session {
             result.redo_available = crate::checkpoint::redo_available(&dir);
             let env_seen = crate::env::last_snapshot_text(&self.history.lock().await);
             *self.live_stream.lock().await = LiveStream::default();
-            // 只换指纹：档位和多任务准则不动（和截断类的改写不同，见 forget_injected）。
+            // 只换指纹，档位和多任务准则不重置：forget_injected 防的是"模型
+            // 以为还看得见、其实被截掉了"，而 Redo 把截掉的原样接回来，历史只
+            // 多不少。前面那次 Restore 已经把它们重置过，留着只会让下一轮多注
+            // 一次，不会少注。接回的位置对不对靠 Redo 栈的作废规则保证：任何
+            // 让历史往前长或改形状的操作都会清掉它（发消息、唤醒轮、重新生成、
+            // 改了重发、删除、手动压缩）。
             self.env_memory.lock().await.seen = env_seen;
             Ok(result)
         })
