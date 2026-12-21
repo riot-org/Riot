@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,6 +20,7 @@ import {
   browserState,
   type ConfigStatus,
   createSession,
+  describeError,
   discardOrphanWorktree,
   encodePlainForComposer,
   type ForkOut,
@@ -33,7 +35,9 @@ import {
   projectRootOf,
   revealInFinder,
   scheduleDelete,
+  sessionBranches,
   type SessionInfo,
+  sessionSwitchBranch,
   setConfig as saveConfig,
   setSessionModel,
   setWindowTitle,
@@ -51,6 +55,8 @@ import {
   subscribeFilePreview,
 } from "./components/FilePreview";
 import type { TreeTarget } from "./components/FileTree";
+import { markBranchSwitched, subscribeChangeReveal } from "./components/GitChangesPanel";
+import { EnvSide } from "./components/EnvPanel";
 import { MissingProjectDialog } from "./components/MissingProjectDialog";
 import { ProjectRootContext, SessionIdContext } from "./components/Markdown";
 import { Settings, type SettingsTab } from "./components/Settings";
@@ -60,6 +66,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { useAppUpdate } from "./hooks/useAppUpdate";
 import { usePanelLayout } from "./hooks/usePanelLayout";
 import { useSchedules } from "./hooks/useSchedules";
+import { useRepoStatus } from "./hooks/useRepoStatus";
 import { useSessionRecency } from "./hooks/useSessionRecency";
 import { useBrowserPanel } from "./hooks/useBrowserPanel";
 import { useT } from "./i18n";
@@ -113,6 +120,7 @@ import {
   TERM,
   clamp,
   DRAWER_MIN,
+  ENV_DOCK_MIN,
   MAIN_MIN,
   SIDEBAR_PUSH_FLOOR_LIGHTS,
   drawerDefault,
@@ -139,6 +147,7 @@ import { useLinkGuard } from "./app/useLinkGuard";
 import { useMissingRoots } from "./app/useMissingRoots";
 import { usePageSwitch } from "./app/usePageSwitch";
 import { usePlans } from "./app/usePlans";
+import { useRunStates } from "./app/useRunStates";
 import { useScheduleActions } from "./app/useScheduleActions";
 import { useSessionActions } from "./app/useSessionActions";
 import { useSessionSync } from "./app/useSessionSync";
@@ -172,6 +181,9 @@ function forkOriginOf(
     onOpen: () => open(src.id, from.message),
   };
 }
+
+/** 顶栏切分支的菜单最多列几个（最近有提交的在前）。再多的分支从终端切。 */
+const BRANCH_MENU_MAX = 20;
 
 /** 每个会话分出去的会话，按原会话分组。内容没变的组沿用上一次的数组 —— Transcript 是 memo 的。 */
 function forkChildren(
@@ -381,6 +393,7 @@ export function App() {
     if (changesRev) reloadApps();
   }, [changesRev, reloadApps]);
   const { plans, setPlans, onPlanChange } = usePlans();
+  const { runs, onRunChange } = useRunStates();
   /** 用户从终端选中、要交给模型的一段输出。塞进输入框而不是直接发送 ——
    *  他多半还要在前面补一句"这个报错怎么回事"。 */
   const [termSnippet, setTermSnippet] = useState<string | null>(null);
@@ -482,6 +495,179 @@ export function App() {
   // effect 依赖它 —— 等于每渲染一次就把 window 的 keydown 解绑重绑一次。
   const projects = useMemo(() => projectList ?? [], [projectList]);
   const activeSession = sessions.find((s) => s.id === active) ?? null;
+  /** 顶栏分支标签和「环境」栏共用这一份（只跑一次 git status）。 */
+  const repoStatus = useRepoStatus(activeSession?.id ?? null, changesRev);
+  /**
+   * 正在跑、而且和 `s` 踩在同一份检出上的会话（含 `s` 自己）。不在 worktree
+   * 里的会话共用一个目录，根相同或一个在另一个里面（子目录会话）就算同一份。
+   * 宿主切分支前按真实的仓库顶层再查一遍，这里只是先挡住、给句人话。
+   */
+  const busyOnCheckout = (s: SessionInfo): SessionInfo | null => {
+    const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+    const inside = (a: string, b: string) => norm(a) === norm(b) || norm(a).startsWith(`${norm(b)}/`);
+    return (
+      sessionsRef.current.find(
+        (x) =>
+          x.busy &&
+          (x.id === s.id ||
+            (!x.forkedFrom?.worktree &&
+              !s.forkedFrom?.worktree &&
+              (inside(x.root, s.root) || inside(s.root, x.root)))),
+      ) ?? null
+    );
+  };
+  const busyLabel = (s: SessionInfo, busy: SessionInfo) =>
+    busy.id === s.id
+      ? t("app.topbar.branchBusy")
+      : t("app.topbar.branchBusyOther", { title: busy.title ?? t("app.newSession") });
+  /**
+   * 顶栏分支标签的菜单：本地分支（最近有提交的在前），点一个就切过去。
+   *
+   * 同一份检出上有会话在跑时不给切：agent 正改着文件，脚下的分支换掉，它后面
+   * 的编辑就落到了另一个分支上。打开菜单时查一次，点分支时再查一次（菜单开着
+   * 的时候可能刚发了消息）。切失败（会和没提交的改动冲突）把 git 的原话报出来，
+   * git 自己保证这种时候什么都没动。
+   */
+  const branchMenu = (e: React.MouseEvent) => {
+    const s = activeSession;
+    if (!s) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const at = { x: r.left, y: r.bottom + 4 };
+    const busyNow = busyOnCheckout(s);
+    if (busyNow) {
+      setMenu({ ...at, entries: [{ label: busyLabel(s, busyNow), action: () => {} }] });
+      return;
+    }
+    const current = repoStatus?.branch ?? null;
+    const fail = (b: string, body: string) =>
+      setConfirm({
+        title: t("app.topbar.switchFailed", { branch: b }),
+        body,
+        confirmLabel: t("common.ok"),
+        danger: false,
+        action: () => {},
+      });
+    void sessionBranches(s.id)
+      .catch(() => [] as string[])
+      .then((list) => {
+        const entries = list.slice(0, BRANCH_MENU_MAX).map((b) =>
+          b === current
+            ? { label: b, hint: t("app.topbar.currentBranch"), action: () => {} }
+            : {
+                label: b,
+                action: () => {
+                  const busy = busyOnCheckout(s);
+                  if (busy) {
+                    fail(b, busyLabel(s, busy));
+                    return;
+                  }
+                  sessionSwitchBranch(s.id, b).then(
+                    () => {
+                      markBranchSwitched(s.id, b);
+                      // 切完盘上的文件全变了：改动面板、预览、分支标签一起重读。
+                      setChangesRev((n) => n + 1);
+                    },
+                    (err: unknown) => fail(b, describeError(err)),
+                  );
+                },
+              },
+        );
+        if (entries.length > 0) setMenu({ ...at, entries });
+      });
+  };
+  /** 「环境」栏自己的刷新计数：关设置页时推它（删了记忆、关了 MCP），不去推
+   *  changesRev —— 那个会连带 Git 改动面板的全量 diff、文件树一起重读。 */
+  const [envRev, setEnvRev] = useState(0);
+  /** 「环境」栏开没开（顶栏设置左边的按钮、分支标签）。不跟会话走：切会话
+   *  时开着就继续开着，内容换成新会话的。 */
+  const [envOpen, setEnvOpen] = useState(false);
+  /** 右侧工作台面板打开时自动收起环境栏，关闭后再恢复；期间用户手动点过
+   *  环境按钮则放弃自动恢复，尊重显式操作。 */
+  const [prevWbOpen, setPrevWbOpen] = useState(wb.open);
+  const [envRestoreAfterDrawer, setEnvRestoreAfterDrawer] = useState(false);
+  if (wb.open !== prevWbOpen) {
+    setPrevWbOpen(wb.open);
+    if (wb.open) {
+      if (envOpen) {
+        setEnvRestoreAfterDrawer(true);
+        setEnvOpen(false);
+      }
+    } else if (envRestoreAfterDrawer) {
+      setEnvRestoreAfterDrawer(false);
+      setEnvOpen(true);
+    }
+  }
+  const toggleEnv = useCallback(() => {
+    setEnvRestoreAfterDrawer(false);
+    setEnvOpen((v) => !v);
+  }, []);
+  const envVisible = Boolean(envOpen && activeSession && !offChat);
+  /** 收起动画那一拍里内容还要留着，滑完/淡出后再卸载 EnvPanel。 */
+  const envPresent = usePresence(envVisible);
+
+  const workareaEl = useRef<HTMLDivElement | null>(null);
+  const prevEnvVisible = useRef(envVisible);
+  // 按面板的「目标宽度」算工作区最终会不会窄于 ENV_DOCK_MIN，而不是用
+  // ResizeObserver 盯当前帧宽度：抽屉 / 侧栏开合动画第一帧（paint 之前）
+  // 就切好 data-env-float，.env-slot 和抽屉用同一条 --dur-panel 曲线反向
+  // 过渡，对话列宽度单调变化，不会中途被挤窄再突然弹宽回来。
+  const workareaOccupied = isMobile
+    ? 0
+    : (sidebarShown ?? (sidebarOpen ? sidebarW : 0)) +
+      (rightDrawerOpen
+        ? drawerW
+        : scheduleDetailOpen || (schedulePage && schedCreating)
+          ? schedDetailW
+          : 0);
+  const workareaOccupiedRef = useRef(workareaOccupied);
+  workareaOccupiedRef.current = workareaOccupied;
+  const bindWorkarea = useCallback((el: HTMLDivElement | null) => {
+    workareaEl.current = el;
+    if (el) {
+      el.toggleAttribute(
+        "data-env-float",
+        window.innerWidth - workareaOccupiedRef.current < ENV_DOCK_MIN,
+      );
+    }
+  }, []);
+  useLayoutEffect(() => {
+    const wasVisible = prevEnvVisible.current;
+    prevEnvVisible.current = envVisible;
+    const el = workareaEl.current;
+    // 环境栏正在收起动画中：保持收起前的停靠/悬浮形态直到退场结束，
+    // 避免停靠栏自动收起时中途变形为悬浮卡片。
+    if (el && (envVisible || !envPresent)) {
+      const nextFloat = window.innerWidth - workareaOccupied < ENV_DOCK_MIN;
+      const prevFloat = el.hasAttribute("data-env-float");
+      if (!wasVisible && envVisible && nextFloat !== prevFloat) {
+        // 从完全隐藏态展开且形态刚好切换（例如抽屉关掉自动恢复停靠栏）：
+        // 先无过渡落到新形态的闭合起点，再起 data-open 过渡，避免从悬浮
+        // 闭合态（高 460 / 透明）变形展开。
+        const side = el.querySelector<HTMLElement>(".env-side");
+        if (side) {
+          side.style.transition = "none";
+          side.removeAttribute("data-open");
+          el.toggleAttribute("data-env-float", nextFloat);
+          void side.offsetWidth;
+          side.style.transition = "";
+          side.setAttribute("data-open", "");
+        } else {
+          el.toggleAttribute("data-env-float", nextFloat);
+        }
+      } else {
+        el.toggleAttribute("data-env-float", nextFloat);
+      }
+    }
+    const onResize = () => {
+      if (!envVisible && envPresent) return;
+      workareaEl.current?.toggleAttribute(
+        "data-env-float",
+        window.innerWidth - workareaOccupied < ENV_DOCK_MIN,
+      );
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [workareaOccupied, envVisible, envPresent]);
   /** 当前会话里模型起的、还在跑的终端数。顶栏终端按钮上的计数。 */
   const agentTermsHere = runningAgentTerms.filter((x) => x.sessionId === active).length;
   /** 当前会话的权限档，顶栏标记和会话设置弹窗共用。Composer 还没上报时用
@@ -638,6 +824,8 @@ export function App() {
     () => subscribeFilePreview((p) => openTab({ kind: "preview", path: p })),
     [openTab],
   );
+  // 对话里的改动条点了一个文件：diff 开到「改动」标签的会话改动（定位由面板自己取）。
+  useEffect(() => subscribeChangeReveal(() => openTab({ kind: "changes" })), [openTab]);
   // 回答里的 `browser:` 链接（见 lib/linkIntent）：在内置浏览器里开。
   // 先问宿主手上有哪些页 —— 面板没开时 browserPages 是空的，可模型的
   // 浏览器工具可能早开过页了。切页、就地导航还是新开，见 planPanelOpen。
@@ -1283,6 +1471,10 @@ export function App() {
             onOpenBrowser={() => openTab({ kind: "browser" })}
             reserveControls={!drawerVisual}
             onWorktreeMenu={worktreeMenu}
+            repo={repoStatus}
+            onOpenEnv={toggleEnv}
+            envOpen={envOpen}
+            onBranchMenu={branchMenu}
           />
         )}
 
@@ -1290,7 +1482,7 @@ export function App() {
           <UpdateBanner info={updateNotice} controls={update} onDismiss={update.dismiss} />
         ) : null}
 
-        <div className="workarea">
+        <div className="workarea" ref={bindWorkarea}>
           <div className="chat-col" ref={trackChatColWidth}>
             {schedulePage ? (
               <SchedulesPage
@@ -1435,6 +1627,7 @@ export function App() {
                       onFilesChanged={() => setChangesRev((n) => n + 1)}
                       onBusy={(b) => patchSession(s.id, { busy: b })}
                       onPlanChange={onPlanChange}
+                      onRunChange={onRunChange}
                       onPlanOpen={() => openTab({ kind: "plan" })}
                       insertText={visible ? (termSnippet ?? pickSnippet ?? schedSnippet) : null}
                       onInserted={() => {
@@ -1456,6 +1649,22 @@ export function App() {
               />
             ) : null}
           </div>
+          {/* 「环境」常驻在对话右边一栏：壳常挂以便首次展开就有滑入/弹出
+              过渡，内容跟 envPresent 走（收起动画播完再卸载）。 */}
+          <EnvSide
+            open={envVisible}
+            present={envPresent}
+            session={activeSession}
+            run={activeSession ? runs[activeSession.id] : undefined}
+            repo={repoStatus}
+            refreshKey={changesRev}
+            envRev={envRev}
+            onOpenSessionSettings={() => setShowSessionCfg(true)}
+            onOpenSettings={(tab) => {
+              setSettingsTab(tab);
+              setShowSettings(true);
+            }}
+          />
         </div>
 
         {showTerm ? (
@@ -1722,7 +1931,12 @@ export function App() {
             setShowSettings(false);
             setShowOnboarding(true);
           }}
-          onClose={() => setShowSettings(false)}
+          onClose={() => {
+            setShowSettings(false);
+            // 设置页里删了记忆、关了 MCP、改了服务方名，右侧「环境」栏全程
+            // 挂着没卸载，关设置时推一下让它重读。
+            setEnvRev((n) => n + 1);
+          }}
           activeRoot={activeSession?.root ?? null}
           appVersion={update.version}
           update={update.info}

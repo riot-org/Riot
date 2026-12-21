@@ -1564,6 +1564,67 @@ impl AppState {
         )
     }
 
+    /// 会话目录所在仓库的分支、远端差距、未提交文件数（「环境」面板）。
+    /// 不是 git 仓库回 None。
+    pub async fn repo_status(
+        &self,
+        session_id: &str,
+    ) -> HostResult<Option<crate::worktree::RepoStatus>> {
+        let root = self.session_root(session_id).await?;
+        Ok(
+            tokio::task::spawn_blocking(move || crate::worktree::repo_status(&root))
+                .await
+                .ok()
+                .flatten(),
+        )
+    }
+
+    /// 会话目录所在仓库的本地分支（最近有提交的在前）。
+    pub async fn branches(&self, session_id: &str) -> HostResult<Vec<String>> {
+        let root = self.session_root(session_id).await?;
+        Ok(tokio::task::spawn_blocking(move || crate::worktree::local_branches(&root))
+            .await
+            .unwrap_or_default())
+    }
+
+    /// 把会话目录切到另一个本地分支。
+    ///
+    /// 同一份检出上有会话正在跑（包括它自己）就不切：不在 worktree 里的会话
+    /// 共用一个目录，换掉分支，那个会话后面的编辑就落到了别的分支上。前端
+    /// 也拦，但前端只看得到打开菜单那一刻，这里是最后一道。
+    pub async fn switch_branch(&self, session_id: &str, branch: String) -> HostResult<()> {
+        let (root, busy) = {
+            let sessions = self.0.sessions.lock().await;
+            let root = sessions
+                .get(session_id)
+                .map(|m| m.root.clone())
+                .ok_or(HostError::NoSession)?;
+            let busy: Vec<(PathBuf, String)> = sessions
+                .iter()
+                .filter(|(_, m)| m.busy)
+                .map(|(id, m)| (m.root.clone(), m.title().unwrap_or_else(|| id.chars().take(8).collect())))
+                .collect();
+            (root, busy)
+        };
+        let name = branch.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(top) = crate::worktree::checkout_top(&root) {
+                for (r, title) in &busy {
+                    if crate::worktree::checkout_top(r).as_ref() == Some(&top) {
+                        return Err(riot_protocol::ui_error!(
+                            "host.git.checkoutBusy",
+                            title = title.as_str()
+                        ));
+                    }
+                }
+            }
+            crate::worktree::switch_branch(&root, &branch)
+        })
+        .await
+        .map_err(|e| HostError::Ui(riot_protocol::ui_error!("host.git.switchFailed", branch = name; e)))?
+        .map_err(HostError::Ui)
+    }
+
     /// 应用的 worktrees 目录下没有对应会话的 worktree。只列出来，不删 ——
     /// 里面可能有用户没提交的东西。顺手把目录已经不在的 worktree 在仓库里
     /// 的登记清掉。
@@ -3335,6 +3396,17 @@ impl AppState {
     ) -> HostResult<Vec<String>> {
         let root = self.session_root(session_id).await?;
         Ok(crate::file_search::search_files(&root, query, limit).await)
+    }
+
+    /// 项目内全文内容搜索（文件树的内容搜索模式）。
+    pub async fn search_content(
+        &self,
+        session_id: &str,
+        query: &str,
+        limit: Option<usize>,
+    ) -> HostResult<crate::file_search::ContentSearchResult> {
+        let root = self.session_root(session_id).await?;
+        Ok(crate::file_search::search_content(&root, query, limit).await)
     }
 
     /// 文件树的一层目录。读目录是同步阻塞的（大目录几千次 stat），扔给

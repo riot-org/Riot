@@ -499,6 +499,26 @@ export function MenuPickCheck({ active }: { active: boolean }) {
  * 刻意画得不一样：一根主干上岔出一枝，是 git 分支的样子 —— 子 agent 是
  * 一分为二、各干各的，分叉会话是"从这里起换条路走"。
  */
+/** 「环境」标签：一个立方体（会话跑在什么环境里）。 */
+export function EnvIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path
+        d="M8 1.8 13.5 4.8v6.4L8 14.2 2.5 11.2V4.8L8 1.8Z"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M2.7 4.9 8 7.9l5.3-3M8 7.9v6.1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function BranchIcon({ size = 13 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden>

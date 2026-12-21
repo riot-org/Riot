@@ -4,6 +4,7 @@ import { type FileChange, sessionChanges } from "../bridge";
 import { useT } from "../i18n";
 import type { TraySection } from "./composer/StatusTray";
 import { FileChangeList } from "./FileChangeList";
+import { revealSessionChange } from "./GitChangesPanel";
 import { PencilIcon } from "./icons";
 
 /** 每个会话"关掉时的改动规模"。纯 UI 状态，存 localStorage —— 切会话、
@@ -109,7 +110,8 @@ export function useChangesSection({
           <span className="add">+{total.added}</span> <span className="del">−{total.removed}</span>
         </span>
       ),
-      body: <FileChangeList changes={changes} />,
+      // 这里只列文件，diff 开到右侧「改动」的「会话改动」看（那边宽，和对话并排）。
+      body: <FileChangeList changes={changes} onOpen={revealSessionChange} />,
       dismiss: {
         title: t("transcript.changesBar.closeTitle"),
         onClick: () => {

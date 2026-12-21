@@ -371,6 +371,32 @@ async fn worktree_status(
     state.worktree_status(&session_id).await
 }
 
+/// 会话所在仓库的分支、领先 / 落后上游几个提交、未提交文件数。不是 git
+/// 仓库回 null。只跑一次 `git status`，顶栏每轮刷新用得起。
+#[host_command]
+async fn session_repo_status(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> HostResult<Option<worktree::RepoStatus>> {
+    state.repo_status(&session_id).await
+}
+
+/// 会话所在仓库的本地分支（顶栏切分支的菜单），最近有提交的在前。
+#[host_command]
+async fn session_branches(state: State<'_, AppState>, session_id: String) -> HostResult<Vec<String>> {
+    state.branches(&session_id).await
+}
+
+/// 把会话目录切到另一个本地分支（`git switch`）。会冲突时 git 拒绝、不动文件。
+#[host_command]
+async fn session_switch_branch(
+    state: State<'_, AppState>,
+    session_id: String,
+    branch: String,
+) -> HostResult<()> {
+    state.switch_branch(&session_id, branch).await
+}
+
 /// 没有对应会话的 worktree。只列，不删。
 #[host_command]
 async fn orphan_worktrees(state: State<'_, AppState>) -> HostResult<Vec<worktree::Orphan>> {
@@ -580,6 +606,17 @@ async fn search_files(
     limit: Option<usize>,
 ) -> HostResult<Vec<String>> {
     state.search_files(&session_id, &query, limit).await
+}
+
+/// 项目内全文内容搜索：返回按文件命中的行号与片段。
+#[host_command]
+async fn search_content(
+    state: State<'_, AppState>,
+    session_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> HostResult<file_search::ContentSearchResult> {
+    state.search_content(&session_id, &query, limit).await
 }
 
 /// 文件树的一层目录：`rel` 是相对会话根的路径（`/` 分隔），空串即根。

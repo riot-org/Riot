@@ -41,6 +41,10 @@ export const TERM = { def: 260, min: 110 };
 export const SCHED_DETAIL = { def: 612, min: 500, max: 1008 };
 /** 主区挤到底还要留的宽度。跟 .main 的 min-width 是同一个数。 */
 export const MAIN_MIN = 500;
+/** 环境栏宽度，跟 styles.css 的 `.env-side` width 一致。 */
+export const ENV_SIDE_W = 300;
+/** 工作区低于这个宽度时，扣掉环境栏后会话区不足 MAIN_MIN，环境栏改为右上角悬浮。 */
+export const ENV_DOCK_MIN = MAIN_MIN + ENV_SIDE_W;
 
 /** 抽屉的默认宽度跟着窗口走 —— 固定像素在小窗口上会把对话挤没。 */
 export const drawerDefault = () => Math.round(window.innerWidth * 0.42);

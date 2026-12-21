@@ -6,7 +6,7 @@
 //! 行是无边框的紧凑列表(Cursor 同款):图标认文件类型、颜色认状态,
 //! 一屏能扫二十个文件。每行一个框的话,十个文件就把面板占满了。
 
-import { useContext, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import type { FileChange } from "../bridge";
 import { type MessageKey, t, useT } from "../i18n";
@@ -31,11 +31,45 @@ const STATUS_MARK: Partial<Record<FileChange["status"], string>> = {
   renamed: "R",
 };
 
-export function FileChangeList({ changes }: { changes: FileChange[] }) {
+export function FileChangeList({
+  changes,
+  onOpen,
+  focus,
+}: {
+  changes: FileChange[];
+  /**
+   * 给了就是"只列文件"的形态：点一行交给它（对话里的改动条把 diff 开到
+   * 右侧 Git 面板），不在原地展开 —— 输入框上方那一小块放不下 diff，
+   * 一展开就把对话顶没了。不给就是原地手风琴（Git 面板自己）。
+   */
+  onOpen?: (path: string) => void;
+  /** 要展开并滚到眼前的那个文件。`nonce` 变一次就重新定位一次（同一个
+   *  文件连点两下，第二下也要滚回去）。 */
+  focus?: { path: string; nonce: number } | null;
+}) {
   const { t } = useT();
   // 手风琴:同时只展开一个文件。review 是一份一份看的,开着上一份
   // 去点下一份,旧 diff 只会把新 diff 顶出视野,还得手动收。
   const [expanded, setExpanded] = useState<string | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLDivElement>());
+
+  /** 定位请求展开之后要滚到的那一行。展开是下一次渲染才落地的，滚动得
+   *  等到那时 —— 在发请求的同一刻滚，上面行的高度还没定（比如"没有差异"
+   *  那行说明刚撤），会滚到半路。 */
+  const scrollTo = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!focus) return;
+    scrollTo.current = focus.path;
+    setExpanded(focus.path);
+  }, [focus]);
+
+  useEffect(() => {
+    const path = scrollTo.current;
+    if (!path || expanded !== path) return;
+    scrollTo.current = null;
+    rowRefs.current.get(path)?.scrollIntoView({ block: "start" });
+  });
   /** 刚复制过路径的那一行。给"复制路径"按钮一个"已复制"的确认拍。 */
   const [copied, setCopied] = useState<string | null>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
@@ -59,12 +93,19 @@ export function FileChangeList({ changes }: { changes: FileChange[] }) {
         const mark = STATUS_MARK[c.status];
         const { dir, name } = splitDisplayPath(c.path);
         return (
-          <div className="change" key={c.path}>
+          <div
+            className="change"
+            key={c.path}
+            ref={(el) => {
+              if (el) rowRefs.current.set(c.path, el);
+              else rowRefs.current.delete(c.path);
+            }}
+          >
             <button
               className="change-head"
-              onClick={() => toggle(c.path)}
+              onClick={() => (onOpen ? onOpen(c.path) : toggle(c.path))}
               type="button"
-              aria-expanded={open}
+              aria-expanded={onOpen ? undefined : open}
               title={fullTitle(c)}
             >
               <FileIcon path={c.path} />
@@ -121,10 +162,10 @@ export function FileChangeList({ changes }: { changes: FileChange[] }) {
               >
                 {copied === c.path ? <CopiedCheck /> : <CopyIcon />}
               </span>
-              <Chevron open={open} />
+              {onOpen ? null : <Chevron open={open} />}
             </button>
 
-            {open ? <ChangeDetail c={c} /> : null}
+            {open && !onOpen ? <ChangeDetail c={c} /> : null}
           </div>
         );
       })}

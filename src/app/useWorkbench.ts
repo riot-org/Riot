@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import type { ConfirmRequest } from "../components/ConfirmDialog";
-import { openFilePreview } from "../components/FilePreview";
+import { openInEditor } from "../components/FilePreview";
 import { EMPTY_WORKBENCH, tabId, type WorkbenchState, type WorkbenchTab } from "../components/Workbench";
 import { useT } from "../i18n";
 import { hasUnsaved } from "../lib/unsavedEdits";
@@ -113,10 +113,10 @@ export function useWorkbench(setConfirm: Dispatch<SetStateAction<ConfirmRequest 
   }, []);
 
   /** 树里点了一个文件。开成预览标签之余把树钉住 —— 用户正是从树里
-   *  点过来的，文件一开树就没了等于把他刚用的东西收走。图片开大图、
-   *  预览不了的走访达，这两种不碰树。 */
-  const openFromTree = useCallback((abs: string) => {
-    if (openFilePreview(abs) === "preview") {
+   *  点过来的，文件一开树就没了等于把他刚用的东西收走。图片也开成标签
+   *  在编辑区里看（不弹大图）；预览不了的走访达，不碰树。 */
+  const openFromTree = useCallback((abs: string, line?: number) => {
+    if (openInEditor(abs, line) === "preview") {
       setWb((prev) => (prev.tree ? prev : { ...prev, tree: true }));
     }
   }, []);

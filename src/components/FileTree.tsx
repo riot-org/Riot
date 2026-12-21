@@ -17,7 +17,14 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { type DirEntry, listDir, searchFiles } from "../bridge";
+import {
+  type ContentMatch,
+  type ContentSearchResult,
+  type DirEntry,
+  listDir,
+  searchContent,
+  searchFiles,
+} from "../bridge";
 import { useT } from "../i18n";
 import { shortcut } from "../lib/keys";
 import { startFileDrag } from "../lib/fileDrag";
@@ -56,8 +63,13 @@ type Row =
 
 /** 筛选结果最多几条。一屏几十条，滚两屏还找不到就该换关键词了。 */
 const FILTER_LIMIT = 200;
-/** 筛选输入的防抖。每敲一个字就扫一次仓库缓存没必要。 */
-const FILTER_DEBOUNCE_MS = 120;
+/** 全文搜索结果上限。 */
+const CONTENT_LIMIT = 150;
+/** 搜索输入的防抖。每敲一个字就扫一次仓库没必要。 */
+const SEARCH_DEBOUNCE_MS = 180;
+/** 搜索时文件名命中先列几条（⌘P 快速打开要靠它），多的点「显示全部」。
+ *  主体是下面的内容命中。 */
+const NAME_HITS_SHOWN = 6;
 
 /** 每个会话记住的展开集合。key 是会话 id。 */
 const expandedBySession = new Map<string, Set<string>>();
@@ -95,7 +107,7 @@ export function FileTree({
   selected: string | null;
   /** 递增一次就把已展开的目录全部重新列一遍（轮次结束后模型可能建了新文件）。 */
   refreshKey: number;
-  onOpen: (abs: string) => void;
+  onOpen: (abs: string, line?: number) => void;
   onContextMenu?: (e: React.MouseEvent, target: TreeTarget) => void;
   /** 筛选框旁的"从磁盘打开"：系统选择框，树够不着的项目外文件走这里。 */
   onPickFromDisk?: () => void;
@@ -110,9 +122,13 @@ export function FileTree({
   /** 键盘光标落在哪一行（entry 的 rel）。null = 还没用过键盘。 */
   const [cursor, setCursor] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  /** 文件名命中展开成全部（默认只列前 NAME_HITS_SHOWN 条）。换搜索词时收回。 */
+  const [allNameHits, setAllNameHits] = useState(false);
   /** 防抖后的筛选词。空 = 树模式。 */
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<string[] | null>(null);
+  const [contentRes, setContentRes] = useState<ContentSearchResult | null>(null);
+  const [contentLoading, setContentLoading] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   /** 正在请求中的目录，防重复发。 */
@@ -204,19 +220,23 @@ export function FileTree({
     });
   }, [selected, root]);
 
-  // 筛选词防抖 → 搜索。
+  // 搜索词防抖 → 搜索。
   useEffect(() => {
     const q = filter.trim();
-    const timer = window.setTimeout(() => setQuery(q), FILTER_DEBOUNCE_MS);
+    const timer = window.setTimeout(() => setQuery(q), SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [filter]);
 
   useEffect(() => {
     if (!query) {
       setHits(null);
+      setContentRes(null);
+      setContentLoading(false);
       return;
     }
+    // 一个框同时搜文件名和内容：没有模式切换，⌘P 敲文件名照样能找到。
     let stale = false;
+    setAllNameHits(false);
     searchFiles(sessionId, query, FILTER_LIMIT).then(
       (r) => {
         if (!stale) setHits(r);
@@ -225,10 +245,37 @@ export function FileTree({
         if (!stale) setHits([]);
       },
     );
+    setContentLoading(true);
+    searchContent(sessionId, query, CONTENT_LIMIT).then(
+      (r) => {
+        if (!stale) {
+          setContentRes(r);
+          setContentLoading(false);
+        }
+      },
+      () => {
+        if (!stale) {
+          setContentRes({ matches: [], truncated: false });
+          setContentLoading(false);
+        }
+      },
+    );
     return () => {
       stale = true;
     };
   }, [sessionId, query]);
+
+  /** 按文件分组的内容命中（保持后端返回顺序）。 */
+  const contentGroups = useMemo(() => {
+    if (!contentRes) return null;
+    const map = new Map<string, ContentMatch[]>();
+    for (const m of contentRes.matches) {
+      const list = map.get(m.path);
+      if (list) list.push(m);
+      else map.set(m.path, [m]);
+    }
+    return [...map.entries()].map(([path, items]) => ({ path, items }));
+  }, [contentRes]);
 
   const toggleDir = useCallback(
     (rel: string) => {
@@ -289,17 +336,24 @@ export function FileTree({
     return out;
   }, [listings, expanded]);
 
-  /** 键盘能停留的行（筛选模式是命中列表，树模式是条目）。 */
+  /** 搜索时列出来的文件名命中（默认只列前几条）。 */
+  const shownHits = useMemo(
+    () => (hits && !allNameHits ? hits.slice(0, NAME_HITS_SHOWN) : hits),
+    [hits, allNameHits],
+  );
+
+  /** 键盘能停留的行（搜索时是文件名命中，树模式是条目）。 */
   const navRels = useMemo<string[]>(
-    () => (hits ? hits : rows.flatMap((r) => (r.kind === "entry" ? [r.rel] : []))),
-    [hits, rows],
+    () =>
+      query ? (shownHits ?? []) : rows.flatMap((r) => (r.kind === "entry" ? [r.rel] : [])),
+    [query, shownHits, rows],
   );
 
   // 正在预览的文件一进树就滚到可见。每次渲染都试：它的行可能要等祖先
   // 展开、目录列出来之后才存在，哪次渲染出来了就哪次滚。用 layout
   // effect 是为了在绘制前滚，不会先看到旧位置再跳一下。
   useLayoutEffect(() => {
-    if (!selectedRel || hits || revealed.current === selectedRel) return;
+    if (!selectedRel || query || revealed.current === selectedRel) return;
     const el = listRef.current?.querySelector<HTMLElement>(
       `[data-rel="${cssEscape(selectedRel)}"]`,
     );
@@ -308,7 +362,7 @@ export function FileTree({
     el.scrollIntoView({ block: "nearest" });
   });
 
-  const openRel = (rel: string) => onOpen(joinRoot(root, rel));
+  const openRel = (rel: string, line?: number) => onOpen(joinRoot(root, rel), line);
 
   const activate = (rel: string) => {
     if (hits) {
@@ -417,15 +471,21 @@ export function FileTree({
             } else if (e.key === "ArrowDown" || e.key === "Enter") {
               // 从输入框直接下到列表：第一条命中就是最想要的那条。
               e.preventDefault();
-              listRef.current?.focus();
+              // 回车：有文件名命中开第一个（⌘P 的用法），没有就开第一条内容命中。
               const first = navRels[0];
+              if (e.key === "Enter" && query && first === undefined && contentRes?.matches[0]) {
+                const m = contentRes.matches[0];
+                openRel(m.path, m.line);
+                return;
+              }
+              listRef.current?.focus();
               if (first !== undefined) {
-                if (e.key === "Enter" && hits) openRel(first);
+                if (e.key === "Enter" && query) openRel(first);
                 else setCursor(first);
               }
             }
           }}
-          placeholder={t("panels.fileTree.filter.placeholder")}
+          placeholder={t("panels.fileTree.search.placeholder")}
           aria-label={t("panels.fileTree.filter")}
           spellCheck={false}
         />
@@ -461,34 +521,104 @@ export function FileTree({
         aria-activedescendant={cursor ? `${uid}-${idFor(cursor)}` : undefined}
         onKeyDown={onKeyDown}
       >
-        {hits ? (
-          hits.length === 0 ? (
-            <div className="file-tree-empty">{t("panels.fileTree.noMatch")}</div>
-          ) : (
-            hits.map((rel) => (
-              <div
-                key={rel}
-                id={`${uid}-${idFor(rel)}`}
-                role="treeitem"
-                aria-selected={rel === selectedRel}
-                className={rowClass(rel === selectedRel, rel === cursor)}
-                data-rel={rel}
-                title={rel}
-                onPointerDown={(e) => dragRow(e, rel)}
-                onClick={() => {
-                  setCursor(rel);
-                  openRel(rel);
-                }}
-                onContextMenu={(e) => onContextMenu?.(e, target(rel, false))}
-              >
-                <span className="tree-slot">
-                  <FileIcon path={rel} />
-                </span>
-                <span className="tree-name">{basename(rel)}</span>
-                <span className="tree-dir">{parentOfRel(rel)}</span>
+        {query ? (
+          <>
+            {hits && hits.length > 0 ? (
+              <>
+                <div className="tree-search-section">{t("panels.fileTree.section.files")}</div>
+                {(shownHits ?? []).map((rel) => (
+                <div
+                  key={rel}
+                  id={`${uid}-${idFor(rel)}`}
+                  role="treeitem"
+                  aria-selected={rel === selectedRel}
+                  className={rowClass(rel === selectedRel, rel === cursor)}
+                  data-rel={rel}
+                  title={rel}
+                  onPointerDown={(e) => dragRow(e, rel)}
+                  onClick={() => {
+                    setCursor(rel);
+                    openRel(rel);
+                  }}
+                  onContextMenu={(e) => onContextMenu?.(e, target(rel, false))}
+                >
+                  <span className="tree-slot">
+                    <FileIcon path={rel} />
+                  </span>
+                  <span className="tree-name">{basename(rel)}</span>
+                  <span className="tree-dir">{parentOfRel(rel)}</span>
+                </div>
+                ))}
+                {hits.length > NAME_HITS_SHOWN && !allNameHits ? (
+                  <button
+                    type="button"
+                    className="tree-search-more"
+                    onClick={() => setAllNameHits(true)}
+                  >
+                    {t("panels.fileTree.moreFiles", { count: hits.length })}
+                  </button>
+                ) : null}
+                <div className="tree-search-section">{t("panels.fileTree.section.content")}</div>
+              </>
+            ) : null}
+            {contentLoading && !contentGroups ? (
+              <div className="file-tree-empty">{t("panels.fileTree.content.searching")}</div>
+            ) : !contentGroups || contentGroups.length === 0 ? (
+              <div className="file-tree-empty">
+                {hits && hits.length > 0
+                  ? t("panels.fileTree.content.noMatch")
+                  : t("panels.fileTree.noMatch")}
               </div>
-            ))
-          )
+            ) : (
+              <>
+              {contentGroups.map((g) => (
+                <div key={g.path} className="tree-search-group">
+                  <div
+                    role="treeitem"
+                    aria-selected={g.path === selectedRel}
+                    className={
+                      g.path === selectedRel
+                        ? "tree-row tree-search-file selected"
+                        : "tree-row tree-search-file"
+                    }
+                    title={g.path}
+                    onPointerDown={(e) => dragRow(e, g.path)}
+                    onClick={() => openRel(g.path, g.items[0]?.line)}
+                    onContextMenu={(e) => onContextMenu?.(e, target(g.path, false))}
+                  >
+                    <span className="tree-slot">
+                      <FileIcon path={g.path} />
+                    </span>
+                    <span className="tree-name">{basename(g.path)}</span>
+                    <span className="tree-dir">{parentOfRel(g.path)}</span>
+                    <span className="tree-search-count">{g.items.length}</span>
+                  </div>
+                  {g.items.map((m) => (
+                    <button
+                      key={`${m.path}:${m.line}:${m.matchStart}`}
+                      type="button"
+                      className="tree-search-hit"
+                      title={`${m.path}:${m.line}\n${m.text}`}
+                      onClick={() => openRel(m.path, m.line)}
+                    >
+                      <span className="tree-search-line">{m.line}</span>
+                      <span className="tree-search-snippet">
+                        {m.text.slice(0, m.matchStart)}
+                        <mark>{m.text.slice(m.matchStart, m.matchStart + m.matchLen)}</mark>
+                        {m.text.slice(m.matchStart + m.matchLen)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+              {contentRes?.truncated ? (
+                <div className="tree-note">
+                  {t("panels.fileTree.content.truncated", { count: contentRes.matches.length })}
+                </div>
+              ) : null}
+              </>
+            )}
+          </>
         ) : (
           rows.map((r) =>
             r.kind === "note" ? (

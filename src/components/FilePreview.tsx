@@ -19,6 +19,7 @@
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 
 import { openPath, readFileBytes, revealInFinder } from "../bridge";
+import { requestLineJump } from "../lib/editorJump";
 import { useTimedFlag } from "../hooks/useTimedFlag";
 import { type Locale, useT } from "../i18n";
 import { basename, looksAbsPath, parentOf, relativeTo, tildify } from "../pathDisplay";
@@ -31,7 +32,9 @@ import { ProjectRootContext } from "./Markdown";
 // Markdown 用聊天同款 react-markdown（本来就在主 bundle）。
 // 为什么不用 file-viewer 的 md 管线：见 MarkdownView 头注释。
 import MarkdownView from "./MarkdownView";
+import { AudioPlayer } from "./AudioPlayer";
 import { ShotViewer } from "./ToolCard";
+import { fileUrlOf, openInPanelBrowser } from "../lib/linkIntent";
 import { revealInFileManagerLabel } from "../lib/platform";
 
 // 预览器和它的 renderer 管线只在第一次打开预览时加载，
@@ -99,8 +102,18 @@ const PREVIEWABLE_EXTS = new Set(["pdf", "docx", "xlsx", "csv", "pptx"]);
 /** Markdown：进预览抽屉，但渲染走聊天同款 react-markdown。 */
 const MD_EXTS = new Set(["md", "markdown"]);
 
-/** 图片不进预览抽屉：点击全屏放大，和聊天区附图同一个查看器。 */
+/** 图片：从聊天里点（引用、链接）不进预览抽屉，全屏放大，和聊天区附图
+ *  同一个查看器；从文件树点（[`openInEditor`]）进标签，在编辑区里内嵌显示。 */
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
+
+/**
+ * 默认开源码、头部能切到渲染预览的扩展名（VS Code 同款：md 的"打开预览"，
+ * svg 源码 ↔ 图片）。预览在编辑区原地换，不另开标签。
+ */
+const SOURCE_PREVIEW_EXTS = new Set(["md", "markdown", "svg"]);
+
+/** 网页：编辑区里是源码，头部多一个"在内置浏览器打开"看渲染效果。 */
+const HTML_EXTS = new Set(["html", "htm", "xhtml"]);
 
 /**
  * 一眼就知道是二进制的扩展名：不读、不嗅探，直接访达定位。读一个
@@ -214,7 +227,7 @@ export type PreviewRoute = "preview" | "image" | "reveal";
 
 /**
  * 打开一个文件。传绝对路径。按类型分流：白名单文档和代码进预览
- * 抽屉（代码走自制高亮视图），图片开全屏查看，明确的二进制访达定位，
+ * 抽屉（代码走自制高亮视图），音视频进抽屉播放，图片开全屏查看，明确的二进制访达定位，
  * 剩下的未知类型先读进来嗅探：像文本进抽屉，不像也访达定位（见
  * [`sniffThenOpen`]）—— 调用方（聊天
  * 引用、改动列表、Markdown 链接、文档互链、文件树）不用各自判断。
@@ -227,6 +240,12 @@ export function openFilePreview(path: string): PreviewRoute {
     imageListener?.(path);
     return "image";
   }
+  // WebView 放得了的音视频进标签直接播（mp4 / mp3 这些也在 BINARY_EXTS
+  // 里，所以要排在它前面）；mkv / avi 之类放不了的照旧访达定位。
+  if (VIDEO_MIME[ext] || AUDIO_MIME[ext]) {
+    listener?.(path);
+    return "preview";
+  }
   if (BINARY_EXTS.has(ext)) {
     void revealInFinder(path);
     return "reveal";
@@ -237,6 +256,20 @@ export function openFilePreview(path: string): PreviewRoute {
   }
   void sniffThenOpen(path);
   return "preview";
+}
+
+/**
+ * 从文件树打开：和 [`openFilePreview`] 一样分流，只是图片（含 svg）也进
+ * 标签，在编辑区里内嵌看 —— 树是"编辑器"的入口，点一张图就弹全屏遮住
+ * 树和对话不对劲（VS Code 同款）。聊天里点图片仍走弹窗。
+ */
+export function openInEditor(path: string, line?: number): PreviewRoute {
+  if (line !== undefined) requestLineJump(path, line);
+  if (IMAGE_EXTS.has(extOf(path))) {
+    listener?.(path);
+    return "preview";
+  }
+  return openFilePreview(path);
 }
 
 /**
@@ -364,7 +397,7 @@ export function FilePreviewPanel({
    */
   refreshKey: number;
   /** 树里点了一个文件。 */
-  onOpen: (abs: string) => void;
+  onOpen: (abs: string, line?: number) => void;
   onTreeContextMenu: (e: React.MouseEvent, target: TreeTarget) => void;
   /** 树栏里"从磁盘打开"（系统选择框，能选项目外的文件）。 */
   onPickFromDisk: () => void;
@@ -387,6 +420,27 @@ export function FilePreviewPanel({
   /** 点了之后图标转一圈（回包通常比动画快，转完就算刷完）。 */
   const [spin, setSpin] = useState(0);
   const rev = refreshKey + manualRev;
+  /** md / svg 里切到了预览的那些（按路径记，切标签回来还是那个态）。
+   *  默认不在 = 源码。 */
+  const [previewing, setPreviewing] = useState<ReadonlySet<string>>(() => new Set());
+  const canPreview = active !== null && SOURCE_PREVIEW_EXTS.has(extOf(active));
+  const activePreviewing = active !== null && previewing.has(active);
+  const isHtml = active !== null && HTML_EXTS.has(extOf(active));
+  /** 开进内置浏览器（已经开着同一地址就切过去并刷新，见 planPanelOpen）。
+   *  没有浏览器面板可用时退到系统应用打开。 */
+  const openInBrowserPanel = () => {
+    if (!active) return;
+    if (!openInPanelBrowser(fileUrlOf(active))) sysOpen();
+  };
+  const togglePreview = () => {
+    if (!active) return;
+    setPreviewing((prev) => {
+      const next = new Set(prev);
+      if (next.has(active)) next.delete(active);
+      else next.add(active);
+      return next;
+    });
+  };
 
   const sysOpen = () => {
     if (active) openPath(active).catch(() => flashOpenErr(true));
@@ -421,6 +475,37 @@ export function FilePreviewPanel({
             <span className="preview-panel-err" role="status">
               {t("panels.filePreview.openFailed")}
             </span>
+          ) : null}
+          {isHtml ? (
+            <button
+              type="button"
+              className="icon"
+              onClick={openInBrowserPanel}
+              title={t("panels.filePreview.openInBrowser")}
+              aria-label={t("panels.filePreview.openInBrowser")}
+            >
+              <GlobeIcon />
+            </button>
+          ) : null}
+          {canPreview ? (
+            <button
+              type="button"
+              className={activePreviewing ? "icon on" : "icon"}
+              onClick={togglePreview}
+              title={
+                activePreviewing
+                  ? t("panels.filePreview.showSource")
+                  : t("panels.filePreview.showPreview")
+              }
+              aria-label={
+                activePreviewing
+                  ? t("panels.filePreview.showSource")
+                  : t("panels.filePreview.showPreview")
+              }
+              aria-pressed={activePreviewing}
+            >
+              <PreviewIcon />
+            </button>
           ) : null}
           <button
             type="button"
@@ -508,7 +593,13 @@ export function FilePreviewPanel({
               收到尺寸恢复会重新适配。内存由标签数量自然约束 —— 标签是
               用户手动开的，真出现大量大文件常驻再上 LRU 上限。 */}
           {paths.map((p) => (
-            <PreviewBody key={p} path={p} visible={p === active} rev={rev} />
+            <PreviewBody
+              key={p}
+              path={p}
+              visible={p === active}
+              rev={rev}
+              showPreview={previewing.has(p)}
+            />
           ))}
         </div>
       </div>
@@ -522,14 +613,40 @@ export function FilePreviewPanel({
  * `rev` 变一次就重新读一遍盘。文件是活的，外层在编辑落盘时推 rev，
  * 正在看的标签跟着换成新内容；没在看的标签切回来再补读。
  */
-function PreviewBody({ path, visible, rev }: { path: string; visible: boolean; rev: number }) {
+function PreviewBody({
+  path,
+  visible,
+  rev,
+  showPreview,
+}: {
+  path: string;
+  visible: boolean;
+  rev: number;
+  /** md / svg 显示渲染预览而不是源码。别的类型不看这个。 */
+  showPreview: boolean;
+}) {
   const { t, locale } = useT();
+  const ext = extOf(path);
   const [buf, setBuf] = useState<ArrayBuffer | null>(null);
   const [err, setErr] = useState<string | null>(null);
   /** 错误态"系统应用打开"的失败提示。 */
   const [openErr, flashOpenErr] = useTimedFlag(false, 2000);
   /** 最后一次发出去的那次读取是哪一版 rev。null = 还没读过。 */
   const reqRev = useRef<number | null>(null);
+
+  /** md / svg 的源码编辑器里的当前内容（含没存的修改），切预览时取一份。 */
+  const editorText = useRef<(() => string) | null>(null);
+  /** 预览渲染的那一份字节。编辑器里的内容优先：刚改完没存就切过去看效果
+   *  是最常见的用法。磁盘版本变了（buf 换了）也重取一次。 */
+  const [previewBuf, setPreviewBuf] = useState<ArrayBuffer | null>(null);
+  useEffect(() => {
+    if (!showPreview || !buf) {
+      setPreviewBuf(null);
+      return;
+    }
+    const text = editorText.current?.();
+    setPreviewBuf(text === undefined ? buf : (new TextEncoder().encode(text).buffer as ArrayBuffer));
+  }, [showPreview, buf]);
 
   const sysOpen = () => {
     openPath(path).catch(() => flashOpenErr(true));
@@ -609,8 +726,31 @@ function PreviewBody({ path, visible, rev }: { path: string; visible: boolean; r
           </button>
         </div>
       ) : buf ? (
-        MD_EXTS.has(extOf(path)) ? (
-          <MarkdownView key={path} buf={buf} path={path} />
+        SOURCE_PREVIEW_EXTS.has(ext) ? (
+          // md / svg：默认源码（能改能存），头部按钮切到渲染预览。编辑器
+          // 切走也一直挂着 —— 卸了就把没存的修改、光标、滚动位置都扔了。
+          <>
+            <div style={{ display: showPreview ? "none" : "contents" }}>
+              <CodeView
+                key={path}
+                buf={buf}
+                name={basename(path)}
+                path={path}
+                textRef={editorText}
+              />
+            </div>
+            {showPreview && previewBuf ? (
+              ext === "svg" ? (
+                <ImageView buf={previewBuf} path={path} />
+              ) : (
+                <MarkdownView key={path} buf={previewBuf} path={path} />
+              )
+            ) : null}
+          </>
+        ) : IMAGE_EXTS.has(ext) ? (
+          <ImageView buf={buf} path={path} />
+        ) : VIDEO_MIME[ext] || AUDIO_MIME[ext] ? (
+          <MediaView buf={buf} path={path} visible={visible} />
         ) : CODE_EXTS.has(extOf(path)) ? (
           // 代码走 CodeView：CodeMirror 编辑器，能改能存，配色和聊天代码块同一套。
           <CodeView key={path} buf={buf} name={basename(path)} path={path} />
@@ -649,6 +789,71 @@ function PreviewBody({ path, visible, rev }: { path: string; visible: boolean; r
         )
       ) : (
         <div className="preview-panel-state">{t("panels.filePreview.reading")}</div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 编辑区里内嵌看图（VS Code 同款）：居中，比区域大就等比缩到放得下，
+ * 小图按原尺寸不放大。棋盘格底让透明图、深色线条的 svg 在深色皮下也
+ * 看得见。svg 走 <img> 渲染 —— 里面的脚本不执行。
+ */
+function ImageView({ buf, path }: { buf: ArrayBuffer; path: string }) {
+  const imgRef = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img) return;
+    const url = URL.createObjectURL(
+      new Blob([buf], { type: IMAGE_MIME[extOf(path)] ?? "application/octet-stream" }),
+    );
+    img.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [buf, path]);
+  return (
+    <div className="preview-image">
+      <img ref={imgRef} alt={basename(path)} draggable={false} />
+    </div>
+  );
+}
+
+/**
+ * 编辑区里放音视频（VS Code 同款）。视频用原生控件、居中适应区域；音频用
+ * 聊天同款播放条。切去别的标签时暂停 —— 标签藏着（display:none）还在响，
+ * 用户找不到哪儿在出声。字节和别的预览一样走 read_file_bytes，受宿主的
+ * 预览大小上限约束，超了由外层的错误态给"用系统应用打开"。
+ */
+function MediaView({ buf, path, visible }: { buf: ArrayBuffer; path: string; visible: boolean }) {
+  const ext = extOf(path);
+  const video = VIDEO_MIME[ext];
+  const mime = video ?? AUDIO_MIME[ext] ?? "application/octet-stream";
+  const [src, setSrc] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const url = URL.createObjectURL(new Blob([buf], { type: mime }));
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [buf, mime]);
+
+  useEffect(() => {
+    if (visible) return;
+    wrapRef.current?.querySelectorAll("video, audio").forEach((m) => {
+      (m as HTMLMediaElement).pause();
+    });
+  }, [visible]);
+
+  return (
+    <div ref={wrapRef} className={video ? "preview-media preview-media-video" : "preview-media"}>
+      {video ? (
+        src ? (
+          <video src={src} controls preload="metadata" playsInline title={path} />
+        ) : null
+      ) : (
+        <div className="preview-media-audio" title={path}>
+          <span className="preview-media-name">{basename(path)}</span>
+          <AudioPlayer src={src} label={basename(path)} />
+        </div>
       )}
     </div>
   );
@@ -771,6 +976,36 @@ function LaunchIcon() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+/** 在内置浏览器打开：一个地球。 */
+function GlobeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <circle cx="8" cy="8" r="6.3" stroke="currentColor" strokeWidth="1.2" />
+      <path
+        d="M1.8 8h12.4M8 1.7c1.7 1.8 2.5 3.9 2.5 6.3S9.7 12.5 8 14.3M8 1.7C6.3 3.5 5.5 5.6 5.5 8s.8 4.5 2.5 6.3"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** 源码 ↔ 预览开关：一只眼睛（按下态表示正在看预览）。 */
+function PreviewIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path
+        d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8" r="2" stroke="currentColor" strokeWidth="1.2" />
     </svg>
   );
 }

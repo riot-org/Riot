@@ -905,10 +905,16 @@ pre {
    pageSwitching）。左侧栏不在此列，它的开合不跟着页面走。 */
 .shell:has(.rz.dragging) .slide-panel,
 .shell:has(.rz.dragging) .slide-panel > .slide-panel-inner,
+.shell:has(.rz.dragging) .env-slot,
+.shell:has(.rz.dragging) .env-side,
 .shell.page-switch .slide-panel.rail,
 .shell.page-switch .slide-panel.rail > .slide-panel-inner,
+.shell.page-switch .env-slot,
+.shell.page-switch .env-side,
 html[data-resizing] .slide-panel,
-html[data-resizing] .slide-panel > .slide-panel-inner {
+html[data-resizing] .slide-panel > .slide-panel-inner,
+html[data-resizing] .env-slot,
+html[data-resizing] .env-side {
   transition: none;
 }
 
@@ -948,6 +954,8 @@ html[data-resizing] .slide-panel > .slide-panel-inner {
   .slide-panel.ax,
   .slide-panel.ay,
   .slide-panel > .slide-panel-inner,
+  .env-slot,
+  .env-side,
   .tb-traffic,
   .tb-win-slot {
     transition: none;
@@ -1111,6 +1119,9 @@ html[data-resizing] .slide-panel > .slide-panel-inner {
 
 .tb-title-text {
   min-width: 0;
+  /* 标题长短不一（用户第一句话常常一大段），不封顶的话会把权限下拉一路
+     推到中间，顶栏看着像一条句子。约 11 个汉字，完整标题悬停看。 */
+  max-width: 11em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1129,7 +1140,10 @@ html[data-resizing] .slide-panel > .slide-panel-inner {
   gap: 5px;
   min-width: 0;
   max-width: 200px;
-  padding: 2px 8px;
+  /* 和右边的权限下拉同高（22px）、同一条中线：两颗药丸并排，差半像素都看得出。 */
+  box-sizing: border-box;
+  height: 22px;
+  padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: transparent;
@@ -1152,6 +1166,25 @@ html[data-resizing] .slide-panel > .slide-panel-inner {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 权限下拉外面那层：默认是块级，里面的药丸落在行内基线上，下面多出一截
+   行高空隙，整颗被挤低约 1px，和左边的分支标签对不齐。改成 flex 让药丸
+   自己居中。 */
+.topbar .mode-menu {
+  display: flex;
+  align-items: center;
+}
+
+/* 分支标签后面的未提交文件数、领先 / 落后上游的提交数。 */
+.tb-branch-dirty {
+  flex-shrink: 0;
+  color: var(--ok);
+}
+
+.tb-branch-ab {
+  flex-shrink: 0;
+  color: var(--text-faint);
 }
 
 .tb-title .chevron svg {
@@ -2210,6 +2243,7 @@ html[data-host='web'] body {
    居中的东西（首页那组标题和输入框）会贴到窗口顶上。上一次就是这么坏的，
    而且只在没开面板时坏，开着面板反而是好的。 */
 .workarea {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -3255,7 +3289,6 @@ html[data-host='web'] body {
   animation: jump-arrow-in 0.3s cubic-bezier(0.34, 1.4, 0.64, 1) 0.08s backwards;
 }
 
-
 @keyframes jump-arrow-in {
   from {
     opacity: 0;
@@ -3371,8 +3404,20 @@ html[data-host='web'] body {
 }
 
 .turn-rail-list[data-fade='both'] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
-  mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 20px,
+    #000 calc(100% - 20px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 20px,
+    #000 calc(100% - 20px),
+    transparent
+  );
 }
 
 /* `--near`（0–1）：这一格离指针有多近，TurnRail 跟着指针写在每一格上
@@ -4055,7 +4100,6 @@ html[data-host='web'] body {
   font-variant-numeric: tabular-nums;
   opacity: 0.75;
 }
-
 
 /* 尊重系统的减少动效设置 —— 这类持续动画对前庭敏感的人是真的难受 */
 @media (prefers-reduced-motion: reduce) {
@@ -5226,8 +5270,6 @@ html[data-host='web'] body {
   font-size: 12px;
 }
 
-
-
 .queue-row {
   display: flex;
   align-items: center;
@@ -5303,9 +5345,6 @@ html[data-host='web'] body {
 }
 
 /* ── 后台任务（状态托盘里）：复用排队的行（同一类问题），行内多几列。 ── */
-
-
-
 
 .task-dot {
   flex-shrink: 0;
@@ -7496,6 +7535,90 @@ body.file-dragging.file-drop-hot * {
   color: var(--text-faint);
 }
 
+/* 搜索结果里的分节小标题：「文件」「内容」。 */
+.tree-search-section {
+  padding: 8px 12px 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.tree-search-more {
+  display: block;
+  margin: 2px 0 0;
+  padding: 3px 12px;
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-search-more:hover {
+  text-decoration: underline;
+}
+
+.tree-search-group + .tree-search-group {
+  margin-top: 4px;
+}
+
+.tree-search-count {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--border);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tree-search-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 8px 3px 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-search-hit:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tree-search-line {
+  flex-shrink: 0;
+  min-width: 26px;
+  text-align: right;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.tree-search-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-search-snippet mark {
+  background: color-mix(in srgb, var(--warn) 32%, transparent);
+  color: var(--text);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
 .preview-panel-head {
   flex-shrink: 0;
   display: flex;
@@ -7562,6 +7685,64 @@ body.file-dragging.file-drop-hot * {
   display: flex;
   flex-direction: column;
   transform: translateZ(0);
+}
+
+/* 编辑区内嵌看图（文件树点开的图片 / svg 预览）：居中，大图等比缩进
+   区域，小图不放大。棋盘格只铺在图片本身底下，透明区域看得出来。 */
+.preview-image {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+}
+.preview-image img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background-color: #fff;
+  background-image:
+    linear-gradient(45deg, #e6e6e6 25%, transparent 25%),
+    linear-gradient(-45deg, #e6e6e6 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e6e6e6 75%),
+    linear-gradient(-45deg, transparent 75%, #e6e6e6 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+/* 编辑区里的音视频：视频居中、等比缩进区域；音频是一条居中的播放条。 */
+.preview-media {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.preview-media-video video {
+  max-width: 100%;
+  max-height: 100%;
+  background: #000;
+  border-radius: 6px;
+}
+.preview-media-audio {
+  width: min(100%, 480px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.preview-media-name {
+  font-size: 13px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* viewer 固定浅色主题（文档就是白纸，Quick Look 同款），用它自带的
@@ -9319,16 +9500,6 @@ button.ta-resize-grip:hover:not(:disabled),
   transition: color var(--dur-3) var(--ease-out);
 }
 
-
-
-
-
-
-
-
-
-
-
 /* 勾选的那一下"啵"。动画挂在 .completed 类的出现上 —— 面板就地更新、
    条目按下标取 key，DOM 节点存续，状态翻转时类一换动画就走一遍。
    对话流里的历史快照一出生就是 completed，也会闪一下，无妨。 */
@@ -9347,17 +9518,11 @@ button.ta-resize-grip:hover:not(:disabled),
 
 /* ── 本次改动的增删行数（托盘标签里） ── */
 
-
 /* 钉在 composer-dock 里时和输入框同宽同轴。 */
-
-
-
-
 
 .changes-bar-stat {
   font-family: var(--mono);
 }
-
 
 /* 设置页的选择列表：竖排行，名字截断，超高滚动。MCP 服务器和提示词
    共用一套 —— 两处都是"左边一列条目、右边跟着编辑器"，长得不一样只会
@@ -10449,7 +10614,9 @@ button.pl-hit:hover:not(:disabled) {
   box-sizing: border-box;
   border: 1.5px solid var(--border-strong);
   border-radius: 50%;
-  transition: border-color var(--dur-2), background var(--dur-2);
+  transition:
+    border-color var(--dur-2),
+    background var(--dur-2);
 }
 
 .mode-cards .mode-card:hover {
@@ -12638,7 +12805,7 @@ button.field-slider-state:hover {
 /* 行内代码里的颜色值：前面挂一个色块（remarkInlineCodeHints）。描一圈
    半透明边，接近底色的颜色（纯黑、纯白）在两种主题里都看得出轮廓。 */
 .md code[data-swatch]::before {
-  content: "";
+  content: '';
   display: inline-block;
   width: 0.85em;
   height: 0.85em;
@@ -13010,17 +13177,17 @@ button.field-slider-state:hover {
   height: 12px;
 }
 
-.run-foot[data-state="ok"] .run-mark {
+.run-foot[data-state='ok'] .run-mark {
   color: var(--ok);
 }
 
-.run-foot[data-state="fail"] .run-mark,
-.run-foot[data-state="fail"] .run-label {
+.run-foot[data-state='fail'] .run-mark,
+.run-foot[data-state='fail'] .run-label {
   color: var(--danger);
 }
 
-.run-foot[data-state="stopped"] .run-mark,
-.run-foot[data-state="ended"] .run-mark {
+.run-foot[data-state='stopped'] .run-mark,
+.run-foot[data-state='ended'] .run-mark {
   color: var(--text-faint);
   font-size: 8px;
 }
@@ -14243,6 +14410,327 @@ button.ctx-cat-line:focus-visible {
   color: var(--text-faint);
 }
 
+/* 「环境」栏的占位槽：停靠展开时占 300px 把对话挤窄，收起或悬浮时缩成 0。
+   和 .slide-panel.ax 走同一条 --dur-panel / --ease-panel 曲线，所以抽屉
+   开合与环境栏开合时对话列宽度都按单调曲线变化，不会先挤窄再弹回。 */
+.env-slot {
+  flex-shrink: 0;
+  width: 0;
+  pointer-events: none;
+  transition: width var(--dur-panel) var(--ease-panel);
+}
+
+.env-slot[data-open] {
+  width: 300px;
+}
+
+.workarea[data-env-float] .env-slot {
+  width: 0;
+}
+
+/* 「环境」栏本体：始终绝对定位在 .workarea 右缘。
+   - 停靠态：与占位槽同曲线从右缘滑入/滑出（translateX(100%) ↔ none）；
+   - 悬浮态：在右上角轻淡入/缩放弹出（opacity + translateY/scale）；
+   - 展开中切换停靠 ↔ 悬浮：沿同一条面板曲线平滑变形。 */
+.env-side {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 20;
+  width: 300px;
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid transparent;
+  border-left-color: var(--border);
+  border-radius: 0;
+  background: var(--bg);
+  box-shadow: 0 4px 16px transparent;
+  overflow: hidden;
+  transform-origin: top right;
+  transform: translateX(100%);
+  opacity: 1;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    top var(--dur-panel) var(--ease-panel),
+    right var(--dur-panel) var(--ease-panel),
+    max-width var(--dur-panel) var(--ease-panel),
+    height var(--dur-panel) var(--ease-panel),
+    max-height var(--dur-panel) var(--ease-panel),
+    border-color var(--dur-panel) var(--ease-panel),
+    border-radius var(--dur-panel) var(--ease-panel),
+    background var(--dur-panel) var(--ease-panel),
+    box-shadow var(--dur-panel) var(--ease-panel),
+    transform var(--dur-panel) var(--ease-panel),
+    opacity var(--dur-2) var(--ease-out),
+    visibility 0s linear var(--dur-panel);
+}
+
+.env-side[data-open] {
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    top var(--dur-panel) var(--ease-panel),
+    right var(--dur-panel) var(--ease-panel),
+    max-width var(--dur-panel) var(--ease-panel),
+    height var(--dur-panel) var(--ease-panel),
+    max-height var(--dur-panel) var(--ease-panel),
+    border-color var(--dur-panel) var(--ease-panel),
+    border-radius var(--dur-panel) var(--ease-panel),
+    background var(--dur-panel) var(--ease-panel),
+    box-shadow var(--dur-panel) var(--ease-panel),
+    transform var(--dur-panel) var(--ease-panel),
+    opacity var(--dur-2) var(--ease-out),
+    visibility 0s linear 0s;
+}
+
+/* 对话区扣掉环境栏不足 MAIN_MIN（500px）时，环境栏不再把会话挤窄，
+   改为悬浮在会话区右上角、固定高度，内容超出内部滚动。 */
+.workarea[data-env-float] .env-side {
+  top: 8px;
+  right: 10px;
+  max-width: calc(100% - 20px);
+  height: 460px;
+  max-height: calc(100% - 16px);
+  border-color: var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-card) 50%, var(--bg));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--shadow-color) 55%, transparent);
+  transform: translateY(-6px) scale(0.97);
+  opacity: 0;
+  transition:
+    top var(--dur-panel) var(--ease-panel),
+    right var(--dur-panel) var(--ease-panel),
+    max-width var(--dur-panel) var(--ease-panel),
+    height var(--dur-panel) var(--ease-panel),
+    max-height var(--dur-panel) var(--ease-panel),
+    border-color var(--dur-panel) var(--ease-panel),
+    border-radius var(--dur-panel) var(--ease-panel),
+    background var(--dur-panel) var(--ease-panel),
+    box-shadow var(--dur-panel) var(--ease-panel),
+    transform var(--dur-2) var(--ease-out),
+    opacity var(--dur-2) var(--ease-out),
+    visibility 0s linear var(--dur-2);
+}
+
+.workarea[data-env-float] .env-side[data-open] {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    top var(--dur-panel) var(--ease-panel),
+    right var(--dur-panel) var(--ease-panel),
+    max-width var(--dur-panel) var(--ease-panel),
+    height var(--dur-panel) var(--ease-panel),
+    max-height var(--dur-panel) var(--ease-panel),
+    border-color var(--dur-panel) var(--ease-panel),
+    border-radius var(--dur-panel) var(--ease-panel),
+    background var(--dur-panel) var(--ease-panel),
+    box-shadow var(--dur-panel) var(--ease-panel),
+    transform var(--dur-2) var(--ease-out),
+    opacity var(--dur-2) var(--ease-out),
+    visibility 0s linear 0s;
+}
+
+/* 「环境」的内容：会话跑在什么环境里。一行一项，图标 + 值，能点的
+   行整行可点（悬停有底色），右端放数字或"查看"。 */
+.env-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 8px;
+  font-size: 13px;
+}
+
+.env-section-title {
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.env-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+
+button.env-row {
+  cursor: pointer;
+}
+
+button.env-row:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+button.env-row:disabled {
+  cursor: default;
+}
+
+.env-row-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  width: 16px;
+  justify-content: center;
+  color: var(--text-dim);
+}
+
+.env-row-main {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.env-row-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.env-row-dim {
+  color: var(--text-faint);
+}
+
+.env-row-end {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.env-link {
+  color: var(--accent);
+}
+
+.env-mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+/* 行尾的小操作（停止任务、复制分支名、删排队消息）：无框的小图标，平时
+   藏着，指到这一行或键盘聚焦时才出来 —— 一列常亮的方块键比内容还抢眼。 */
+.env-row .env-row-action {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0;
+}
+
+.env-row:hover .env-row-action,
+.env-row .env-row-action:focus-visible,
+.env-row .env-row-action.done {
+  opacity: 1;
+}
+
+.env-row .env-row-action:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.env-row .env-row-action svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* 「运行中」里的后台任务：整行可点开会话，停止键在右端另算 —— 按钮不能
+   套按钮，行本身是 div，可点的是里面那颗占满左边的按钮。 */
+.env-task {
+  padding: 0 8px 0 0;
+}
+
+.env-task-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 0 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.env-task-open {
+  cursor: pointer;
+}
+
+.env-task:hover {
+  background: var(--bg-hover);
+}
+
+.env-task-running {
+  color: var(--accent);
+}
+
+.env-spin {
+  animation: env-spin 0.9s linear infinite;
+}
+
+@keyframes env-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.env-task-completed {
+  color: var(--ok);
+}
+
+.env-task-failed {
+  color: var(--danger);
+}
+
+.env-note {
+  padding: 2px 8px 6px 34px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.env-divider {
+  height: 1px;
+  margin: 10px 8px;
+  background: var(--border);
+}
+
+/* 「改动」面板头部的 Git / 会话 切换。不让分支下拉把它挤扁。 */
+.changes-seg {
+  flex-shrink: 0;
+}
+
+/* 从对话里点过来、但这个文件已经不在会话改动里时的那一行说明。 */
+.changes-focus-miss {
+  margin: 4px 12px 8px;
+}
+
 .change {
   /* 列表是纵向 flex。子项默认 flex-shrink: 1，文件一多就被压扁塞进
      视口 —— 内容刚好“装下”，overflow-y 永远不亮，看起来挤成一叠
@@ -14354,13 +14842,15 @@ button.ctx-cat-line:focus-visible {
 
 .change-stat .add,
 .changes-total .add,
-.changes-bar-stat .add {
+.changes-bar-stat .add,
+.env-row .add {
   color: var(--ok);
 }
 
 .change-stat .del,
 .changes-total .del,
-.changes-bar-stat .del {
+.changes-bar-stat .del,
+.env-row .del {
   color: var(--danger);
 }
 
@@ -14409,15 +14899,13 @@ button.ctx-cat-line:focus-visible {
    现身。列表和 diff 都是"看内容"的地方，常驻的滚动条只是噪音。
    （只盖 thumb 颜色、不动 scrollbar-width —— 见文件顶部的互斥约束。
    macOS 不写伪元素，留给系统 overlay，避免又打成 classic 槽。） */
-:is(html[data-vibrancy='win'], html:not([data-vibrancy]))
-  .tray-body::-webkit-scrollbar-thumb,
+:is(html[data-vibrancy='win'], html:not([data-vibrancy])) .tray-body::-webkit-scrollbar-thumb,
 :is(html[data-vibrancy='win'], html:not([data-vibrancy])) .changes-body::-webkit-scrollbar-thumb,
 :is(html[data-vibrancy='win'], html:not([data-vibrancy])) .change-diff::-webkit-scrollbar-thumb {
   background-color: transparent;
 }
 
-:is(html[data-vibrancy='win'], html:not([data-vibrancy]))
-  .tray-body:hover::-webkit-scrollbar-thumb,
+:is(html[data-vibrancy='win'], html:not([data-vibrancy])) .tray-body:hover::-webkit-scrollbar-thumb,
 :is(html[data-vibrancy='win'], html:not([data-vibrancy]))
   .changes-body:hover::-webkit-scrollbar-thumb,
 :is(html[data-vibrancy='win'], html:not([data-vibrancy]))
@@ -15736,8 +16224,16 @@ button.ctx-cat-line:focus-visible {
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(110% 130% at 0% 0%, color-mix(in srgb, var(--app-c1) 26%, transparent), transparent 64%),
-    radial-gradient(110% 130% at 100% 100%, color-mix(in srgb, var(--app-c2) 22%, transparent), transparent 64%),
+    radial-gradient(
+      110% 130% at 0% 0%,
+      color-mix(in srgb, var(--app-c1) 26%, transparent),
+      transparent 64%
+    ),
+    radial-gradient(
+      110% 130% at 100% 100%,
+      color-mix(in srgb, var(--app-c2) 22%, transparent),
+      transparent 64%
+    ),
     color-mix(in srgb, var(--app-c1) 9%, var(--bg-side));
   user-select: none;
 }

@@ -101,7 +101,7 @@ export function WorkbenchDrawer({
   hasFilesTab: boolean;
   previewPaths: string[];
   toggleTree: () => void;
-  openFromTree: (abs: string) => void;
+  openFromTree: (abs: string, line?: number) => void;
   treeMenu: (e: React.MouseEvent, target: TreeTarget) => void;
   pickAndPreview: () => void;
   treeFilterFocus: number;

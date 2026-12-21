@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-session-repo-status"
+description = "Enables the session_repo_status command without any pre-configured scope."
+commands.allow = ["session_repo_status"]
+
+[[permission]]
+identifier = "deny-session-repo-status"
+description = "Denies the session_repo_status command without any pre-configured scope."
+commands.deny = ["session_repo_status"]

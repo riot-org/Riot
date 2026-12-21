@@ -5,7 +5,13 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { browserScopeList, host, type PermissionMode, type SessionInfo } from "../bridge";
+import {
+  browserScopeList,
+  host,
+  type PermissionMode,
+  type RepoStatus,
+  type SessionInfo,
+} from "../bridge";
 import { useT } from "../i18n";
 import { shortcut } from "../lib/keys";
 import { Chevron } from "./Chevron";
@@ -18,6 +24,7 @@ import { PermissionMenu } from "./pickers";
 export const IS_MAC = host.nativeWindow && navigator.userAgent.includes("Mac");
 import {
   BranchIcon,
+  EnvIcon,
   GearIcon,
   PanelRightIcon,
   SidebarToggleIcon,
@@ -94,6 +101,10 @@ export function TopBar({
   onOpenBrowser,
   reserveControls,
   onWorktreeMenu,
+  repo,
+  onOpenEnv,
+  envOpen = false,
+  onBranchMenu,
 }: {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -114,6 +125,13 @@ export function TopBar({
   reserveControls?: boolean;
   /** worktree 会话的分支标签被点了：在访达里显示、在终端打开、复制路径。 */
   onWorktreeMenu?: (e: React.MouseEvent, s: SessionInfo) => void;
+  /** 会话所在仓库的分支和状态。undefined = 还没读到，null = 不是仓库。 */
+  repo?: RepoStatus | null | undefined;
+  /** 打开 / 收起「环境」栏（设置左边那个按钮）。 */
+  onOpenEnv?: () => void;
+  envOpen?: boolean;
+  /** 分支标签被点了：弹出切换分支的菜单。 */
+  onBranchMenu?: (e: React.MouseEvent) => void;
 }) {
   const { t } = useT();
   const worktree = session?.forkedFrom?.worktree;
@@ -125,6 +143,7 @@ export function TopBar({
         <button
           className="tb-title"
           onClick={(e) => onSessionMenu(e, session)}
+          title={session.title ?? undefined}
         >
           <span className="tb-title-text">{session.title ?? t("app.newSession")}</span>
           <Chevron down />
@@ -140,6 +159,22 @@ export function TopBar({
           <BranchIcon size={12} />
           <span className="tb-branch-name">{worktree.branch}</span>
         </button>
+      ) : session && repo && onBranchMenu ? (
+        // 普通会话（不在 worktree 里）也要看得到自己在哪个分支上，点开切分支。
+        // 后面跟未提交文件数和领先 / 落后上游的提交数，都是 0 时只剩分支名。
+        // 游离 HEAD 也显示（写"游离 HEAD"），不然没处切回某个分支。
+        <button
+          className="tb-branch"
+          onClick={onBranchMenu}
+          title={t("app.topbar.branchTitle", { branch: repo.branch ?? t("panels.env.detached") })}
+          aria-haspopup="menu"
+        >
+          <BranchIcon size={12} />
+          <span className="tb-branch-name">{repo.branch ?? t("panels.env.detached")}</span>
+          {repo.dirty ? <span className="tb-branch-dirty">+{repo.dirty}</span> : null}
+          {repo.ahead ? <span className="tb-branch-ab">↑{repo.ahead}</span> : null}
+          {repo.behind ? <span className="tb-branch-ab">↓{repo.behind}</span> : null}
+        </button>
       ) : null}
       {session && permission ? <PermissionMenu mode={permission} onChange={onPermission} /> : null}
 
@@ -149,6 +184,18 @@ export function TopBar({
           "允许对哪些站做侵入性操作"就从界面上彻底消失 —— 授权还生效着，
           它的可见性不能跟着面板走。 */}
       {session ? <ScopeBadge sessionId={session.id} onOpen={onOpenBrowser} /> : null}
+
+      {session && onOpenEnv ? (
+        <button
+          className={envOpen ? "tb-btn active" : "tb-btn"}
+          onClick={onOpenEnv}
+          title={t("app.topbar.env")}
+          aria-label={t("app.topbar.env")}
+          aria-expanded={envOpen}
+        >
+          <EnvIcon />
+        </button>
+      ) : null}
 
       <button
         className={sessionCfgOpen ? "tb-btn active" : "tb-btn"}

@@ -803,6 +803,32 @@ export function searchFiles(sessionId: string, query: string, limit?: number): P
   return invoke<string[]>("search_files", limit == null ? { sessionId, query } : { sessionId, query, limit });
 }
 
+/** 一条文件内容搜索命中。 */
+export interface ContentMatch {
+  path: string;
+  line: number;
+  text: string;
+  matchStart: number;
+  matchLen: number;
+}
+
+export interface ContentSearchResult {
+  matches: ContentMatch[];
+  truncated: boolean;
+}
+
+/** 项目内全文内容搜索（不区分大小写，跳过二进制与 gitignore）。 */
+export function searchContent(
+  sessionId: string,
+  query: string,
+  limit?: number,
+): Promise<ContentSearchResult> {
+  return invoke<ContentSearchResult>(
+    "search_content",
+    limit == null ? { sessionId, query } : { sessionId, query, limit },
+  );
+}
+
 /** 文件树里的一项。 */
 export interface DirEntry {
   name: string;
@@ -1608,6 +1634,35 @@ export function widgetFetch(
  */
 export function applyPatch(sessionId: string, patch: string, reverse = false): Promise<PatchOutcome> {
   return invoke<PatchOutcome>("apply_patch", { sessionId, patch, reverse });
+}
+
+/** 会话所在仓库此刻的样子（「环境」面板、顶栏分支标签）。 */
+export interface RepoStatus {
+  /** 当前分支。detached HEAD 时为 null。 */
+  branch: string | null;
+  /** 跟踪的远端分支（`origin/master`）。没设上游为 null。 */
+  upstream: string | null;
+  /** 比上游多 / 少几个提交。没有上游都是 0。 */
+  ahead: number;
+  behind: number;
+  /** 没提交的文件（含未跟踪）有几个。 */
+  dirty: number;
+}
+
+/** 会话目录所在仓库的分支和状态。不是 git 仓库回 null。只跑一次
+ *  `git status`，不算 diff，每轮刷新用得起。 */
+export function sessionRepoStatus(sessionId: string): Promise<RepoStatus | null> {
+  return invoke<RepoStatus | null>("session_repo_status", { sessionId }, T_SLOW);
+}
+
+/** 会话所在仓库的本地分支，最近有提交的在前（顶栏切分支的菜单）。 */
+export function sessionBranches(sessionId: string): Promise<string[]> {
+  return invoke<string[]>("session_branches", { sessionId }, T_SLOW);
+}
+
+/** 把会话目录切到另一个本地分支（`git switch`）。会冲突时 git 拒绝，文件不动。 */
+export function sessionSwitchBranch(sessionId: string, branch: string): Promise<void> {
+  return invoke<void>("session_switch_branch", { sessionId, branch }, T_SLOW);
 }
 
 /**

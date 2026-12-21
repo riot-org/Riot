@@ -8,11 +8,12 @@
 //! 抽屉开合时排版绘制压在动画中段，整个抽屉顿住。CodeMirror 只渲染视口
 //! 附近的行，语法也是按需分片解析，见 lib/codeEditor 的头注释。
 
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { isHostError, readFileBytes, writeFileText } from "../bridge";
 import { useT } from "../i18n";
 import type { EditorHandle } from "../lib/codeEditor";
+import { consumeLineJump, subscribeLineJump } from "../lib/editorJump";
 import { sha256Hex } from "../lib/sha256";
 import { markUnsaved } from "../lib/unsavedEdits";
 
@@ -90,12 +91,16 @@ export default function CodeView({
   buf,
   name,
   path,
+  textRef,
 }: {
   buf: ArrayBuffer;
   /** 文件名。按它挑语法（Makefile / Dockerfile 这类没扩展名的也认）。 */
   name: string;
   /** 绝对路径，保存用。 */
   path: string;
+  /** 外面要拿编辑器里的当前内容（含没存的修改）时传：md / svg 切到预览
+   *  渲染的是编辑器里的这一版，不是磁盘上的。编辑器还没建好时是 null。 */
+  textRef?: RefObject<(() => string) | null>;
 }) {
   const { t } = useT();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -194,6 +199,7 @@ export default function CodeView({
         },
         onSave: () => void saveRef.current(),
       });
+      if (textRef) textRef.current = () => editorRef.current?.doc().toString() ?? "";
       setReady(true);
     });
     return () => {
@@ -202,6 +208,13 @@ export default function CodeView({
     // buf 只取建编辑器那一刻的；之后的新字节交给下一个 effect。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name]);
+
+  useEffect(() => {
+    if (!ready) return;
+    const pendingLine = consumeLineJump(path);
+    if (pendingLine !== null) editorRef.current?.scrollToLine(pendingLine);
+    return subscribeLineJump(path, (line) => editorRef.current?.scrollToLine(line));
+  }, [path, ready]);
 
   useEffect(
     () => () => {

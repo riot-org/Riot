@@ -17,6 +17,9 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import {
   bracketMatching,
+  codeFolding,
+  foldGutter,
+  foldKeymap,
   indentOnInput,
   LanguageDescription,
   syntaxHighlighting,
@@ -34,6 +37,8 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 import { tagHighlighter, tags as t } from "@lezer/highlight";
+
+import { indentGuides } from "./indentGuides";
 
 /**
  * lezer 记号 → highlight.js 类名。没列的记号不上色（落到正文色），和
@@ -110,6 +115,9 @@ function describeLanguage(name: string): LanguageDescription | null {
  * 的中文注释紧挨着 14px 的对话正文，明显矮一截）。颜色全走 Riot 的 CSS
  * 变量 —— 深浅主题切换时不用重建编辑器。
  */
+/** 正文行的左内边距。缩进参考线按它对齐字符列。 */
+const LINE_PAD_LEFT = "4px";
+
 const THEME = EditorView.theme({
   "&": { height: "100%", fontSize: "13px", backgroundColor: "transparent" },
   "&.cm-focused": { outline: "none" },
@@ -121,13 +129,34 @@ const THEME = EditorView.theme({
     overscrollBehavior: "none",
   },
   ".cm-content": { padding: "12px 0", caretColor: "var(--text)" },
-  ".cm-line": { padding: "0 16px 0 14px" },
+  ".cm-line": { padding: `0 16px 0 ${LINE_PAD_LEFT}` },
   ".cm-gutters": {
     backgroundColor: "var(--bg)",
     color: "color-mix(in srgb, var(--text-faint) 70%, transparent)",
-    borderRight: "1px solid var(--border)",
+    // 不画分隔线：行号颜色本来就淡，和正文分得开，多一根线只是多占一列。
+    border: "none",
   },
-  ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "28px" },
+  // 行号栏收紧：抽屉本来就窄，每一像素都该给正文。左边只留够和面板边缘
+  // 分开的一点；行号和正文之间是折叠箭头那一列加 .cm-line 的左内边距。
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 0 0 8px", minWidth: "20px" },
+  ".cm-foldGutter .cm-gutterElement": {
+    width: "20px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    cursor: "pointer",
+  },
+  ".cm-fold-marker": { opacity: "0", transition: "opacity 0.12s" },
+  ".cm-gutters:hover .cm-fold-marker, .cm-fold-marker.is-folded": { opacity: "1" },
+  ".cm-gutterElement:hover .cm-fold-marker": { color: "var(--text)" },
+  ".cm-foldPlaceholder": {
+    backgroundColor: "color-mix(in srgb, var(--text) 8%, transparent)",
+    border: "none",
+    color: "var(--text-dim)",
+    padding: "0 4px",
+    margin: "0 2px",
+    borderRadius: "3px",
+  },
   ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text) 4%, transparent)" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-dim)" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--text)" },
@@ -150,12 +179,24 @@ const THEME = EditorView.theme({
   ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--border)" },
 });
 
+/** 折叠箭头：展开是向下的 V，折起是向右的 >。线条画的，和面板其它图标一路。 */
+function foldMarker(open: boolean): HTMLElement {
+  const span = document.createElement("span");
+  span.className = open ? "cm-fold-marker" : "cm-fold-marker is-folded";
+  span.innerHTML = open
+    ? '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75 5 6.25l2.5-2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    : '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M3.75 2.5 6.25 5l-2.5 2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return span;
+}
+
 export interface EditorHandle {
   /** 磁盘上的新内容换进来（agent 改了文件、用户选了载入磁盘版本）。不进撤销栈。 */
   replaceDoc(text: string): void;
   /** 当前全文，行分隔符按文件原样（CRLF 文件还是 CRLF）。 */
   text(): string;
   doc(): Text;
+  /** 滚动并把光标移到指定 1-based 行号（视口居中）。 */
+  scrollToLine(line: number): void;
   focus(): void;
   destroy(): void;
 }
@@ -181,8 +222,15 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): EditorHa
       doc: opts.doc,
       extensions: [
         lineNumbers(),
+        // 函数、代码块折叠（VS Code 同款）：行号右边一窄列箭头，平时藏着，
+        // 鼠标移到行号栏才显出来；折起来的那行箭头常亮。能折哪些由语言包的
+        // 语法树决定，没有语法的纯文本就没有箭头。⌘⌥[ / ⌘⌥] 折叠 / 展开。
+        codeFolding({ placeholderText: "⋯" }),
+        foldGutter({ markerDOM: foldMarker }),
         highlightActiveLineGutter(),
         highlightActiveLine(),
+        // 缩进参考线：每层缩进一根淡竖线，嵌套层次一眼看得出。
+        indentGuides(LINE_PAD_LEFT),
         highlightSpecialChars(),
         history(),
         drawSelection(),
@@ -214,6 +262,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): EditorHa
           ...defaultKeymap,
           ...historyKeymap,
           ...searchKeymap,
+          ...foldKeymap,
           // Tab 缩进而不是跳焦点。Esc 之后再按 Tab 照常离开编辑器（CM 自带）。
           indentWithTab,
         ]),
@@ -276,6 +325,14 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions): EditorHa
     },
     text: () => view.state.sliceDoc(),
     doc: () => view.state.doc,
+    scrollToLine(line) {
+      const n = Math.max(1, Math.min(line, view.state.doc.lines));
+      const info = view.state.doc.line(n);
+      view.dispatch({
+        selection: { anchor: info.from },
+        effects: EditorView.scrollIntoView(info.from, { y: "center" }),
+      });
+    },
     focus: () => view.focus(),
     destroy: () => view.destroy(),
   };

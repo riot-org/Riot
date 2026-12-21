@@ -125,6 +125,98 @@ fn run_str(cmd: &mut Command) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// 会话所在仓库此刻的样子：「环境」面板和顶栏的分支标签用。
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoStatus {
+    /// 当前分支。detached HEAD 时为 None。
+    pub branch: Option<String>,
+    /// 跟踪的远端分支（`origin/master`）。没设上游为 None。
+    pub upstream: Option<String>,
+    /// 比上游多几个提交 / 少几个提交。没有上游都是 0。
+    pub ahead: u32,
+    pub behind: u32,
+    /// 没提交的文件（含未跟踪）有几个。
+    pub dirty: u32,
+}
+
+/// 读一个目录的仓库状态。一次 `git status`，不算 diff —— 顶栏每轮都要刷，
+/// Git 改动面板那种全量 diff 在大仓库上以秒计，扛不住。不是仓库、没装 git
+/// 都是 None。
+///
+/// `--no-optional-locks`：`git status` 默认会顺手刷新索引、短暂占住
+/// `index.lock`。这里每次编辑落盘都跑，正好撞上 agent 的 `git add` /
+/// `git commit` 就让它报 "index.lock: File exists"（VS Code 同样这么跑）。
+pub fn repo_status(dir: &Path) -> Option<RepoStatus> {
+    let out = run(git(dir).args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=normal",
+    ]))
+    .ok()?;
+    Some(parse_status_v2(&String::from_utf8_lossy(&out)))
+}
+
+/// 本地分支，最近有提交的在前（顶栏切分支的菜单）。不是仓库回空。
+pub fn local_branches(dir: &Path) -> Vec<String> {
+    run_str(git(dir).args([
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname:short)",
+        "refs/heads",
+    ]))
+    .map(|s| s.lines().map(str::to_owned).collect())
+    .unwrap_or_default()
+}
+
+/// 切到一个**已有的**本地分支（`git switch`）。没提交的改动 git 能带过去就
+/// 带过去，会冲突时 git 自己拒绝、什么都不动 —— 原样把它的话报给用户。
+///
+/// 只认 [`local_branches`] 里的名字：名字从界面来，不能让一个 `-` 开头的
+/// 字符串被 git 当成选项。
+pub fn switch_branch(dir: &Path, branch: &str) -> Result<(), UiError> {
+    if branch.starts_with('-') || !local_branches(dir).iter().any(|b| b == branch) {
+        return Err(ui_error!("host.git.noSuchBranch", branch = branch));
+    }
+    run(git(dir).args(["switch", branch]))
+        .map(|_| ())
+        .map_err(|e| ui_error!("host.git.switchFailed", branch = branch; e))
+}
+
+/// 目录所在工作树（主工作区或某个 worktree）的顶层，规范化成真实路径，
+/// 用来判断两个会话是不是踩在同一份检出上。不是仓库为 None。
+pub fn checkout_top(dir: &Path) -> Option<PathBuf> {
+    let top = run_str(git(dir).args(["rev-parse", "--show-toplevel"]))?;
+    std::fs::canonicalize(&top).ok().or(Some(PathBuf::from(top)))
+}
+
+/// `git status --porcelain=v2 --branch` 的输出 → [`RepoStatus`]。
+/// `#` 开头的是分支头信息，其余每行一个文件（改动、未跟踪、冲突）。
+fn parse_status_v2(out: &str) -> RepoStatus {
+    let mut s = RepoStatus::default();
+    for line in out.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.head ") {
+            // detached 时是字面量 `(detached)`。
+            s.branch = (rest != "(detached)").then(|| rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix("# branch.upstream ") {
+            s.upstream = Some(rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for part in rest.split_whitespace() {
+                if let Some(n) = part.strip_prefix('+') {
+                    s.ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = part.strip_prefix('-') {
+                    s.behind = n.parse().unwrap_or(0);
+                }
+            }
+        } else if !line.starts_with('#') && !line.is_empty() {
+            s.dirty += 1;
+        }
+    }
+    s
+}
+
 /// 会话根在不在 git 仓库里、仓库顶层在哪、HEAD 是什么。不是仓库、还没有
 /// 提交（没法从 HEAD 开分支）、没装 git 都是 None。
 pub fn probe(session_root: &Path) -> Option<Repo> {
@@ -508,6 +600,22 @@ pub fn orphans(root: &Path, live: &HashSet<String>) -> Vec<Orphan> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn parse_status_v2_branch_and_counts() {
+        let out = "# branch.oid abc\n# branch.head master\n# branch.upstream origin/master\n\
+                   # branch.ab +2 -1\n1 .M N... 100644 100644 100644 a b src/a.rs\n? new.txt\n";
+        let s = parse_status_v2(out);
+        assert_eq!(s.branch.as_deref(), Some("master"));
+        assert_eq!(s.upstream.as_deref(), Some("origin/master"));
+        assert_eq!((s.ahead, s.behind, s.dirty), (2, 1, 2));
+    }
+
+    #[test]
+    fn parse_status_v2_detached_no_upstream() {
+        let s = parse_status_v2("# branch.oid abc\n# branch.head (detached)\n");
+        assert_eq!(s, RepoStatus::default());
+    }
+
     fn sh(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
             .arg("-C")
@@ -536,6 +644,45 @@ mod tests {
         sh(&top, &["add", "."]);
         sh(&top, &["commit", "-qm", "init"]);
         (dir, top)
+    }
+
+    #[test]
+    fn 切分支_只认已有的本地分支_冲突时文件不动() {
+        let (_d, top) = repo();
+        sh(&top, &["branch", "-M", "main"]);
+        sh(&top, &["switch", "-qc", "feature"]);
+        std::fs::write(top.join("app/a.txt"), "feature\n").unwrap();
+        sh(&top, &["commit", "-qam", "feature"]);
+
+        let mut branches = local_branches(&top);
+        branches.sort();
+        assert_eq!(branches, ["feature", "main"]);
+
+        // 正常切过去，状态跟着变。
+        switch_branch(&top, "main").expect("能切");
+        assert_eq!(repo_status(&top).unwrap().branch.as_deref(), Some("main"));
+        assert_eq!(std::fs::read_to_string(top.join("app/a.txt")).unwrap(), "a\n");
+
+        // 不存在的、像选项的名字直接拒绝，不交给 git。
+        assert!(switch_branch(&top, "nope").is_err());
+        assert!(switch_branch(&top, "-f").is_err());
+
+        // 没提交的改动和目标分支冲突：git 拒绝，文件原样留着。
+        std::fs::write(top.join("app/a.txt"), "mine\n").unwrap();
+        assert!(switch_branch(&top, "feature").is_err());
+        assert_eq!(repo_status(&top).unwrap().branch.as_deref(), Some("main"));
+        assert_eq!(std::fs::read_to_string(top.join("app/a.txt")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn 同一份检出_子目录和顶层认成一个_worktree_另算() {
+        let (d, top) = repo();
+        let t = checkout_top(&top).expect("是仓库");
+        assert_eq!(checkout_top(&top.join("app")), Some(t.clone()));
+        let wt = d.path().join("wt");
+        sh(&top, &["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap()]);
+        assert_ne!(checkout_top(&wt), Some(t));
+        assert_eq!(checkout_top(d.path()), None);
     }
 
     #[test]

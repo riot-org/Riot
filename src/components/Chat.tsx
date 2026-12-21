@@ -17,6 +17,7 @@ import { t, useT } from "../i18n";
 import { trackDockTuck } from "../lib/dockTuck";
 import { createLiveTextStore } from "../lib/liveText";
 import { latestPlan, planTodos, type PlanState, SWITCH_MODE_TOOL } from "../lib/plan";
+import type { RunState } from "../app/useRunStates";
 import { SubagentsContext } from "../lib/subagentLink";
 import { type ForkChild, Transcript } from "./Transcript";
 import { Composer, type PermissionPick } from "./Composer";
@@ -79,6 +80,7 @@ export function Chat({
   onBusy,
   onPlanChange,
   onPlanOpen,
+  onRunChange,
   insertText,
   onInserted,
   onFork,
@@ -139,6 +141,8 @@ export function Chat({
   onPlanChange?: (sessionId: string, state: PlanState) => void;
   /** 模型开始写一份新计划：把右侧抽屉切到计划标签（只在前台时）。 */
   onPlanOpen?: () => void;
+  /** 后台任务、排队插话变了。「环境」栏的「运行中」区画的就是这份。 */
+  onRunChange?: (sessionId: string, state: RunState | null) => void;
   /** 要塞进输入框的一段文字（终端选中的输出）。null = 没有。 */
   insertText?: string | null;
   onInserted?: () => void;
@@ -357,6 +361,14 @@ export function Chat({
       todos,
     });
   }, [sessionId, plan, streamingPlan, buildAvailable, editCount, todos]);
+  const runChangeRef = useRef(onRunChange);
+  runChangeRef.current = onRunChange;
+  const { tasks, queued, cancelTask, queueDelete } = session;
+  useEffect(() => {
+    runChangeRef.current?.(sessionId, { tasks, queued, cancelTask, queueDelete });
+  }, [sessionId, tasks, queued, cancelTask, queueDelete]);
+  // 卸载（或换了会话）时撤掉这个会话的记录，App 那张表不只增不减。
+  useEffect(() => () => runChangeRef.current?.(sessionId, null), [sessionId]);
   // 模型开始写一份**新**计划（卡片刚以运行态出现）→ 抽屉切到计划标签。
   // 只认运行态：切回会话时水合出来的历史计划都是落定的，不该每次切回
   // 都把抽屉弹开。后台会话不抢前台的抽屉（和浏览器、预览同一个取舍）。
