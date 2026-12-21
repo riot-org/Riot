@@ -64,6 +64,8 @@ export function WorkbenchDrawer({
   toggleTree,
   openFromTree,
   treeMenu,
+  tabMenu,
+  pageMenu,
   pickAndPreview,
   treeFilterFocus,
 }: {
@@ -103,6 +105,9 @@ export function WorkbenchDrawer({
   toggleTree: () => void;
   openFromTree: (abs: string, line?: number) => void;
   treeMenu: (e: React.MouseEvent, target: TreeTarget) => void;
+  /** 工作台标签 / 浏览器页面标签上右键。 */
+  tabMenu: (e: React.MouseEvent, id: string) => void;
+  pageMenu: (e: React.MouseEvent, pageId: number) => void;
   pickAndPreview: () => void;
   treeFilterFocus: number;
 }) {
@@ -124,6 +129,8 @@ export function WorkbenchDrawer({
         onSelectPage={selectBrowserPage}
         onClosePage={closeBrowserPage}
         onAdd={workbenchAddMenu}
+        onTabMenu={tabMenu}
+        onPageMenu={pageMenu}
       />
       {/* 空状态即"添加面板"菜单（Codex 同款）。只列侧边标签；
           终端停靠在底部，入口在窗口开关那一组里。 */}

@@ -223,6 +223,11 @@ export default {
   "app.workbench.closeTab": "{title} を閉じる",
   "app.workbench.unsaved": "未保存",
   "app.workbench.unsavedTitle": "「{name}」に未保存の変更があります",
+  "app.workbench.unsavedManyTitle": "{count} 件のファイルに未保存の変更があります",
+  "app.tabMenu.close": "閉じる",
+  "app.tabMenu.closeOthers": "他のタブを閉じる",
+  "app.tabMenu.closeRight": "右側のタブを閉じる",
+  "app.tabMenu.copyUrl": "リンクをコピー",
   "app.workbench.unsavedBody": "タブを閉じると変更は失われます。",
   "app.workbench.closeDiscard": "保存せずに閉じる",
 

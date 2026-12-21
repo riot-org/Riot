@@ -223,6 +223,11 @@ export default {
   "app.workbench.closeTab": "關閉 {title}",
   "app.workbench.unsaved": "未儲存",
   "app.workbench.unsavedTitle": "「{name}」有未儲存的修改",
+  "app.workbench.unsavedManyTitle": "{count} 個檔案有未儲存的修改",
+  "app.tabMenu.close": "關閉",
+  "app.tabMenu.closeOthers": "關閉其他分頁",
+  "app.tabMenu.closeRight": "關閉右側分頁",
+  "app.tabMenu.copyUrl": "複製連結",
   "app.workbench.unsavedBody": "關閉分頁會丟掉這些修改。",
   "app.workbench.closeDiscard": "不儲存，關閉",
 

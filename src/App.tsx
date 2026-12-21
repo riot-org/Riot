@@ -112,7 +112,7 @@ import { Sidebar } from "./components/Sidebar";
 import { SlidePanel, slidesSettled, usePresence } from "./components/SlidePanel";
 import { Welcome } from "./components/Welcome";
 import { type PermissionPick } from "./components/Composer";
-import { asDirRef, basename, looksAbsPath } from "./pathDisplay";
+import { asDirRef, basename, looksAbsPath, relativeTo } from "./pathDisplay";
 import {
   LS,
   SCHED_DETAIL,
@@ -366,6 +366,7 @@ export function App() {
     lastPreview,
     openTab,
     closeTab,
+    closeTabs,
     collapseDrawer,
     openDrawer,
     toggleTree,
@@ -789,6 +790,47 @@ export function App() {
       label: revealInFileManagerLabel(),
       action: () => void revealInFinder(target.abs),
     });
+    setMenu({ x: e.clientX, y: e.clientY, entries });
+  };
+
+  /** 工作台标签的右键菜单：换掉系统自带的「查询 / 翻译 / 拷贝」。文件标签
+   *  多给文件树那几项（加进对话、复制路径、访达），所有标签都有关闭三件套。 */
+  const tabMenu = (e: React.MouseEvent, id: string) => {
+    const idx = wb.tabs.findIndex((x) => tabId(x) === id);
+    const tab = wb.tabs[idx];
+    if (!tab) return;
+    const entries: MenuState["entries"] = [];
+    if (tab.kind === "preview") {
+      const abs = tab.path;
+      const rel = (activeSession && relativeTo(activeSession.root, abs)) || abs;
+      entries.push(
+        { label: t("app.treeMenu.addToChat"), action: () => setPickSnippet(encodeRefForComposer(rel)) },
+        { label: t("app.treeMenu.copyRelPath"), action: () => void navigator.clipboard.writeText(rel) },
+        { label: t("app.treeMenu.copyFullPath"), action: () => void navigator.clipboard.writeText(abs) },
+        { label: revealInFileManagerLabel(), action: () => void revealInFinder(abs) },
+      );
+    }
+    const others = wb.tabs.filter((x) => tabId(x) !== id).map(tabId);
+    const right = wb.tabs.slice(idx + 1).map(tabId);
+    entries.push({ label: t("app.tabMenu.close"), action: () => closeTab(id) });
+    if (others.length > 0) {
+      entries.push({ label: t("app.tabMenu.closeOthers"), action: () => closeTabs(others, id) });
+    }
+    if (right.length > 0) {
+      entries.push({ label: t("app.tabMenu.closeRight"), action: () => closeTabs(right, id) });
+    }
+    setMenu({ x: e.clientX, y: e.clientY, entries });
+  };
+
+  /** 浏览器页面标签的右键菜单。 */
+  const pageMenu = (e: React.MouseEvent, pageId: number) => {
+    const page = browserPages.tabs.find((p) => p.id === pageId);
+    const entries: MenuState["entries"] = [];
+    if (page?.url) {
+      const url = page.url;
+      entries.push({ label: t("app.tabMenu.copyUrl"), action: () => void navigator.clipboard.writeText(url) });
+    }
+    entries.push({ label: t("app.tabMenu.close"), action: () => closeBrowserPage(pageId) });
     setMenu({ x: e.clientX, y: e.clientY, entries });
   };
 
@@ -1888,6 +1930,8 @@ export function App() {
             toggleTree={toggleTree}
             openFromTree={openFromTree}
             treeMenu={treeMenu}
+            tabMenu={tabMenu}
+            pageMenu={pageMenu}
             pickAndPreview={pickAndPreview}
             treeFilterFocus={treeFilterFocus}
           />

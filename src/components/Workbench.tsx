@@ -85,6 +85,8 @@ export function WorkbenchTabs({
   onSelectPage,
   onClosePage,
   onAdd,
+  onTabMenu,
+  onPageMenu,
   trailing,
 }: {
   tabs: WorkbenchTab[];
@@ -101,6 +103,10 @@ export function WorkbenchTabs({
   onClosePage: (pageId: number) => void;
   /** "+"按钮。菜单项由 App 提供（全局 ContextMenu），这里只报点击位置。 */
   onAdd: (e: React.MouseEvent) => void;
+  /** 标签上右键（菜单由 App 出，和文件树同一个全局 ContextMenu）。 */
+  onTabMenu?: (e: React.MouseEvent, id: string) => void;
+  /** 浏览器页面标签上右键。 */
+  onPageMenu?: (e: React.MouseEvent, pageId: number) => void;
   /** 右端附加（窗口开关已钉在 .shell 上，这里一般不传）。 */
   trailing?: React.ReactNode;
 }) {
@@ -124,6 +130,7 @@ export function WorkbenchTabs({
                   tooltip={tr("app.workbench.browserStarting")}
                   onSelect={() => onSelect("browser")}
                   onClose={() => onClose("browser")}
+                  onMenu={onTabMenu ? (e) => onTabMenu(e, "browser") : undefined}
                 />
               );
             }
@@ -137,6 +144,7 @@ export function WorkbenchTabs({
                 tooltip={p.url || tr(PAGE_PLACEHOLDER)}
                 onSelect={() => onSelectPage(p.id)}
                 onClose={() => onClosePage(p.id)}
+                onMenu={onPageMenu ? (e) => onPageMenu(e, p.id) : undefined}
               />
             ));
           }
@@ -183,6 +191,7 @@ export function WorkbenchTabs({
               }
               onSelect={() => onSelect(id)}
               onClose={() => onClose(id)}
+              onMenu={onTabMenu ? (e) => onTabMenu(e, id) : undefined}
             />
           );
         })}
@@ -283,6 +292,7 @@ function StripTab({
   path,
   onSelect,
   onClose,
+  onMenu,
 }: {
   active: boolean;
   icon: React.ReactNode;
@@ -292,6 +302,8 @@ function StripTab({
   path?: string;
   onSelect: () => void;
   onClose: () => void;
+  /** 右键：换掉系统自带的「查询 / 翻译 / 拷贝」菜单。 */
+  onMenu?: ((e: React.MouseEvent) => void) | undefined;
 }) {
   const { t } = useT();
   const unsaved = useUnsaved(path ?? null);
@@ -304,6 +316,19 @@ function StripTab({
     <button
       className={["wb-tab", active ? "active" : "", unsaved ? "unsaved" : ""].filter(Boolean).join(" ")}
       onClick={onSelect}
+      onContextMenu={
+        onMenu
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onMenu(e);
+            }
+          : undefined
+      }
+      // 中键关标签（浏览器、编辑器的老习惯）。
+      onAuxClick={(e) => {
+        if (e.button === 1) close(e);
+      }}
       title={tooltip}
     >
       <span className="wb-tab-icon">{icon}</span>

@@ -223,6 +223,11 @@ export default {
   "app.workbench.closeTab": "{title} 닫기",
   "app.workbench.unsaved": "저장 안 됨",
   "app.workbench.unsavedTitle": "“{name}”에 저장하지 않은 변경이 있습니다",
+  "app.workbench.unsavedManyTitle": "파일 {count}개에 저장하지 않은 변경 사항이 있습니다",
+  "app.tabMenu.close": "닫기",
+  "app.tabMenu.closeOthers": "다른 탭 닫기",
+  "app.tabMenu.closeRight": "오른쪽 탭 닫기",
+  "app.tabMenu.copyUrl": "링크 복사",
   "app.workbench.unsavedBody": "탭을 닫으면 변경 내용이 사라집니다.",
   "app.workbench.closeDiscard": "저장하지 않고 닫기",
 

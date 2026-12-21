@@ -2400,6 +2400,9 @@ html[data-host='web'] body {
 }
 
 .wb-tab {
+  /* 标签上的字不该被选中：双击、右键时选中一截文件名，像是点到了文本而不是标签。 */
+  user-select: none;
+  -webkit-user-select: none;
   display: flex;
   align-items: center;
   gap: 6px;

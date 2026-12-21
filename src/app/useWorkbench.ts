@@ -97,6 +97,37 @@ export function useWorkbench(setConfirm: Dispatch<SetStateAction<ConfirmRequest 
     [setConfirm, wb, t],
   );
 
+  /** 一次关掉几个标签（右键菜单的「关闭其他」「关闭右侧」）。`keep` 是
+   *  右键的那个标签：关完它当激活项。里面有没存的文件就先问一次，确认后
+   *  一起丢掉。 */
+  const closeTabs = useCallback(
+    (ids: string[], keep: string) => {
+      const drop = new Set(ids);
+      const closing = wb.tabs.filter((t) => drop.has(tabId(t)));
+      if (closing.length === 0) return;
+      const doClose = () => {
+        const tabs = wb.tabs.filter((t) => !drop.has(tabId(t)));
+        const active = tabs.some((t) => tabId(t) === keep) ? keep : (tabs[0] ? tabId(tabs[0]) : null);
+        setWb({ ...wb, tabs, active, open: tabs.length > 0 && wb.open });
+      };
+      const dirty = closing.filter((t) => t.kind === "preview" && hasUnsaved(t.path));
+      if (dirty.length > 0) {
+        setConfirm({
+          title:
+            dirty.length === 1 && dirty[0]?.kind === "preview"
+              ? t("app.workbench.unsavedTitle", { name: basename(dirty[0].path) })
+              : t("app.workbench.unsavedManyTitle", { count: dirty.length }),
+          body: t("app.workbench.unsavedBody"),
+          confirmLabel: t("app.workbench.closeDiscard"),
+          action: doClose,
+        });
+        return;
+      }
+      doClose();
+    },
+    [setConfirm, wb, t],
+  );
+
   /** 收起抽屉（标签保留，激活项记着，再展开回到原处）。 */
   const collapseDrawer = useCallback(() => {
     setWb((prev) => ({ ...prev, open: false }));
@@ -141,6 +172,7 @@ export function useWorkbench(setConfirm: Dispatch<SetStateAction<ConfirmRequest 
     lastPreview,
     openTab,
     closeTab,
+    closeTabs,
     collapseDrawer,
     openDrawer,
     toggleTree,

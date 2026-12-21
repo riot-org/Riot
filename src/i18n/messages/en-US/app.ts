@@ -235,6 +235,11 @@ export default {
   "app.workbench.closeTab": "Close {title}",
   "app.workbench.unsaved": "Unsaved",
   "app.workbench.unsavedTitle": "“{name}” has unsaved changes",
+  "app.workbench.unsavedManyTitle": "{count} files have unsaved changes",
+  "app.tabMenu.close": "Close",
+  "app.tabMenu.closeOthers": "Close Other Tabs",
+  "app.tabMenu.closeRight": "Close Tabs to the Right",
+  "app.tabMenu.copyUrl": "Copy Link",
   "app.workbench.unsavedBody": "Closing the tab discards them.",
   "app.workbench.closeDiscard": "Close without saving",
 

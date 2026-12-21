@@ -224,6 +224,11 @@ export default {
   "app.workbench.closeTab": "关闭 {title}",
   "app.workbench.unsaved": "未保存",
   "app.workbench.unsavedTitle": "“{name}”有未保存的修改",
+  "app.workbench.unsavedManyTitle": "{count} 个文件有未保存的修改",
+  "app.tabMenu.close": "关闭",
+  "app.tabMenu.closeOthers": "关闭其他标签",
+  "app.tabMenu.closeRight": "关闭右侧标签",
+  "app.tabMenu.copyUrl": "复制链接",
   "app.workbench.unsavedBody": "关闭标签会丢掉这些修改。",
   "app.workbench.closeDiscard": "不保存，关闭",
 
