@@ -11,7 +11,7 @@ import { useT } from "../i18n";
 import { notifyDiskChanged } from "../lib/diskChanged";
 import { joinRoot } from "../pathDisplay";
 import { openFilePreview } from "./FilePreview";
-import { CopiedCheck } from "./icons";
+import { CardFoot } from "./Card";
 
 const PATCH_LANGS = new Set(["diff", "patch"]);
 /** 应用超过这么久才显示进行中（见 usePatchApply 里的 slow）。 */
@@ -122,54 +122,42 @@ export function usePatchApply({
     );
     if (o.status === "failed") {
       footer = (
-        <div className="run-foot-wrap" data-state="fail">
-          <div className="run-foot" data-state="fail">
-            <span className="run-mark" aria-hidden>
-              ✕
-            </span>
-            <span className="run-status">
-              <span className="run-label">
-                {shown.reverse ? t("transcript.patch.undoFailed") : t("transcript.patch.failed")}
-              </span>
-            </span>
-          </div>
+        <>
+          <CardFoot icon="error" tone="danger" state="fail">
+            {shown.reverse ? t("transcript.patch.undoFailed") : t("transcript.patch.failed")}
+          </CardFoot>
           <pre className="run-tail">{o.reason}</pre>
-        </div>
+        </>
       );
     } else if (shown.reverse) {
       footer = (
-        <div className="run-foot" data-state="ended">
-          <span className="run-mark" aria-hidden>
-            ■
-          </span>
-          <span className="run-status">{t("transcript.patch.undone")}</span>
-        </div>
+        <CardFoot icon="stopped" state="ended">
+          {t("transcript.patch.undone")}
+        </CardFoot>
       );
     } else {
       footer = (
-        <div className="run-foot" data-state="ok">
-          <span className="run-mark" aria-hidden>
-            <CopiedCheck />
-          </span>
-          <span className="run-status">
-            {o.status === "applied"
-              ? t("transcript.patch.applied", { n: files.length })
-              : t("transcript.patch.already")}
-            {" · "}
-            {fileList}
-          </span>
-          <button type="button" className="run-btn" onClick={() => run(true)}>
-            {t("transcript.patch.undo")}
-          </button>
-        </div>
+        <CardFoot
+          icon="ok"
+          tone="ok"
+          state="ok"
+          actions={
+            <button type="button" className="run-btn" onClick={() => run(true)}>
+              {t("transcript.patch.undo")}
+            </button>
+          }
+        >
+          {o.status === "applied" ? t("transcript.patch.applied", { n: files.length }) : t("transcript.patch.already")}
+          {" · "}
+          {fileList}
+        </CardFoot>
       );
     }
   } else if (state.kind === "busy" && state.reverse && slow) {
     footer = (
-      <div className="run-foot" data-state="running">
-        <span className="run-dot" aria-hidden />
-        <span className="run-status">{t("transcript.patch.undoing")}</span>
-      </div>
+      <CardFoot icon="live" state="running">
+        {t("transcript.patch.undoing")}
+      </CardFoot>
     );
   }
   return { button, footer };

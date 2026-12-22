@@ -16,6 +16,7 @@ import {
   useNextStepDismissed,
 } from "../lib/nextStep";
 import { emitWidgetPrompt } from "../lib/widgetPrompt";
+import { CardGlyph, CardIcon } from "./Card";
 
 export const NextStepCard = memo(function NextStepCard({ id, input }: { id: string; input: unknown }) {
   const data = readNextStep(input);
@@ -55,32 +56,39 @@ function LiveCard({ id, data }: { id: string; data: NextStepInput }) {
   }, [primary]);
 
   return (
-    <div className="next-step" role="region" aria-label={t("transcript.nextStep.label")}>
-      <button
-        type="button"
-        className="next-step-close"
-        title={t("transcript.nextStep.dismiss")}
-        aria-label={t("transcript.nextStep.dismiss")}
-        onClick={() => dismissNextStep(id)}
-      >
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>
-          <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-      </button>
-      <p className="next-step-recap">{data.recap}</p>
-      {data.ask ? <p className="next-step-ask">{data.ask}</p> : null}
+    <div className="cc cc-ask" role="region" aria-label={t("transcript.nextStep.label")}>
+      <div className="cc-head">
+        <p className="cc-text">
+          <CardIcon name="flag" tone="ok" />
+          {data.recap}
+        </p>
+        <button
+          type="button"
+          className="cc-close"
+          title={t("transcript.nextStep.dismiss")}
+          aria-label={t("transcript.nextStep.dismiss")}
+          onClick={() => dismissNextStep(id)}
+        >
+          <CardGlyph name="error" size={12} />
+        </button>
+      </div>
+      {data.ask ? (
+        <div className="cc-body">
+          <div className="cc-title">{data.ask}</div>
+        </div>
+      ) : null}
       {data.options.length ? (
-        <div className="next-step-actions">
+        <div className="cc-acts">
           {data.options.map((o, i) => (
             <button
               key={o}
               type="button"
-              className={i === 0 ? "next-step-btn primary" : "next-step-btn"}
+              className={i === 0 ? "cc-btn primary" : "cc-btn"}
               onClick={() => emitWidgetPrompt(o)}
             >
               {o}
               {i === 0 ? (
-                <kbd className="next-step-kbd" aria-hidden>
+                <kbd className="cc-kbd" aria-hidden>
                   {/Mac/i.test(navigator.platform) ? "⌘↵" : "Ctrl ↵"}
                 </kbd>
               ) : null}
@@ -97,9 +105,9 @@ function PastCard({ data, reply }: { data: NextStepInput; reply: string | undefi
   const { t } = useT();
   const picked = reply !== undefined && data.options.includes(reply.trim()) ? reply.trim() : null;
   return (
-    <div className="next-step past">
-      <p className="next-step-recap">{data.recap}</p>
-      {picked ? <p className="next-step-replied">{t("transcript.nextStep.replied", { reply: picked })}</p> : null}
+    <div className="cc-past">
+      <p className="cc-text">{data.recap}</p>
+      {picked ? <div className="cc-meta">{t("transcript.nextStep.replied", { reply: picked })}</div> : null}
     </div>
   );
 }

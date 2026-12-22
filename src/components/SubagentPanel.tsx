@@ -124,7 +124,9 @@ export function SubagentPanel({
               ),
             )}
             {running && items.length === 0 ? (
-              <div className="msg notice">{t("transcript.subagent.starting")}</div>
+              <div className="cc cc-note cc-info">
+                <div className="cc-title">{t("transcript.subagent.starting")}</div>
+              </div>
             ) : null}
           </div>
         </SubagentsContext.Provider>

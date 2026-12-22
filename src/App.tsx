@@ -71,6 +71,7 @@ import { useSessionRecency } from "./hooks/useSessionRecency";
 import { useBrowserPanel } from "./hooks/useBrowserPanel";
 import { useT } from "./i18n";
 import { trackChatColWidth } from "./lib/chatColWidth";
+import { MODE_LABEL_KEY, MODE_WARN_KEY, PERMISSION_MODES, unattendedConfirm } from "./components/pickers";
 import { planPanelOpen, subscribePanelBrowser } from "./lib/linkIntent";
 import { subscribePlanOpen } from "./lib/plan";
 import { titleExcerpt } from "./lib/promptText";
@@ -533,7 +534,9 @@ export function App() {
     const s = activeSession;
     if (!s) return;
     const r = e.currentTarget.getBoundingClientRect();
-    const at = { x: r.left, y: r.bottom + 4 };
+    openBranchMenu(s, { x: r.left, y: r.bottom + 4 });
+  };
+  const openBranchMenu = (s: SessionInfo, at: { x: number; y: number }) => {
     const busyNow = busyOnCheckout(s);
     if (busyNow) {
       setMenu({ ...at, entries: [{ label: busyLabel(s, busyNow), action: () => {} }] });
@@ -707,6 +710,67 @@ export function App() {
     if (!activeSession) return;
     const id = activeSession.id;
     setPermPick((prev) => ({ id, pick: { mode: m, seq: (prev?.pick.seq ?? 0) + 1 } }));
+  };
+  /**
+   * 顶栏标题的菜单。手机宽度下分支标签和权限下拉不画（styles.css 的
+   * `.topbar[data-phone]`），改成菜单最前面的两项，点开是同样的选择。
+   */
+  const topbarSessionMenu = (e: React.MouseEvent, s: SessionInfo) => {
+    const bar = e.currentTarget.closest(".topbar");
+    if (!bar?.hasAttribute("data-phone")) {
+      sessionMenu(e, s);
+      return;
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    const at = { x: r.left, y: r.bottom + 4 };
+    const lead: MenuState["entries"] = [];
+    const worktree = s.forkedFrom?.worktree;
+    if (worktree || repoStatus) {
+      const branch = worktree?.branch ?? repoStatus?.branch ?? t("panels.env.detached");
+      const extra = worktree
+        ? ""
+        : [
+            repoStatus?.dirty ? `+${repoStatus.dirty}` : "",
+            repoStatus?.ahead ? `↑${repoStatus.ahead}` : "",
+            repoStatus?.behind ? `↓${repoStatus.behind}` : "",
+          ].join(" ").trim();
+      lead.push({
+        label: t("app.topbar.currentBranch"),
+        hint: extra ? `${branch}  ${extra}` : branch,
+        // worktree 会话钉在自己的分支上，不给切；它的几个动作就在下面。
+        action: () => {
+          if (!worktree) openBranchMenu(s, at);
+        },
+      });
+    }
+    if (activePermission) {
+      const labelOf = (m: PermissionMode) => {
+        const key = MODE_LABEL_KEY[m];
+        return key ? t(key) : m;
+      };
+      lead.push({
+        label: t("composer.perm.group"),
+        hint: labelOf(activePermission),
+        action: () =>
+          setMenu({
+            ...at,
+            entries: PERMISSION_MODES.map((m) => {
+              const warn = MODE_WARN_KEY[m];
+              const hint = m === activePermission ? t("apps.versionCurrent") : warn ? t(warn) : "";
+              return {
+                label: labelOf(m),
+                ...(hint ? { hint } : {}),
+                action: () => {
+                  if (m === activePermission) return;
+                  if (m === "unattended") setConfirm(unattendedConfirm(t, () => pickPermission(m)));
+                  else pickPermission(m);
+                },
+              };
+            }),
+          }),
+      });
+    }
+    sessionMenu(e, s, { lead, at });
   };
   const update = useAppUpdate(!booting && !bootError);
   const updateNotice = update.banner;
@@ -1536,7 +1600,7 @@ export function App() {
             session={activeSession}
             permission={activePermission}
             onPermission={pickPermission}
-            onSessionMenu={sessionMenu}
+            onSessionMenu={topbarSessionMenu}
             sessionCfgOpen={showSessionCfg}
             sessionCfgEnabled={activeSession !== null}
             onToggleSessionCfg={() => setShowSessionCfg((v) => !v)}

@@ -14,6 +14,7 @@ import {
 } from "../bridge";
 import { useT } from "../i18n";
 import { shortcut } from "../lib/keys";
+import { trackChatColWidth } from "../lib/chatColWidth";
 import { Chevron } from "./Chevron";
 import { useEscLayer } from "./Modal";
 import { PermissionMenu } from "./pickers";
@@ -136,7 +137,7 @@ export function TopBar({
   const { t } = useT();
   const worktree = session?.forkedFrom?.worktree;
   return (
-    <header className="topbar" data-tauri-drag-region>
+    <header className="topbar" data-tauri-drag-region ref={trackChatColWidth}>
       <SidebarReveal visible={!sidebarOpen} onToggle={onToggleSidebar} />
 
       {session ? (

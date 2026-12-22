@@ -21,6 +21,7 @@ import {
 } from "../lib/commandRun";
 import { type CommandRun, requestRun, shareRunOutput, useCommandRun } from "../lib/terminalRuns";
 import { basename } from "../pathDisplay";
+import { CardFoot } from "./Card";
 import { CopiedCheck, PlayIcon, StopIcon } from "./icons";
 
 /** 被 Ctrl-C 打断的退出码（128 + SIGINT）。算「中断」不算「失败」。 */
@@ -108,19 +109,25 @@ export function useCodeRun({
   if (confirm) {
     const dir = root ? basename(root) : "";
     footer = (
-      <div className="run-confirm" role="alertdialog" aria-label={t("transcript.run.confirmTitle")}>
-        <WarnIcon />
-        <span className="run-confirm-text">
-          {confirm.map((r) => t(`transcript.run.risk.${r}`, { n: command.split("\n").length })).join(t("transcript.run.riskSep"))}
-          {dir ? t("transcript.run.confirmIn", { dir }) : t("transcript.run.confirm")}
-        </span>
-        <button type="button" className="run-btn" onClick={() => setConfirm(null)}>
-          {t("common.cancel")}
-        </button>
-        <button type="button" className="run-btn primary" onClick={() => go(true)}>
-          {t("transcript.run.run")}
-        </button>
-      </div>
+      <CardFoot
+        icon="warn"
+        tone="warn"
+        warn
+        label={t("transcript.run.confirmTitle")}
+        actions={
+          <>
+            <button type="button" className="run-btn" onClick={() => setConfirm(null)}>
+              {t("common.cancel")}
+            </button>
+            <button type="button" className="run-btn primary" onClick={() => go(true)}>
+              {t("transcript.run.run")}
+            </button>
+          </>
+        }
+      >
+        {confirm.map((r) => t(`transcript.run.risk.${r}`, { n: command.split("\n").length })).join(t("transcript.run.riskSep"))}
+        {dir ? t("transcript.run.confirmIn", { dir }) : t("transcript.run.confirm")}
+      </CardFoot>
     );
   } else if (run) {
     footer = <RunFooter run={run} command={command} />;
@@ -137,15 +144,11 @@ function RunFooter({ run, command }: { run: CommandRun; command: string }) {
   );
   if (run.phase !== "done") {
     return (
-      <div className="run-foot" data-state="running">
-        <span className="run-dot" aria-hidden />
-        <span className="run-status">
-          {run.phase === "starting"
-            ? t("transcript.run.starting")
-            : t("transcript.run.running", { tab: run.tabTitle ?? t("panels.terminal.title") })}
-        </span>
-        {view}
-      </div>
+      <CardFoot icon="live" state="running" actions={view}>
+        {run.phase === "starting"
+          ? t("transcript.run.starting")
+          : t("transcript.run.running", { tab: run.tabTitle ?? t("panels.terminal.title") })}
+      </CardFoot>
     );
   }
 
@@ -175,27 +178,30 @@ function RunFooter({ run, command }: { run: CommandRun; command: string }) {
   };
 
   return (
-    <div className="run-foot-wrap" data-state={state}>
-      <div className="run-foot" data-state={state}>
-        <span className="run-mark" aria-hidden>
-          {state === "ok" ? <CopiedCheck /> : state === "fail" ? "✕" : "■"}
-        </span>
-        <span className="run-status">
-          <span className="run-label">{label}</span>
-          {took ? <span className="run-took"> · {t("transcript.run.took", { d: took })}</span> : null}
-        </span>
-        <button
-          type="button"
-          className={state === "fail" ? "run-btn primary" : "run-btn"}
-          title={t("transcript.run.shareTitle")}
-          onClick={share}
-        >
-          {t("transcript.run.share")}
-        </button>
-        {view}
-      </div>
+    <>
+      <CardFoot
+        icon={state === "ok" ? "ok" : state === "fail" ? "error" : "stopped"}
+        {...(state === "ok" ? { tone: "ok" as const } : state === "fail" ? { tone: "danger" as const } : {})}
+        state={state}
+        actions={
+          <>
+            <button
+              type="button"
+              className={state === "fail" ? "run-btn primary" : "run-btn"}
+              title={t("transcript.run.shareTitle")}
+              onClick={share}
+            >
+              {t("transcript.run.share")}
+            </button>
+            {view}
+          </>
+        }
+      >
+        {label}
+        {took ? <span className="run-took"> · {t("transcript.run.took", { d: took })}</span> : null}
+      </CardFoot>
       {tail ? <pre className="run-tail">{tail}</pre> : null}
-    </div>
+    </>
   );
 }
 
@@ -218,20 +224,6 @@ function RerunIcon() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-    </svg>
-  );
-}
-
-function WarnIcon() {
-  return (
-    <svg className="run-warn-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-      <path
-        d="M8 2.2 14.3 13.2H1.7L8 2.2z"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-      <path d="M8 6.6v3M8 11.4v.1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }

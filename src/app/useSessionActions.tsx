@@ -302,14 +302,23 @@ export function useSessionActions({
     });
   };
 
-  const sessionMenu = (e: React.MouseEvent, s: SessionInfo) => {
+  /**
+   * `lead`：排在最前面的几项，手机顶栏放不下的分支和权限从这里进。
+   * `at`：菜单左上角，默认跟着指针。
+   */
+  const sessionMenu = (
+    e: React.MouseEvent,
+    s: SessionInfo,
+    { lead = [], at }: { lead?: MenuState["entries"]; at?: { x: number; y: number } } = {},
+  ) => {
     e.preventDefault();
     e.stopPropagation();
     setMenu({
-      x: e.clientX,
-      y: e.clientY,
+      x: at?.x ?? e.clientX,
+      y: at?.y ?? e.clientY,
       anchor: `session:${s.id}`,
       entries: [
+        ...lead,
         {
           label: t("app.sessionMenu.rename"),
           action: () => {

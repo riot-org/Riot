@@ -18,11 +18,12 @@ import {
   useRunningAgentTerminals,
 } from "../lib/agentTerminals";
 import { type AnsweredAsk, answeredAsk } from "../lib/askAnswer";
-import { capturedSecretName } from "../lib/secretCapture";
+import { capturedSecretNames } from "../lib/secretCapture";
 import { LEGACY_PLAN_TOOL, openPlanPanel, PLAN_TOOL, SWITCH_MODE_TOOL } from "../lib/plan";
+import { PendingAskContext } from "../lib/pendingAsk";
 import { agentIdFromResult, openSubagent, SubagentsContext } from "../lib/subagentLink";
 import { Chevron } from "./Chevron";
-import { PlanModeIcon } from "./icons";
+import { CardGlyph, CardIcon, type CardStatus, StatusIcon } from "./Card";
 import { AppInline } from "./AppsPage";
 import { appDirOfIndex } from "../lib/appsBus";
 import { SessionIdContext } from "./Markdown";
@@ -75,6 +76,10 @@ export const ToolCard = memo(function ToolCard({
    */
   eager?: boolean;
 }) {
+  const pendingAsk = useContext(PendingAskContext);
+  // 正等着回答的提问：对话底部那张可点的卡已经写着问题，这里不重复。
+  // 只认 id 不看状态：重开会话时，还没有结果的调用会被还原成"失败"。
+  if (tool.id === pendingAsk) return null;
   // 子 agent 有自己的卡：不折叠、不展开输出，点开是它的整个会话。
   if (tool.name === "Task") return <TaskCard tool={tool} />;
   // 计划也有自己的卡：标题 + 概述，点开是右侧抽屉里的计划面板。
@@ -84,7 +89,7 @@ export const ToolCard = memo(function ToolCard({
     return tool.status === "ok" ? <NextStepCard id={tool.id} input={tool.input} /> : null;
   }
   // 选择题答完之后留着原来那张卡，标出用户点的那项。还在等回答时对话
-  // 底部有可点的那张（AskChoiceCard），这里只占一行。
+  // 底部有可点的那张（AskChoiceCard），这里不画（见上面 pendingAsk）。
   if (tool.name === "AskUserQuestion" && tool.status !== "running") {
     const answered = answeredAsk(tool.input, tool.status, tool.result);
     if (answered) return <AnsweredAskCard ask={answered} />;
@@ -93,12 +98,14 @@ export const ToolCard = memo(function ToolCard({
   // 围栏同一个东西），右侧不再开网页预览（见 App 的 onAgentPreview）。
   const appDir = tool.name === "PreviewFile" && tool.status === "ok" ? appDirOfIndex(filePathOf(tool)) : null;
   if (appDir) return <PreviewedApp tool={tool} eager={eager} dir={appDir} />;
-  const captured = tool.status === "ok" ? capturedSecretName(tool.result) : null;
-  if (captured) {
+  const captured = tool.status === "ok" ? capturedSecretNames(tool.result) : [];
+  if (captured.length > 0) {
     return (
       <>
         <PlainToolCard tool={tool} eager={eager} />
-        <CapturedSecretBar name={captured} />
+        {captured.map((name) => (
+          <CapturedSecretBar key={name} name={name} />
+        ))}
       </>
     );
   }
@@ -196,28 +203,55 @@ function PreviewedApp({ tool, eager, dir }: { tool: Tool; eager: boolean; dir: s
 }
 
 /**
- * 答完的选择题：还是那张卡（同一个徽标、同一句问题），但它已经是一条
- * 记录、不能再点 —— 选项不再画成一个个带框的大按钮，收成一张紧凑的只读
- * 列表：点中的打勾、强调色，没选的变淡。自己写的那句另起一行，没作答的
- * 在卡尾说一声。
+ * 答完的选择题：一条记录，不能再点。默认只留用户选的那项 —— 回头翻对话
+ * 要找的是"当时定了什么"；没选的收在一行后面，点开还能看全。
  */
 const AnsweredAskCard = memo(function AnsweredAskCard({ ask }: { ask: AnsweredAsk }) {
-  const { t } = useT();
+  const { t, tn } = useT();
+  const [all, setAll] = useState(false);
+  const picked = ask.options.filter((o) => ask.picked.includes(o.id));
+  const rest = ask.options.filter((o) => !ask.picked.includes(o.id));
+  const answered = picked.length > 0 || ask.other !== null;
   return (
-    <div className="plan-card ask-card ask-card-answered" role="region" aria-label={t("transcript.ask.ariaLabel")}>
-      <div className="plan-card-head">
-        <span className="plan-card-badge">{t("transcript.ask.badge")}</span>
-        <span className="plan-card-title">{ask.question}</span>
+    <div className="cc cc-note" role="region" aria-label={t("transcript.ask.ariaLabel")}>
+      <div className="cc-title">
+        <CardIcon name="ask" />
+        {ask.question}
       </div>
-      <ul className="ask-answers">
-        {ask.options.map((o) => (
-          <li key={o.id} className={ask.picked.includes(o.id) ? "on" : undefined}>
-            {o.label}
-          </li>
-        ))}
-        {ask.other ? <li className="on">{ask.other}</li> : null}
-      </ul>
-      {ask.unanswered ? <div className="ask-card-note">{t("transcript.ask.unanswered")}</div> : null}
+      {ask.unanswered ? <div className="cc-meta">{t("transcript.ask.unanswered")}</div> : null}
+      {answered || all ? (
+        <ul className="cc-picks">
+          {picked.map((o) => (
+            <li key={o.id} className="on">
+              <CardIcon name="ok" tone="accent" />
+              <span>{o.label}</span>
+            </li>
+          ))}
+          {ask.other ? (
+            <li className="on">
+              <CardIcon name="ok" tone="accent" />
+              <span>{ask.other}</span>
+            </li>
+          ) : null}
+          {all
+            ? rest.map((o) => (
+                <li key={o.id}>
+                  <CardIcon name="ring" />
+                  <span>{o.label}</span>
+                </li>
+              ))
+            : null}
+        </ul>
+      ) : null}
+      {rest.length ? (
+        <button type="button" className="cc-toggle cc-rest" aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all
+            ? t("common.less")
+            : answered
+              ? tn("transcript.ask.restOptions", rest.length)
+              : tn("transcript.ask.optionCount", rest.length)}
+        </button>
+      ) : null}
     </div>
   );
 });
@@ -237,32 +271,21 @@ const PlanCard = memo(function PlanCard({ tool }: { tool: Tool }) {
   const overview = str("overview").trim();
   const running = tool.status === "running";
   return (
-    <div className={`tool tool-${tool.status} tool-plan`}>
-      <button
-        type="button"
-        className="tool-head plan-tool-head"
-        onClick={openPlanPanel}
-        title={t("transcript.plan.open")}
-      >
-        <span className="plan-tool-icon" aria-hidden>
-          <PlanModeIcon />
+    <div className="cc cc-link">
+      <button type="button" className="cc-head" onClick={openPlanPanel} title={t("transcript.plan.open")}>
+        <span className="cc-title cc-clamp2">
+          <CardIcon name="plan" tone="warn" />
+          {name}
         </span>
-        <span className="plan-tool-main">
-          <span className="plan-tool-badge">
-            {running ? t("transcript.plan.drafting") : t("transcript.plan.badge")}
-            {running ? <span className="plan-caret" aria-hidden /> : null}
-          </span>
-          <span className="plan-tool-title">{name}</span>
+        <span className="cc-side">
+          {running ? t("transcript.plan.drafting") : t("transcript.plan.badge")}
+          {running ? <span className="plan-caret" aria-hidden /> : null}
+          <Chevron />
         </span>
-        {/* 概述另起一行、从图标那一列起排：它是整段话，不是标题的附注，
-            缩进到标题下面会在图标底下空出一列。 */}
-        {overview ? <span className="plan-tool-overview">{overview}</span> : null}
+        {overview ? <span className="cc-sub cc-clamp2">{overview}</span> : null}
         {tool.status === "error" ? (
-          <span className="plan-tool-overview tool-fail">{tool.result ?? t("common.failed")}</span>
+          <span className="cc-sub cc-danger cc-clamp2">{tool.result ?? t("common.failed")}</span>
         ) : null}
-        <span className="task-card-go" aria-hidden>
-          ›
-        </span>
       </button>
     </div>
   );
@@ -290,13 +313,7 @@ const TaskCard = memo(function TaskCard({ tool }: { tool: Tool }) {
   const kind = task?.kind ?? (resume === "self" ? "fork" : str("subagent_type") || "general-purpose");
   // 运行状态以登记表为准（后台任务的卡片早就 ok 了，任务还在跑）；没有
   // 登记表时看卡片自己。
-  const status: "running" | "ok" | "error" = task
-    ? task.status === "running"
-      ? "running"
-      : task.status === "completed"
-        ? "ok"
-        : "error"
-    : tool.status;
+  const status: CardStatus = task ? taskIcon(task.status) : tool.status;
   const activity =
     status === "running"
       ? (task ? renderUiText(task.activity) : "") ||
@@ -316,38 +333,34 @@ const TaskCard = memo(function TaskCard({ tool }: { tool: Tool }) {
   const children = agentId ? tasks.filter((x) => x.parent === agentId) : [];
 
   return (
-    <div className={`tool tool-${status} tool-task`}>
+    <div className="cc cc-link">
       <button
         type="button"
-        className="tool-head task-card-head"
+        className="cc-head"
         onClick={open}
         disabled={!agentId}
-        title={agentId ? t("transcript.task.openSession") : t("transcript.task.noId")}
+        title={agentId ? `${title}\n${t("transcript.task.openSession")}` : t("transcript.task.noId")}
       >
-        <span className={status === "running" ? "tool-icon tool-icon-spin" : "tool-icon"}>
-          {status === "running" ? "◐" : status === "ok" ? "✓" : "✕"}
-        </span>
-        <span className="task-card-title">{title}</span>
-        {task?.model ? <span className="task-card-model">{task.model}</span> : null}
-        <span className="task-card-tags">
-          <span className="task-kind">
-            {kind === "explore"
+        <TaskHead
+          status={status}
+          title={title}
+          kind={[
+            kind === "explore"
               ? t("transcript.task.kind.explore")
               : kind === "fork"
                 ? t("transcript.task.kind.fork")
                 : resume
                   ? t("transcript.task.kind.resume")
-                  : t("transcript.task.kind.run")}
-          </span>
-          {background ? <span className="task-kind">{t("transcript.task.background")}</span> : null}
-        </span>
-        {agentId ? <span className="task-card-go" aria-hidden>›</span> : null}
+                  : t("transcript.task.kind.run"),
+            background ? t("transcript.task.background") : "",
+          ]}
+          activity={activity}
+          model={task?.model}
+          linked={!!agentId}
+        />
       </button>
-      <div className="task-card-activity">
-        {activity}
-      </div>
       {children.length > 0 ? (
-        <div className="task-card-children">
+        <div className="cc-kids">
           {children.map((c) => (
             <ChildTaskRow key={c.id} task={c} tasks={tasks} depth={1} />
           ))}
@@ -357,9 +370,54 @@ const TaskCard = memo(function TaskCard({ tool }: { tool: Tool }) {
   );
 });
 
+function taskIcon(s: BackgroundTaskView["status"]): CardStatus {
+  if (s === "running") return "running";
+  if (s === "completed") return "ok";
+  return s === "cancelled" ? "stopped" : "error";
+}
+
 /**
- * 子 agent 派的子 agent：一行标题 · 模型，下面一行动作，再往下递归挂它
- * 自己的孩子。整行可点，打开那个子 agent 的会话。
+ * 子 agent 行的内容（父卡和下级行共用）：标题 + 类型一行，动作 + 模型一行。
+ *
+ * 标题只占一行、超长截尾（全文在悬停提示里）：标题是模型起的，没有长度
+ * 上限，早先不许它收缩，长一点就把模型名和类型挤出卡片。
+ */
+function TaskHead({
+  status,
+  title,
+  kind,
+  activity,
+  model,
+  linked,
+}: {
+  status: CardStatus;
+  title: string;
+  kind: string[];
+  activity: string;
+  model: string | null | undefined;
+  linked: boolean;
+}) {
+  return (
+    <>
+      <span className="cc-title cc-clamp1">
+        <StatusIcon status={status} />
+        <span className={status === "running" ? "shimmer" : undefined}>{title}</span>
+      </span>
+      <span className="cc-side">
+        {kind.filter(Boolean).join(" · ")}
+        {linked ? <Chevron /> : null}
+      </span>
+      <span className="cc-run">
+        <span className="cc-run-now cc-clamp1">{activity}</span>
+        {model ? <span className="cc-run-model cc-clamp1">{model}</span> : null}
+      </span>
+    </>
+  );
+}
+
+/**
+ * 子 agent 派的子 agent：和父卡同一套两行，再往下递归挂它自己的孩子。
+ * 整行可点，打开那个子 agent 的会话。
  */
 function ChildTaskRow({
   task,
@@ -372,44 +430,35 @@ function ChildTaskRow({
 }) {
   const { t } = useT();
   const running = task.status === "running";
-  const icon = running ? "◐" : task.status === "completed" ? "✓" : "✕";
   const activity = running
     ? renderUiText(task.activity) || t("transcript.task.starting")
     : finishedLabel(task.status, task.tool_uses);
   const grandchildren = tasks.filter((x) => x.parent === task.id);
   return (
-    <div className={`task-child task-child-${task.status}`}>
+    <>
       <button
         type="button"
-        className="task-child-head"
+        className="cc-kid-head"
         onClick={() => openSubagent(task.id, task.title)}
-        title={t("transcript.task.openSession")}
+        title={`${task.title}\n${t("transcript.task.openSession")}`}
       >
-        <span className={running ? "tool-icon tool-icon-spin" : "tool-icon"}>{icon}</span>
-        <span className="task-card-title">{task.title}</span>
-        <span className="task-card-model">{task.model}</span>
-        <span className="task-card-tags">
-          <span className="task-kind">
-            {task.kind === "explore"
-              ? t("transcript.task.kind.explore")
-              : t("transcript.task.kind.run")}
-          </span>
-        </span>
-        <span className="task-card-go" aria-hidden>
-          ›
-        </span>
+        <TaskHead
+          status={taskIcon(task.status)}
+          title={task.title}
+          kind={[task.kind === "explore" ? t("transcript.task.kind.explore") : t("transcript.task.kind.run")]}
+          activity={activity}
+          model={task.model}
+          linked
+        />
       </button>
-      <div className="task-card-activity">
-        {activity}
-      </div>
       {grandchildren.length > 0 && depth < 3 ? (
-        <div className="task-card-children">
+        <div className="cc-kids">
           {grandchildren.map((g) => (
             <ChildTaskRow key={g.id} task={g} tasks={tasks} depth={depth + 1} />
           ))}
         </div>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -487,7 +536,7 @@ const PlainToolCard = memo(function PlainToolCard({
   // 在展开区还有完整版（见 renderDetail）。
   const head = (
     <>
-      {/* 运行中转起来 —— 静止的 ◐ 和卡死看起来一模一样 */}
+      {/* 运行中转起来 —— 静止的圈和卡死看起来一模一样 */}
       {/* key 跟着状态走：跑完时换一个新节点，落定动画从头播一次。 */}
       <span
         key={tool.status}
@@ -499,7 +548,7 @@ const PlainToolCard = memo(function PlainToolCard({
               : "tool-icon"
         }
       >
-        {icon(tool.status)}
+        <CardGlyph name={tool.status} size={14} />
       </span>
       <span className="tool-name">{tool.name}</span>
       {/* 失败不能只靠 12px 图标变红 —— 扫视时根本发现不了 */}
@@ -585,12 +634,6 @@ export function noteToolRunning(id: string) {
     const oldest = seenRunning.values().next();
     if (!oldest.done) seenRunning.delete(oldest.value);
   }
-}
-
-function icon(s: Tool["status"]): string {
-  if (s === "running") return "◐";
-  if (s === "ok") return "✓";
-  return "✕";
 }
 
 /** BrowserSteps 里每种 action 对应的单步工具（和后端 `StepAction::tool` 一致）。 */

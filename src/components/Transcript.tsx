@@ -44,6 +44,7 @@ import { useInlineSlashNames } from "../hooks/useSlashNames";
 import type { Item, TextItem } from "../hooks/useSession";
 import { useTimedFlag } from "../hooks/useTimedFlag";
 import { dateTimeFormat, type MessageKey, useT } from "../i18n";
+import { PendingAskContext } from "../lib/pendingAsk";
 import { promptToSegs } from "../lib/promptText";
 import { findHits, findTextRanges } from "../lib/findHits";
 import { type LiveTextStore, useLiveText } from "../lib/liveText";
@@ -53,12 +54,13 @@ import { estimateTurnHeight, isLongUserText, lastAssistantIndex } from "../lib/t
 import { isUserTurn, turnPeek } from "../lib/turnRail";
 import { openPlanPanel } from "../lib/plan";
 import { AppUpdateBars, groupUpdatesByTurn, useAppUpdates } from "./AppUpdateBar";
+import { CardIcon, CodeWell } from "./Card";
 import { Chevron } from "./Chevron";
 import { Chip, FileChip } from "./Chip";
 import { ContextMenu, type MenuState } from "./chrome";
 import { Composer } from "./Composer";
 import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog";
-import { BranchIcon, CopiedCheck, PlanModeIcon, RiotTwinkle } from "./icons";
+import { BranchIcon, CopiedCheck, RiotTwinkle } from "./icons";
 import { HYDRATE_EVENT, LazyMarkdown, Markdown, ProjectRootContext } from "./Markdown";
 import { AskChoiceCard, EnvVarsCard, ModeSwitchCard, PermissionCard } from "./PermissionDialog";
 import {
@@ -2015,6 +2017,7 @@ export const Transcript = memo(function Transcript({
   const hydrateFrom = Math.max(0, blocks.length - 12);
 
   return (
+    <PendingAskContext.Provider value={choiceAsk?.detail.tool_use_id ?? null}>
     <div className="transcript-shell" onContextMenu={suppressNativeMenu}>
       <main className="transcript" ref={boxRef}>
         {/* 查找条 sticky 钉在视口上缘，所以必须是滚动容器的第一个孩子。 */}
@@ -2208,6 +2211,7 @@ export const Transcript = memo(function Transcript({
         </button>
       ) : null}
     </div>
+    </PendingAskContext.Provider>
   );
 });
 
@@ -2426,7 +2430,14 @@ export const Row = memo(function Row({
     case "error":
       return <ErrorCard item={item} enter={entering} />;
     case "notice":
-      return <div className={`msg notice${enterCls}`}>{item.text}</div>;
+      return (
+        <div className={`cc cc-note cc-info${enterCls}`}>
+          <div className="cc-title">
+            <CardIcon name="info" />
+            {item.text}
+          </div>
+        </div>
+      );
     case "task_notice":
       return entering ? (
         <div className="msg-enter">
@@ -2462,13 +2473,16 @@ function ErrorCard({
   const { t } = useT();
   const [open, setOpen] = useState(false);
   return (
-    <div className={enter ? "msg error msg-enter" : "msg error"}>
-      <div className="error-line">
-        <span className="error-text">{item.text}</span>
+    <div className={enter ? "cc cc-note cc-err msg-enter" : "cc cc-note cc-err"}>
+      <div className="cc-head">
+        <div className="cc-title">
+          <CardIcon name="warn" tone="danger" />
+          {item.text}
+        </div>
         {item.detail ? (
           <button
             type="button"
-            className="error-detail-toggle"
+            className="cc-side cc-toggle"
             // 只为开合，不把焦点吃过去：WKWebView 会把 focused button 滚进视野。
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOpen((v) => !v)}
@@ -2481,7 +2495,7 @@ function ErrorCard({
       </div>
       {item.detail ? (
         <SmoothFold open={open}>
-          <code className="error-detail">{item.detail}</code>
+          <CodeWell text={item.detail} />
         </SmoothFold>
       ) : null}
     </div>
@@ -2519,7 +2533,7 @@ const MARK_STAMP_OPTS: Intl.DateTimeFormatOptions = {
  *  占位始终在，hover 才可见。 */
 /**
  * 「构建」/「并行构建」按钮发出的那条消息（照 Cursor 的 Build 气泡）：
- * 用户侧一张卡，标签写按了哪个键，下面是构建的那份计划的标题。整张卡
+ * 用户侧一张卡，上面是构建的那份计划的标题，下面写按了哪个键。整张卡
  * 是打开计划面板的入口，和对话里的计划卡一致。
  */
 function BuildCard({ item }: { item: Extract<Item, { kind: "user" }> }) {
@@ -2528,19 +2542,15 @@ function BuildCard({ item }: { item: Extract<Item, { kind: "user" }> }) {
   return (
     <button
       type="button"
-      className="msg user build-card"
+      className="msg user cc-build"
       onClick={openPlanPanel}
       title={t("transcript.plan.open")}
     >
-      <span className="build-card-icon" aria-hidden>
-        <PlanModeIcon />
+      <span className="cc-title">
+        <CardIcon name="plan" tone="warn" />
+        {item.planName ?? t("transcript.plan.untitled")}
       </span>
-      <span className="build-card-main">
-        <span className="build-card-badge">
-          {parallel ? t("composer.build.parallel") : t("composer.build")}
-        </span>
-        <span className="build-card-title">{item.planName ?? t("transcript.plan.untitled")}</span>
-      </span>
+      <span className="cc-meta">{parallel ? t("composer.build.parallel") : t("composer.build")}</span>
     </button>
   );
 }

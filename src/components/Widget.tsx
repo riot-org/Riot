@@ -37,6 +37,7 @@ import { type OpenOptions, type PickedFile, openOptions } from "../lib/appFiles"
 import { type Consent, consentOf, decideHost, hostOf, isPrivateHost, useWidgetFetchConsent } from "../lib/widgetFetch";
 import { emitWidgetPrompt } from "../lib/widgetPrompt";
 import { type Theme, useTheme } from "../theme";
+import { CardFoot } from "./Card";
 
 export type WidgetKind = "html" | "svg";
 
@@ -688,41 +689,61 @@ export function WidgetFrame({
         style={fill ? undefined : { height }}
       />
       {asking.length && !hidden && !app ? (
-        <div className="widget-consent" role="alertdialog">
-          <span className="widget-consent-text">
-            {t("transcript.widget.fetchAsk", { host: asking[0] ?? "" })}
-          </span>
-          <button type="button" className="run-btn" onClick={() => allowHost(asking[0] ?? "", false)}>
-            {t("transcript.widget.fetchDeny")}
-          </button>
-          <button type="button" className="run-btn primary" onClick={() => allowHost(asking[0] ?? "", true)}>
-            {t("transcript.widget.fetchAllow")}
-          </button>
-        </div>
+        <CardFoot
+          icon="info"
+          boxed
+          label={t("transcript.widget.fetchAsk", { host: asking[0] ?? "" })}
+          actions={
+            <>
+              <button type="button" className="run-btn" onClick={() => allowHost(asking[0] ?? "", false)}>
+                {t("transcript.widget.fetchDeny")}
+              </button>
+              <button type="button" className="run-btn primary" onClick={() => allowHost(asking[0] ?? "", true)}>
+                {t("transcript.widget.fetchAllow")}
+              </button>
+            </>
+          }
+        >
+          {t("transcript.widget.fetchAsk", { host: asking[0] ?? "" })}
+        </CardFoot>
       ) : null}
       {redirectAsk.length && !hidden && app ? (
-        <div className="widget-consent" role="alertdialog">
-          <span className="widget-consent-text">
-            {t("transcript.widget.appRedirectAsk", { host: redirectAsk[0] ?? "" })}
-          </span>
-          <button type="button" className="run-btn" onClick={() => answerRedirect(redirectAsk[0] ?? "", false)}>
-            {t("transcript.widget.fetchDeny")}
-          </button>
-          <button type="button" className="run-btn primary" onClick={() => answerRedirect(redirectAsk[0] ?? "", true)}>
-            {t("transcript.widget.fetchAllow")}
-          </button>
-        </div>
+        <CardFoot
+          icon="info"
+          boxed
+          label={t("transcript.widget.appRedirectAsk", { host: redirectAsk[0] ?? "" })}
+          actions={
+            <>
+              <button type="button" className="run-btn" onClick={() => answerRedirect(redirectAsk[0] ?? "", false)}>
+                {t("transcript.widget.fetchDeny")}
+              </button>
+              <button type="button" className="run-btn primary" onClick={() => answerRedirect(redirectAsk[0] ?? "", true)}>
+                {t("transcript.widget.fetchAllow")}
+              </button>
+            </>
+          }
+        >
+          {t("transcript.widget.appRedirectAsk", { host: redirectAsk[0] ?? "" })}
+        </CardFoot>
       ) : null}
       {picking && !hidden && app ? (
-        <div className="widget-consent" role="alertdialog">
-          <span className="widget-consent-text">{t("transcript.widget.filePick")}</span>
-          <button type="button" className="run-btn" onClick={() => finishPicking(false)}>
-            {t("common.cancel")}
-          </button>
-          <button type="button" className="run-btn primary" onClick={() => finishPicking(true)}>
-            {t("transcript.widget.fileChoose")}
-          </button>
-        </div>
+        <CardFoot
+          icon="info"
+          boxed
+          label={t("transcript.widget.filePick")}
+          actions={
+            <>
+              <button type="button" className="run-btn" onClick={() => finishPicking(false)}>
+                {t("common.cancel")}
+              </button>
+              <button type="button" className="run-btn primary" onClick={() => finishPicking(true)}>
+                {t("transcript.widget.fileChoose")}
+              </button>
+            </>
+          }
+        >
+          {t("transcript.widget.filePick")}
+        </CardFoot>
       ) : null}
       {error && !app?.onError ? <div className="widget-error">{t("transcript.widget.error", { message: error })}</div> : null}
     </div>

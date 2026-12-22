@@ -10,10 +10,18 @@
  * 改一边必须改另一边。
  */
 
-const CAPTURED_RE = /已存为 \$\{env:([A-Za-z_][A-Za-z0-9_]*)\}（会话内临时保存/;
+const CAPTURED_RE = /已存为 \$\{env:([A-Za-z_][A-Za-z0-9_]*)\}（会话内临时保存/g;
 
-/** 结果里存下的名字。不是取值结果时返回 null。 */
-export function capturedSecretName(result: string | undefined): string | null {
-  if (!result) return null;
-  return CAPTURED_RE.exec(result)?.[1] ?? null;
+/**
+ * 结果里存下的名字，按出现顺序、去重。一条命令可以一次存多个
+ * （Bash 的 capture_stdout_json），每个一段「已存为 …」。不是取值结果时是空数组。
+ */
+export function capturedSecretNames(result: string | undefined): string[] {
+  if (!result) return [];
+  const names: string[] = [];
+  for (const m of result.matchAll(CAPTURED_RE)) {
+    const name = m[1];
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
 }

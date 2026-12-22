@@ -364,6 +364,19 @@ export function ModeMenu({
   );
 }
 
+/** 切到「全部放行」前的确认。顶栏下拉和手机上的会话菜单共用。 */
+export function unattendedConfirm(
+  t: ReturnType<typeof useT>["t"],
+  action: () => void,
+): ConfirmRequest {
+  return {
+    title: t("composer.perm.unattended.confirm.title"),
+    body: t("composer.perm.unattended.confirm.body"),
+    confirmLabel: t("composer.perm.unattended.confirm.ok"),
+    action,
+  };
+}
+
 /**
  * 顶栏里跟在会话标题后面的权限下拉：既是状态也是唯一的切换入口。
  *
@@ -391,12 +404,7 @@ export function PermissionMenu({
     setOpen(false);
     if (m === mode) return;
     if (m === "unattended") {
-      setConfirm({
-        title: t("composer.perm.unattended.confirm.title"),
-        body: t("composer.perm.unattended.confirm.body"),
-        confirmLabel: t("composer.perm.unattended.confirm.ok"),
-        action: () => onChange(m),
-      });
+      setConfirm(unattendedConfirm(t, () => onChange(m)));
       return;
     }
     onChange(m);

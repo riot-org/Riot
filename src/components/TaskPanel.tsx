@@ -2,8 +2,9 @@ import { memo, useState } from "react";
 
 import { type BackgroundTaskStatus, type BackgroundTaskView, renderUiText } from "../bridge";
 import type { Item } from "../hooks/useSession";
-import { type MessageKey, t, useT } from "../i18n";
+import { t, useT } from "../i18n";
 import { openSubagent } from "../lib/subagentLink";
+import { StatusIcon } from "./Card";
 import { Chevron } from "./Chevron";
 import type { TraySection } from "./composer/StatusTray";
 import { MultitaskIcon, StopIcon } from "./icons";
@@ -43,20 +44,6 @@ export function kindLabel(kind: string): string {
   }
 }
 
-/** 通知卡标题："后台任务 + 结束态"，各语言按整句翻。 */
-function noticeLabelKey(s: BackgroundTaskStatus): MessageKey {
-  switch (s) {
-    case "running":
-      return "transcript.taskNotice.running";
-    case "completed":
-      return "transcript.taskNotice.completed";
-    case "failed":
-      return "transcript.taskNotice.failed";
-    case "cancelled":
-      return "transcript.taskNotice.cancelled";
-  }
-}
-
 /**
  * 后台子 agent 的完成通知卡片。
  *
@@ -69,48 +56,49 @@ export const TaskNoticeCard = memo(function TaskNoticeCard({ item }: { item: Not
   const { t } = useT();
   const [open, setOpen] = useState(item.status === "failed");
   return (
-    <div className={`task-notice task-notice-${item.status}`}>
+    <div className="cc cc-link cc-notice">
       <button
         type="button"
-        className="task-notice-head"
+        className="cc-head"
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        title={item.title}
       >
-        <Chevron open={open} />
-        <span className={`task-notice-icon task-notice-icon-${item.status}`} aria-hidden>
-          {item.status === "completed" ? "✓" : item.status === "cancelled" ? "◦" : "✕"}
-        </span>
-        <span className="task-notice-label">{t(noticeLabelKey(item.status))}</span>
-        <span className="task-notice-title">
+        <span className="cc-title cc-clamp1">
+          <StatusIcon status={item.status === "completed" ? "ok" : item.status === "cancelled" ? "stopped" : "error"} />
           {item.title}
         </span>
-        {/* 点 id 打开那个子 agent 的完整会话（不是展开汇报）。span 而不是
-            button：外层已经是 button，button 套 button 是非法 HTML。
-            后台命令没有会话，输出就在展开的正文里。 */}
-        {item.taskKind === "shell" ? null : (
-          <span
-            className="task-notice-id task-link"
-            role="link"
-            tabIndex={0}
-            title={t("transcript.task.openSession")}
-            onClick={(e) => {
-              e.stopPropagation();
-              openSubagent(item.agentId, item.title);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
+        <span className="cc-side">
+          {statusLabel(item.status)}
+          {/* 打开那个子 agent 的完整会话（不是展开汇报）。span 而不是
+              button：外层已经是 button，button 套 button 是非法 HTML。
+              后台命令没有会话，输出就在展开的正文里。 */}
+          {item.taskKind === "shell" ? null : (
+            <span
+              className="cc-session-link"
+              role="link"
+              tabIndex={0}
+              title={t("transcript.task.openSession")}
+              onClick={(e) => {
                 e.stopPropagation();
                 openSubagent(item.agentId, item.title);
-              }
-            }}
-          >
-            {t("transcript.taskNotice.view")}
-          </span>
-        )}
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.stopPropagation();
+                  openSubagent(item.agentId, item.title);
+                }
+              }}
+            >
+              {t("transcript.taskNotice.view")}
+            </span>
+          )}
+          <Chevron open={open} />
+        </span>
       </button>
       <SmoothFold open={open}>
-        <div className="task-notice-body">
+        <div className="cc-fold-body">
           <Markdown text={item.text} breaks />
         </div>
       </SmoothFold>
