@@ -2,7 +2,7 @@ import { micromark } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { describe, expect, it } from "vitest";
 
-import { splitMarkdownBlocks } from "./mdBlocks";
+import { splitListRuns, splitMarkdownBlocks } from "./mdBlocks";
 
 const html = (md: string) =>
   micromark(md, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
@@ -32,13 +32,30 @@ describe("splitMarkdownBlocks", () => {
     }
   });
 
-  it("splits plain paragraphs but never in front of a list item", () => {
-    // 列表项前面不切（可能是松散列表的下一项），宁可尾块大一点。
-    expect(splitMarkdownBlocks("a\n\nb\n\n- x\n\n- y")).toEqual(["a\n", "b\n\n- x\n\n- y"]);
+  it("splits plain paragraphs but never between list items", () => {
+    // 已经在列表里时，列表项前面不切：可能是同一个松散列表的下一项。
+    expect(splitMarkdownBlocks("a\n\nb\n\n- x\n\n- y")).toEqual(["a\n", "b\n", "- x\n\n- y"]);
     expect(splitMarkdownBlocks("- x\n\nafter")).toEqual(["- x\n", "after"]);
   });
 
   it("does not split when reference definitions are present", () => {
     expect(splitMarkdownBlocks("[a][1]\n\n[1]: http://x")).toHaveLength(1);
+  });
+});
+
+describe("splitListRuns", () => {
+  it("cuts a loose list per blank-separated item so earlier items stay memoized", () => {
+    expect(splitListRuns("3. a\n\n   more\n\n4. b\n5. c")).toEqual([
+      { kind: "list", ordered: true, start: 3, segs: ["3. a\n\n   more\n", "4. b\n5. c"] },
+    ]);
+  });
+
+  it("starts a new list when the marker type changes", () => {
+    expect(splitListRuns("1. a\n- x\n- y\n\n2. b")?.map((r) => r.kind === "list" && r.start)).toEqual([1, 1, 2]);
+  });
+
+  it("returns null for anything that does not start with a list", () => {
+    expect(splitListRuns("para\n- a")).toBeNull();
+    expect(splitListRuns("- - -")).toBeNull();
   });
 });

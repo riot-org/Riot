@@ -638,6 +638,8 @@ mod tests {
         sh(&top, &["init", "-q"]);
         sh(&top, &["config", "user.email", "t@t"]);
         sh(&top, &["config", "user.name", "t"]);
+        // Windows 版 git 默认开着 core.autocrlf，切分支检出来的文件会变成 CRLF。
+        sh(&top, &["config", "core.autocrlf", "false"]);
         std::fs::write(top.join("app/a.txt"), "a\n").unwrap();
         std::fs::write(top.join("app/gone.txt"), "g\n").unwrap();
         std::fs::write(top.join("old.txt"), "o\n").unwrap();

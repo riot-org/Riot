@@ -19,7 +19,7 @@ import { useTimedFlag } from "../hooks/useTimedFlag";
 import { t, useT } from "../i18n";
 import { openSession, sessionIdFromHref } from "../lib/sessionLink";
 import { AGENT_LINK_SCHEME, openSubagent } from "../lib/subagentLink";
-import { splitMarkdownBlocks } from "../lib/mdBlocks";
+import { splitListRuns, splitMarkdownBlocks } from "../lib/mdBlocks";
 import { mayHaveMath, useMathPlugins } from "../lib/mathPlugins";
 import { normalizeMath } from "../lib/mathText";
 import { findBareLocalUrls, isLocalDevUrl, localUrlOfCode } from "../lib/localUrl";
@@ -133,6 +133,8 @@ type MdNode = {
   value?: string;
   lang?: string | null;
   url?: string;
+  /** 列表节点：项之间有空行（松散列表）。 */
+  spread?: boolean | null;
   position?: { start?: { offset?: number }; end?: { offset?: number } };
   data?: { hProperties?: Record<string, string> };
   children?: MdNode[];
@@ -469,7 +471,7 @@ export const Markdown = memo(function Markdown({
         // key 用下标：块只会在末尾长出来，前面的块下标不变、实例不换，
         // DOM 原地复用，淡入不会重播。
         splitMarkdownBlocks(text).map((block, i) => (
-          <MdChunk key={i} text={block} breaks={breaks} />
+          <MdBlock key={i} text={block} breaks={breaks} />
         ))
       ) : (
         <MdChunk text={text} breaks={breaks} />
@@ -511,26 +513,76 @@ const REHYPE_PLUGINS: NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlu
 ];
 const MD_COMPONENTS = { pre: CodeBlock, a: MdLink, img: MdImage, table: MdTable };
 
+/** 列表切成几截渲染时，每一截都是片段：只要里面的 `<li>`，外壳由 MdBlock 画。 */
+function rehypeUnwrapList() {
+  return (tree: { children: { type: string; tagName?: string; children?: unknown[] }[] }) => {
+    tree.children = tree.children.flatMap((n) =>
+      n.type === "element" && (n.tagName === "ul" || n.tagName === "ol")
+        ? ((n.children ?? []) as typeof tree.children)
+        : [n],
+    );
+  };
+}
+
+/** 单独一截看不出自己属于松散列表（空行在两截之间），在这里补上。 */
+function remarkLooseList() {
+  return (tree: MdNode) => {
+    for (const n of tree.children ?? []) if (n.type === "list") n.spread = true;
+  };
+}
+
+/** 正在流的一个顶层块。列表再按项切开，只重 parse 正在长的那一项。 */
+const MdBlock = memo(function MdBlock({ text, breaks }: { text: string; breaks: boolean }) {
+  const runs = splitListRuns(text);
+  if (!runs) return <MdChunk text={text} breaks={breaks} />;
+  return runs.map((run, i) => {
+    if (run.kind === "text") return <MdChunk key={i} text={run.text} breaks={breaks} />;
+    const Tag = run.ordered ? "ol" : "ul";
+    const item = run.segs.length > 1 ? "loose" : "auto";
+    return (
+      <Tag key={i} {...(run.ordered && run.start !== 1 ? { start: run.start } : {})}>
+        {run.segs.map((seg, j) => (
+          <MdChunk key={j} text={seg} breaks={breaks} item={item} />
+        ))}
+      </Tag>
+    );
+  });
+});
+
 /**
  * 一段 Markdown 的解析结果，不带外层容器。react-markdown 渲染出来的是
  * 片段，所以切成几块之后各块的顶层元素仍然直接挂在 `.md` 下 ——
  * `.md > *` 的那些样式（首尾外边距、淡入）不受切分影响。
  */
-const MdChunk = memo(function MdChunk({ text, breaks }: { text: string; breaks: boolean }) {
+const MdChunk = memo(function MdChunk({
+  text,
+  breaks,
+  item,
+}: {
+  text: string;
+  breaks: boolean;
+  /** 这段是列表的一截，只渲染出 `<li>`。`loose`：所在的列表是松散的。 */
+  item?: "auto" | "loose";
+}) {
   // 公式：这段里有记号才去要 KaTeX（按需加载，见 lib/mathPlugins）。插件
   // 还没到时先按原文显示，不提前改写 —— 改写后的 `$$x$$` 原样露出来更难看。
   const math = useMathPlugins(mayHaveMath(text));
   const remarkPlugins = breaks ? REMARK_PLUGINS_BREAKS : REMARK_PLUGINS;
   const plugins = useMemo(
-    () =>
-      math
-        ? {
-            remark: [...remarkPlugins, ...math.remark],
-            // KaTeX 排在高亮前面：公式节点先被换掉，高亮不会拿它当代码。
-            rehype: [...math.rehype, ...REHYPE_PLUGINS],
-          }
-        : { remark: remarkPlugins, rehype: REHYPE_PLUGINS },
-    [math, remarkPlugins],
+    () => ({
+      remark: [
+        ...remarkPlugins,
+        ...(math ? math.remark : []),
+        ...(item === "loose" ? [remarkLooseList] : []),
+      ],
+      // KaTeX 排在高亮前面：公式节点先被换掉，高亮不会拿它当代码。
+      rehype: [
+        ...(math ? math.rehype : []),
+        ...REHYPE_PLUGINS,
+        ...(item ? [rehypeUnwrapList] : []),
+      ],
+    }),
+    [math, remarkPlugins, item],
   );
   return (
     <ReactMarkdown

@@ -4,7 +4,7 @@ import { type BackgroundTaskStatus, type BackgroundTaskView, renderUiText } from
 import type { Item } from "../hooks/useSession";
 import { t, useT } from "../i18n";
 import { openSubagent } from "../lib/subagentLink";
-import { StatusIcon } from "./Card";
+import { CardGlyph, StatusIcon } from "./Card";
 import { Chevron } from "./Chevron";
 import type { TraySection } from "./composer/StatusTray";
 import { MultitaskIcon, StopIcon } from "./icons";
@@ -195,7 +195,7 @@ function TaskRow({
         className={task.status === "running" ? "task-dot tool-icon-spin" : "task-dot"}
         aria-hidden
       >
-        {task.status === "running" ? "◐" : task.status === "completed" ? "✓" : "✕"}
+        {task.status === "running" ? <CardGlyph name="running" size={12} /> : task.status === "completed" ? "✓" : "✕"}
       </span>
       <span className="task-kind">{kindLabel(task.kind)}</span>
       {/* 后台命令没有会话可点开：标题只是标题，活动列显示命令本身。 */}

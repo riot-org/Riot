@@ -5,6 +5,7 @@ import { t, tn, useT } from "../i18n";
 import { type LiveTextStore, useLiveText } from "../lib/liveText";
 import { appDirOfIndex } from "../lib/appsBus";
 import { PLAN_TOOL } from "../lib/plan";
+import { CardGlyph } from "./Card";
 import { Chevron } from "./Chevron";
 import { Markdown } from "./Markdown";
 import { SmoothFold } from "./SmoothFold";
@@ -424,7 +425,7 @@ export const ProcessGroup = memo(
           >
             {live ? (
               <span className="fold-live-icon" aria-hidden>
-                ◐
+                <CardGlyph name="running" size={12} />
               </span>
             ) : null}
             {act ? (

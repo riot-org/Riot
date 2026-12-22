@@ -4,6 +4,7 @@ import { type BackgroundTaskView, type TaskHistory, taskCancel, taskHistory } fr
 import { type Item, messagesToItems } from "../hooks/useSession";
 import { useT } from "../i18n";
 import { SubagentsContext } from "../lib/subagentLink";
+import { CardGlyph } from "./Card";
 import { StopIcon } from "./icons";
 import { groupBlocks, ProcessGroup } from "./ProcessFold";
 import { kindLabel, statusLabel } from "./TaskPanel";
@@ -147,7 +148,7 @@ function SubagentHeader({
   return (
     <div className={`subagent-head subagent-head-${task.status}`}>
       <span className={running ? "task-dot tool-icon-spin" : "task-dot"} aria-hidden>
-        {running ? "◐" : task.status === "completed" ? "✓" : "✕"}
+        {running ? <CardGlyph name="running" size={14} /> : task.status === "completed" ? "✓" : "✕"}
       </span>
       <div className="subagent-head-main">
         <div className="subagent-head-title">

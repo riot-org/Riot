@@ -4167,9 +4167,14 @@ html[data-host='web'] body {
   color: var(--warn);
 }
 
-/* 运行中转起来 —— 跑几分钟的 build，静止的圈和卡死没法区分。 */
+/* 运行中转起来 —— 跑几分钟的 build，静止的圈和卡死没法区分。
+
+   `[约束]` 转的盒子必须和图标一样大：里面放 SVG、用 grid 居中。
+   inline-block 会让 SVG 坐在文字基线上、偏出盒子；拿「◐」这类文字来转，
+   字形在字框里本来就不居中 —— 两种都会绕着圈晃。 */
 .tool-icon-spin {
-  display: inline-block;
+  display: inline-grid;
+  place-items: center;
   animation: tool-spin 1.1s linear infinite;
 }
 
@@ -11036,7 +11041,11 @@ button.field-slider-state:hover {
  *
  * 全靠 React 的 DOM 复用定义"新"，一行 JS 都不用写：往末尾段落追加
  * 文字不会换掉它的 DOM 节点，动画不重播；真正新增的块才是新节点，
- * 才从 opacity:0 起步。`forwards` 让播完的块停在 1 上。
+ * 才从 opacity:0 起步。
+ *
+ * `[约束]` 不能写 `forwards`：动画播完还一直算"生效中"，浏览器每帧都要
+ * 给每个块重算一遍样式。长思考里上千个节点，WebKit 实测每帧多花 6ms。
+ * 起点写在 from 里，播完就彻底撤掉。
  *
  * 已知的小瑕疵：块类型在解析中途变身时（`- ` 从段落变成列表、表格
  * 补上分隔行、`===` 把上一行变成标题）旧节点被换掉，会再淡一次。
@@ -11048,28 +11057,25 @@ button.field-slider-state:hover {
  * 落地、⌘F 全量水合都会让整屏重播一遍。
  */
 @keyframes md-fade-in {
-  to {
-    opacity: 1;
+  from {
+    opacity: 0;
   }
 }
 
 .md[data-md-animated] > *,
 .md[data-md-animated] :is(li, tr) {
-  opacity: 0;
-  animation: md-fade-in var(--dur-2) var(--ease-fade) forwards;
+  animation: md-fade-in var(--dur-2) var(--ease-fade);
 }
 
 /* 列表和表格的**容器**不淡，交给行。两层叠着淡会把行先压暗一拍；
    而且容器只创建一次，之后追加的行才是该动的那个。 */
 .md[data-md-animated] > :is(ul, ol, table) {
-  opacity: 1;
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .md[data-md-animated] > *,
   .md[data-md-animated] :is(li, tr) {
-    opacity: 1;
     animation: none;
   }
 }
@@ -12727,16 +12733,17 @@ button.fold-head:hover,
 }
 
 /* 直播态（组尾还在跑）：组头就是这段过程的"现在"，字色升到 dim、
-   ◐ 转圈 —— 头部恒为一行，步骤完成只换字不增删行，生成期不再弹跳。 */
+   图标转圈 —— 头部恒为一行，步骤完成只换字不增删行，生成期不再弹跳。 */
 .fold-block.live .fold-head {
   color: var(--text-dim);
 }
 
 /* 转圈节奏复用工具卡的 —— 静止的过程头和卡死没法区分。 */
 .fold-live-icon {
-  font-family: var(--mono);
   color: var(--warn);
-  display: inline-block;
+  /* 盒子要和 SVG 一样大才转得正，理由见 .tool-icon-spin。 */
+  display: inline-grid;
+  place-items: center;
   flex: none;
   animation: tool-spin 1.1s linear infinite;
 }
