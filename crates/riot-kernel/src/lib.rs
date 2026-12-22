@@ -451,6 +451,25 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
         Req::SessionChanges { session_id } => RpcResponse::Changes {
             changes: manager.changes(session_id.as_str()).await,
         },
+        Req::SessionTurnChanges {
+            session_id,
+            message_id,
+        } => RpcResponse::TurnChanges {
+            turns: manager
+                .turn_changes(session_id.as_str(), message_id.as_deref())
+                .await,
+        },
+        Req::SessionUndoTurn {
+            session_id,
+            message_id,
+            redo,
+        } => match manager
+            .undo_turn(session_id.as_str(), &message_id, redo)
+            .await
+        {
+            Ok(()) => RpcResponse::Ok,
+            Err(error) => RpcResponse::Error { error },
+        },
         Req::SessionGitChanges { session_id, base } => RpcResponse::GitChanges {
             git: manager
                 .git_changes(session_id.as_str(), base.as_deref())

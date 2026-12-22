@@ -60,6 +60,7 @@ export default {
   "common.chars": "{count} characters",
   "common.durSec": "{s}s",
   "common.durMinSec": "{m}m {s}s",
+  "common.durHourMinSec": "{h}h {m}m {s}s",
   "common.chars#one": "{count} character",
   "common.lines": "{count} lines",
   "common.lines#one": "{count} line",

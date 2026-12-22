@@ -124,6 +124,39 @@ describe("applyHistorySnap", () => {
     expect(out.streaming).toBe("more");
   });
 
+  describe("空闲、历史里有没结果的调用", () => {
+    const ask = (tool_use_id: string) =>
+      ({ request_id: `r-${tool_use_id}`, detail: { tool_use_id } }) as HistorySnap["pendingAsks"][number];
+    const call = (id: string, ...tools: string[]): Message => ({
+      role: "assistant",
+      id,
+      content: tools.map((t) => ({ type: "tool_use", id: t, name: "Bash", input: {} })),
+    });
+    const statuses = (pendingAsks: HistorySnap["pendingAsks"]) => {
+      const messages = [call("a1", "cut"), call("a2", "asked", "sibling")];
+      const out = applyHistorySnap(state(), snap({ messages, pendingAsks }));
+      return out.items.map((it) => [it.id, it.kind === "tool" && it.status]);
+    };
+
+    it("在等用户答的那一批保持 running，更早中断的仍是失败", () => {
+      expect(statuses([ask("asked")])).toEqual([
+        ["cut", "error"],
+        ["asked", "running"],
+        ["sibling", "running"],
+      ]);
+    });
+
+    it("没有询问、或询问来自子 agent 时都算中断", () => {
+      const allFailed = [
+        ["cut", "error"],
+        ["asked", "error"],
+        ["sibling", "error"],
+      ];
+      expect(statuses([])).toEqual(allFailed);
+      expect(statuses([ask("subagent-call")])).toEqual(allFailed);
+    });
+  });
+
   it("keeps the reconnect status only while the host is still busy", () => {
     const s = state({ busy: true, reconnect: { attempt: 1, max: 10 } });
     expect(applyHistorySnap(s, snap({ busy: true })).reconnect).toEqual({ attempt: 1, max: 10 });

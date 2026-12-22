@@ -5,11 +5,14 @@
 //!
 //! 目录：`sessions/<id>.checkpoints/`
 //! - `<userMsgId>.json`：这条提问发出时、工具还没跑的磁盘切片
+//! - `<userMsgId>.end.json`：这条提问引出的那一轮跑完时的磁盘。和上面那份
+//!   一比就是这一轮的净改动（见 [`turn_changes`]）。老会话没有
 //! - `head.json`：最近一轮结束后的磁盘（脏检查用）
 //! - `redo.json`：Restore 栈（每次回退压一层现场；前进弹一层）。
 //!   连续回退再前进，更早那次回退还能再前进。
 //!   `[不变量]` 文件存在 ⇔ 栈非空。`redo_available` 只看存在性，不解析 ——
 //!   每次切回会话都要问一遍。
+//! - `undo-notes`：用户撤销了哪几轮、还没告诉模型的（见 [`UndoNote`]）
 //! - `blobs/<sha256>`：文件正文，内容寻址。
 //!
 //! # 为什么内容寻址
@@ -32,10 +35,12 @@
 
 #![allow(clippy::disallowed_methods)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use riot_protocol::changes::{RestorePreview, RestoreResult, RestoreSkip};
+use riot_protocol::changes::{
+    ChangeStatus, FileChange, RestorePreview, RestoreResult, RestoreSkip, TurnChanges, TurnUndo,
+};
 use riot_protocol::message::Message;
 use riot_protocol::tool::FileStateCache;
 use serde::{Deserialize, Serialize};
@@ -79,6 +84,10 @@ pub struct SnapFile {
 pub struct FileSnapshot {
     #[serde(default)]
     pub files: Vec<SnapFile>,
+    /// 只用在 `<id>.end.json` 上：用户在改动卡上撤销了这一轮（见 [`undo_turn`]）。
+    /// 记在这里而不单独存，终点作废、分叉复制时它跟着走。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
 }
 
 /// 基线表里的一项：v0 正文也走 blob。`None` = 会话开始时文件不存在。
@@ -151,7 +160,10 @@ impl FileSnapshot {
             })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        FileSnapshot { files }
+        FileSnapshot {
+            files,
+            undone: self.undone,
+        }
     }
 
     fn blob_hashes(&self) -> impl Iterator<Item = &str> {
@@ -164,6 +176,13 @@ impl FileSnapshot {
 
 pub fn slice_path(dir: &Path, user_msg_id: &str) -> PathBuf {
     dir.join(format!("{}.json", sanitize_id(user_msg_id)))
+}
+
+/// 消息 id 里不会有点（见 [`sanitize_id`]），`.end` 不会和别的提问撞名。
+const END_SUFFIX: &str = ".end";
+
+pub fn end_path(dir: &Path, user_msg_id: &str) -> PathBuf {
+    dir.join(format!("{}{END_SUFFIX}.json", sanitize_id(user_msg_id)))
 }
 
 pub fn head_path(dir: &Path) -> PathBuf {
@@ -411,11 +430,19 @@ pub fn clear_redo(dir: &Path) {
 /// 删掉一条提问的切片。提问被撤回（模型没开口就停）时用：消息不在了，
 /// 切片留着只是孤儿。它引用的 blob 留给下一次 [`gc`]。
 pub fn remove_slice(dir: &Path, user_msg_id: &str) {
-    let path = slice_path(dir, user_msg_id);
-    if let Err(e) = std::fs::remove_file(&path)
+    remove_json(&slice_path(dir, user_msg_id));
+    remove_end(dir, user_msg_id);
+}
+
+pub fn remove_end(dir: &Path, user_msg_id: &str) {
+    remove_json(&end_path(dir, user_msg_id));
+}
+
+fn remove_json(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(error = %e, path = %path.display(), "撤回的提问切片没删掉");
+        tracing::warn!(error = %e, path = %path.display(), "作废的切片没删掉");
     }
 }
 
@@ -432,7 +459,7 @@ pub fn list_ids(dir: &Path) -> Vec<String> {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        if stem == "head" || stem == "redo" || stem == "_" {
+        if stem == "head" || stem == "redo" || stem == "_" || stem.ends_with(END_SUFFIX) {
             continue;
         }
         out.push(stem.to_owned());
@@ -458,27 +485,39 @@ pub fn copy_slices(
 ) -> usize {
     let mut copied = 0usize;
     for id in ids {
-        let Some(snap) = load_snapshot(&slice_path(src, id)) else {
-            continue;
-        };
-        let snap = snap.relocated(|p| Some(map(p)));
-        let mut ok = true;
-        for hash in snap.blob_hashes() {
-            if let Err(e) = link_blob(src, dst, hash) {
-                tracing::warn!(error = %e, id = %id, "分叉时切片的 blob 没带过去，这条不复制");
-                ok = false;
-                break;
-            }
-        }
-        if !ok {
-            continue;
-        }
-        match save_snapshot(&slice_path(dst, id), &snap) {
-            Ok(()) => copied += 1,
-            Err(e) => tracing::warn!(error = %e, id = %id, "分叉时切片没写上"),
+        if copy_snapshot(src, dst, &slice_path(src, id), &slice_path(dst, id), &map) {
+            copied += 1;
+            // 终点跟着走，新会话里那几轮的改动卡才还在。没有（老会话）就算了。
+            copy_snapshot(src, dst, &end_path(src, id), &end_path(dst, id), &map);
         }
     }
     copied
+}
+
+fn copy_snapshot(
+    src: &Path,
+    dst: &Path,
+    from: &Path,
+    to: &Path,
+    map: impl Fn(&Path) -> PathBuf,
+) -> bool {
+    let Some(snap) = load_snapshot(from) else {
+        return false;
+    };
+    let snap = snap.relocated(|p| Some(map(p)));
+    for hash in snap.blob_hashes() {
+        if let Err(e) = link_blob(src, dst, hash) {
+            tracing::warn!(error = %e, path = %from.display(), "分叉时切片的 blob 没带过去，这条不复制");
+            return false;
+        }
+    }
+    match save_snapshot(to, &snap) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, path = %to.display(), "分叉时切片没写上");
+            false
+        }
+    }
 }
 
 fn link_blob(src: &Path, dst: &Path, hash: &str) -> std::io::Result<()> {
@@ -524,6 +563,368 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     }
 }
 
+// ── 每轮的净改动 ───────────────────────────────────────────────
+
+/// 算过的行数：(改前哈希, 改后哈希) → (加, 减)。轮次跑完就不再变，而界面
+/// 每轮结束都重取一遍全部轮 —— 不记的话，长会话每次都要把所有历史改动
+/// 重新逐行比一遍。
+pub type StatMemo = std::sync::Mutex<HashMap<(String, String), (usize, usize)>>;
+
+/// 一轮的起点：有切片的提问，以及同一轮里后来注入的插话（没有切片）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnRef {
+    pub prompt: String,
+    pub follow_ups: Vec<String>,
+}
+
+/// 各轮的净改动。`turns` 按对话顺序。
+///
+/// 起点是提问的切片；切片里没有的文件是这一轮才第一次动的，起点取会话
+/// 基线 v0（正是第一次动它之前的内容）。
+///
+/// 终点取 `<id>.end.json`。老会话没有，退回下一条提问的切片；最后一轮
+/// 退回 head，但只在 head 比切片新时 —— 旧的 head 是上一轮的，这一轮还在
+/// 跑或者中途崩了，说不清就不给。
+///
+/// `only` 只算那一轮并带逐行差异；否则全部轮，`hunks` 一律为空。
+pub fn turn_changes(
+    dir: &Path,
+    root: &Path,
+    turns: &[TurnRef],
+    baselines: &HashMap<PathBuf, Option<String>>,
+    only: Option<&str>,
+    memo: &StatMemo,
+) -> Vec<TurnChanges> {
+    let mut out = Vec::new();
+    for (i, turn) in turns.iter().enumerate() {
+        let id = &turn.prompt;
+        if only.is_some_and(|o| o != id) {
+            continue;
+        }
+        let start_path = slice_path(dir, id);
+        let Some(start) = load_snapshot(&start_path) else {
+            continue;
+        };
+        let end = load_snapshot(&end_path(dir, id)).or_else(|| match turns.get(i + 1) {
+            Some(next) => load_snapshot(&slice_path(dir, &next.prompt)),
+            None => {
+                let head = head_path(dir);
+                newer(&head, &start_path)
+                    .then(|| load_snapshot(&head))
+                    .flatten()
+            }
+        });
+        let Some(end) = end else { continue };
+        let files = moved(&start, &end, baselines);
+        let changes: Vec<FileChange> = files
+            .iter()
+            .filter_map(|f| file_change(dir, root, f, only.is_some(), memo))
+            .collect();
+        out.push(TurnChanges {
+            message_id: id.clone(),
+            follow_ups: turn.follow_ups.clone(),
+            undo: undo_state(&files, &end, end_path(dir, id).is_file()),
+            changes,
+        });
+    }
+    out
+}
+
+fn newer(a: &Path, b: &Path) -> bool {
+    let at = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    matches!((at(a), at(b)), (Some(x), Some(y)) if x >= y)
+}
+
+/// 一轮里状态变了的一个文件。
+pub struct Moved {
+    path: PathBuf,
+    before: FileEntry,
+    after: FileEntry,
+}
+
+/// 起点和终点之间变了的文件，按路径排。
+fn moved(
+    start: &FileSnapshot,
+    end: &FileSnapshot,
+    baselines: &HashMap<PathBuf, Option<String>>,
+) -> Vec<Moved> {
+    let mut out: Vec<Moved> = end
+        .files
+        .iter()
+        .filter_map(|f| {
+            let before = match start.get(&f.path) {
+                Some(e) => e.clone(),
+                None => match baselines.get(&f.path)? {
+                    None => FileEntry::Missing,
+                    Some(v0) => FileEntry::Text {
+                        content: v0.clone(),
+                    },
+                },
+            };
+            (!before.same_as(&f.entry)).then(|| Moved {
+                path: f.path.clone(),
+                before,
+                after: f.entry.clone(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+fn file_change(
+    dir: &Path,
+    root: &Path,
+    file: &Moved,
+    with_hunks: bool,
+    memo: &StatMemo,
+) -> Option<FileChange> {
+    let Moved {
+        path,
+        before,
+        after,
+    } = file;
+    let status = match (before, after) {
+        (FileEntry::Missing, _) => ChangeStatus::Created,
+        (_, FileEntry::Missing) => ChangeStatus::Deleted,
+        _ => ChangeStatus::Modified,
+    };
+    let bare = |added, removed| FileChange {
+        path: rel(root, path),
+        status,
+        added,
+        removed,
+        hunks: Vec::new(),
+        truncated: false,
+        renamed_from: None,
+        binary: false,
+    };
+    // 没存正文的（二进制、太大）只能说"动过"，给不出行。读不到的那种连
+    // 动没动都不知道，不列。
+    for e in [before, after] {
+        if let FileEntry::Skipped { reason } = e {
+            return match reason.as_str() {
+                "binary" => Some(FileChange {
+                    binary: true,
+                    ..bare(0, 0)
+                }),
+                "too_large" => Some(FileChange {
+                    truncated: true,
+                    ..bare(0, 0)
+                }),
+                _ => None,
+            };
+        }
+    }
+    let key = (
+        before.hash().unwrap_or_default(),
+        after.hash().unwrap_or_default(),
+    );
+    if !with_hunks {
+        let hit = memo
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied();
+        if let Some((added, removed)) = hit {
+            return Some(bare(added, removed));
+        }
+    }
+    let read = |e: &FileEntry| match content_of(dir, e) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "切片正文读不到，这个文件不列进改动");
+            None
+        }
+    };
+    let (b, a) = (read(before)?, read(after)?);
+    let mut change = crate::changes::diff_one(root, path, b.as_deref(), a.as_deref())?;
+    memo.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, (change.added, change.removed));
+    if !with_hunks {
+        change.hunks = Vec::new();
+        change.truncated = false;
+    }
+    Some(change)
+}
+
+// ── 撤销一轮 ───────────────────────────────────────────────────
+
+/// 这一轮能不能撤销、撤没撤。
+///
+/// 没有自己的终点（老会话）不给撤：那时的终点是拿别的切片凑的，可能混着
+/// 用户手改的内容，撤销会连它一起抹掉。没存正文的（二进制、太大）写不回来，
+/// 有一个就整轮不给 —— 撤一半比不能撤更难收拾。
+///
+/// 记着撤过、盘上却又全是终点的样子 = 之后的「回退」把它带回来了，不算撤过。
+fn undo_state(files: &[Moved], end: &FileSnapshot, own_end: bool) -> TurnUndo {
+    let skipped = |e: &FileEntry| matches!(e, FileEntry::Skipped { .. });
+    if !own_end
+        || files.is_empty()
+        || files
+            .iter()
+            .any(|f| skipped(&f.before) || skipped(&f.after))
+    {
+        return TurnUndo::Unavailable;
+    }
+    if end.undone
+        && !files
+            .iter()
+            .all(|f| f.after.same_as(&read_entry_blocking(&f.path)))
+    {
+        TurnUndo::Undone
+    } else {
+        TurnUndo::Ready
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum UndoError {
+    /// 没有这一轮的终点，或有文件没存正文。
+    Unavailable,
+    /// 这些文件后来又变了，写回去会盖掉那些改动。一个都没动。
+    Conflict(Vec<String>),
+    /// 写盘失败，已经写了的退回去了。
+    Write { path: String, error: String },
+}
+
+/// 把一轮的改动撤掉（`redo` 时重新放回去），返回写了哪些文件。对话不动。
+///
+/// `[不变量]` 要么全做要么不做。每个文件必须还是这一轮留下的样子才动它
+/// （已经是目标样子的跳过）：后面的轮次或用户又改过的话，整份写回会把那些
+/// 改动一起抹掉。
+pub async fn undo_turn(
+    dir: &Path,
+    root: &Path,
+    id: &str,
+    baselines: &HashMap<PathBuf, Option<String>>,
+    cache: &dyn FileStateCache,
+    redo: bool,
+) -> Result<Vec<String>, UndoError> {
+    let (Some(start), Some(mut end)) = (
+        load_snapshot(&slice_path(dir, id)),
+        load_snapshot(&end_path(dir, id)),
+    ) else {
+        return Err(UndoError::Unavailable);
+    };
+    let files = moved(&start, &end, baselines);
+    if files.is_empty() {
+        return Err(UndoError::Unavailable);
+    }
+    let text = |e: &FileEntry| match e {
+        FileEntry::Skipped { .. } => Err(UndoError::Unavailable),
+        e => content_of(dir, e).map_err(|e| {
+            tracing::warn!(error = %e, "撤销要用的正文读不到");
+            UndoError::Unavailable
+        }),
+    };
+    let mut work = Vec::new();
+    let mut conflicts = Vec::new();
+    for f in &files {
+        let (from, to) = if redo {
+            (&f.before, &f.after)
+        } else {
+            (&f.after, &f.before)
+        };
+        // 正文先全读出来：写到一半才发现缺一份就晚了。
+        let (from_text, to_text) = (text(from)?, text(to)?);
+        let disk = read_entry(&f.path).await;
+        if disk.same_as(to) {
+            continue;
+        }
+        if disk.same_as(from) {
+            work.push((&f.path, from_text, to_text));
+        } else {
+            conflicts.push(rel(root, &f.path));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(UndoError::Conflict(conflicts));
+    }
+    for (i, (path, _, to)) in work.iter().enumerate() {
+        if let Err(e) = put(path, to.as_deref()).await {
+            for (path, from, _) in &work[..=i] {
+                if let Err(e) = put(path, from.as_deref()).await {
+                    tracing::warn!(error = %e, path = %path.display(), "撤销失败后没能退回原样");
+                }
+            }
+            return Err(UndoError::Write {
+                path: rel(root, path),
+                error: e.to_string(),
+            });
+        }
+        cache.invalidate(path);
+    }
+    end.undone = !redo;
+    if let Err(e) = save_snapshot(&end_path(dir, id), &end) {
+        tracing::warn!(error = %e, "撤销标记没写上盘");
+    }
+    Ok(work.iter().map(|(p, _, _)| rel(root, p)).collect())
+}
+
+async fn put(path: &Path, content: Option<&str>) -> std::io::Result<bool> {
+    match content {
+        Some(c) => write_text(path, c).await,
+        None => remove_file(path).await,
+    }
+}
+
+/// 两份切片记的是不是同一个磁盘状态。
+pub fn same_disk(a: &FileSnapshot, b: &FileSnapshot) -> bool {
+    a.files.len() == b.files.len()
+        && a.files
+            .iter()
+            .all(|f| b.get(&f.path).is_some_and(|e| e.same_as(&f.entry)))
+}
+
+/// 用户撤销 / 恢复了一轮、模型还不知道。下一条提问时说一声
+/// （见 [`take_undo_notes`]），不然它以为那些改动还在。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoNote {
+    pub message_id: String,
+    pub undone: bool,
+    pub files: Vec<String>,
+}
+
+/// `[约束]` 不能叫 `.json`：[`gc`] 和 [`list_ids`] 把目录里的 JSON 都当切片。
+const UNDO_NOTES: &str = "undo-notes";
+
+fn load_undo_notes(dir: &Path) -> Vec<UndoNote> {
+    std::fs::read_to_string(dir.join(UNDO_NOTES))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn push_undo_note(dir: &Path, note: UndoNote) {
+    let mut notes = load_undo_notes(dir);
+    let had = notes.len();
+    notes.retain(|n| n.message_id != note.message_id);
+    // 撤了又恢复、中间模型没说过话：等于没发生。
+    if notes.len() == had {
+        notes.push(note);
+    }
+    if notes.is_empty() {
+        clear_undo_notes(dir);
+    } else if let Err(e) = write_json(&dir.join(UNDO_NOTES), &notes) {
+        tracing::warn!(error = %e, "撤销记录没写上盘，模型不会知道这次撤销");
+    }
+}
+
+pub fn take_undo_notes(dir: &Path) -> Vec<UndoNote> {
+    let notes = load_undo_notes(dir);
+    if !notes.is_empty() {
+        clear_undo_notes(dir);
+    }
+    notes
+}
+
+/// 文件整体回到某条提问时，没说出口的撤销就不作数了。
+pub fn clear_undo_notes(dir: &Path) {
+    remove_json(&dir.join(UNDO_NOTES));
+}
+
 // ── 拍照 / 比对 / 写回 ─────────────────────────────────────────
 
 /// 按当前基线路径拍一张磁盘切片，正文存进 `dir` 的 blob 库。
@@ -534,7 +935,10 @@ pub async fn capture(dir: &Path, paths: impl IntoIterator<Item = PathBuf>) -> Fi
         files.push(SnapFile { entry, path });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    FileSnapshot { files }
+    FileSnapshot {
+        files,
+        undone: false,
+    }
 }
 
 /// [`read_entry`] 加落盘：是正文就存进 blob 库。
@@ -565,6 +969,17 @@ async fn capture_entry(dir: &Path, path: &Path) -> FileEntry {
 /// 磁盘上这个文件此刻的状态。正文只算哈希、不落盘 —— 比对用。
 async fn read_entry(path: &Path) -> FileEntry {
     match tokio::fs::read(path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileEntry::Missing,
+        Err(_) => FileEntry::Skipped {
+            reason: "unreadable".into(),
+        },
+        Ok(bytes) => classify_bytes(&bytes),
+    }
+}
+
+/// [`read_entry`] 的同步版，给阻塞线程里的 [`turn_changes`] 用。
+fn read_entry_blocking(path: &Path) -> FileEntry {
+    match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileEntry::Missing,
         Err(_) => FileEntry::Skipped {
             reason: "unreadable".into(),
@@ -932,6 +1347,7 @@ mod tests {
                 path: a.clone(),
                 entry: text("old\n"),
             }],
+            ..Default::default()
         };
 
         let p = preview("u1", &snap, &[], None, root).await;
@@ -959,6 +1375,7 @@ mod tests {
                 path: a.clone(),
                 entry: blob("never-stored\n"),
             }],
+            ..Default::default()
         };
         let cache = MemoryFileState::shared();
         let report = apply(&ck, &snap, &[], cache.as_ref(), root).await;
@@ -1016,6 +1433,7 @@ mod tests {
                 path: PathBuf::from("/work/a.rs"),
                 entry: blob("x\n"),
             }],
+            ..Default::default()
         };
         save_snapshot(&slice_path(&ck, "u1"), &snap).unwrap();
         save_snapshot(&head_path(&ck), &FileSnapshot::default()).unwrap();
@@ -1045,6 +1463,7 @@ mod tests {
                     path: PathBuf::from("/work/a.rs"),
                     entry: blob(tag),
                 }],
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1145,6 +1564,7 @@ mod tests {
                     hash: hash.to_owned(),
                 },
             }],
+            ..Default::default()
         };
         save_snapshot(&slice_path(&ck, "u1"), &snap(&h_slice)).unwrap();
         save_snapshot(&head_path(&ck), &snap(&h_head)).unwrap();
@@ -1206,6 +1626,7 @@ mod tests {
                     entry: blob("x\n"),
                 },
             ],
+            ..Default::default()
         };
         let before = std::fs::metadata(&same).unwrap().modified().unwrap();
         let cache = MemoryFileState::shared();
@@ -1248,6 +1669,7 @@ mod tests {
                     },
                 },
             ],
+            ..Default::default()
         };
         let current = vec![(a, Some("v0\n".into())), (later, None)];
         let p = preview("u1", &snap, &current, None, root).await;

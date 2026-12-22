@@ -4921,13 +4921,6 @@ html[data-host='web'] body {
   }
 }
 
-/* 改动列表的行之间留 1px（原改动条的列表就是这样排的）。 */
-.tray-body[data-tray='changes'] {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
 .tray-body .todo-list {
   margin: 0;
   padding: 2px 8px;
@@ -9517,14 +9510,6 @@ button.ta-resize-grip:hover:not(:disabled),
   100% {
     transform: scale(1);
   }
-}
-
-/* ── 本次改动的增删行数（托盘标签里） ── */
-
-/* 钉在 composer-dock 里时和输入框同宽同轴。 */
-
-.changes-bar-stat {
-  font-family: var(--mono);
 }
 
 /* 设置页的选择列表：竖排行，名字截断，超高滚动。MCP 服务器和提示词
@@ -14327,6 +14312,8 @@ button.ctx-cat-line:focus-visible {
 .changes-head {
   flex-shrink: 0;
   display: flex;
+  /* 面板窄、又多出「这一轮」那个标签时，合计换到第二行，不截成「2 …」。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 8px 8px 12px;
@@ -14729,7 +14716,7 @@ button.env-task-open {
   flex-shrink: 0;
 }
 
-/* 从对话里点过来、但这个文件已经不在会话改动里时的那一行说明。 */
+/* 列表上方的一行说明（中途切过分支）。 */
 .changes-focus-miss {
   margin: 4px 12px 8px;
 }
@@ -14845,14 +14832,12 @@ button.env-task-open {
 
 .change-stat .add,
 .changes-total .add,
-.changes-bar-stat .add,
 .env-row .add {
   color: var(--ok);
 }
 
 .change-stat .del,
 .changes-total .del,
-.changes-bar-stat .del,
 .env-row .del {
   color: var(--danger);
 }
@@ -14883,19 +14868,6 @@ button.env-task-open {
   /* 滚到头不回弹，也不把滚动接力给外面的对话流。这块住在输入框上方，
      不像思考过程那样嵌在对话流里，不需要接力（对比 .shell 那处的取舍）。 */
   overscroll-behavior: none;
-}
-
-/* 改动条自己就是 bg-card 底，diff 块换一档底色才看得出边界。
-   `[约束]` 这里的 diff 不自己竖着滚，整条列表是唯一的竖向滚动区。列表
-   限高 42vh、diff 限高 460px，矮窗口里 diff 比列表的可视区还高：指针在
-   diff 上滚到底，diff 不把滚动交给列表（overscroll-behavior:none），最后
-   一截压在列表下沿、也就是输入框背后，怎么都看不到；WebKit 的 overlay
-   滚动条还不受外层裁剪，diff 的滚动条画到了输入框上。横向照旧自己滚。 */
-.tray-body[data-tray='changes'] .change-diff {
-  background: var(--bg-side);
-  max-height: none;
-  /* 竖向不再自己滚，也就不能拦着竖向滚动往列表传（x、y 分开写）。 */
-  overscroll-behavior: none auto;
 }
 
 /* 改动视图里的滚动条走隐形路线：平时不占视线，悬停到滚动区域才

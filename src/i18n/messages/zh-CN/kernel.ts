@@ -26,6 +26,9 @@ export default {
   "kernel.fork.compacted": "这条在压缩之前，没法从这里分叉。",
   "kernel.fork.failed": "分叉没做成，原会话没有受影响。",
   "kernel.history.noRedo": "没有可以恢复的回退。重新发送或继续对话之后就不能再还原了。",
+  "kernel.history.undoConflict": "这些文件后来又被改过，撤销或恢复会盖掉那些改动，所以没有动任何文件：{files}",
+  "kernel.history.undoUnavailable": "这一轮的改动没法撤销：没有存下完整的文件内容。",
+  "kernel.history.undoWriteFailed": "写不了 {path}，已退回原样：{error}",
 
   // ── 压缩 ────────────────────────────────────────────────────
   "kernel.compact.empty": "还没有对话内容，没什么可压缩的。",

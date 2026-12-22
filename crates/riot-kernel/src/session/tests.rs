@@ -4194,6 +4194,194 @@ async fn 回退留下提问并写回文件_redo能还原() {
     );
 }
 
+/// 每轮的改动卡：只算那一轮，两轮之间用户自己改的不算进任何一轮。
+#[tokio::test]
+#[allow(clippy::disallowed_methods)]
+async fn 每轮改动只算那一轮自己的() {
+    let (s, dir) = compact_session();
+    let a = dir.path().join("a.rs");
+    let n = dir.path().join("n.rs");
+    if let Some(p) = &s.persist {
+        p.log.append(&hist_user("u1", "C"));
+        p.log.append(&hist_assistant("a1", "答 C"));
+        p.log.append(&hist_user("u2", "D"));
+        p.log.append(&hist_assistant("a2", "答 D"));
+        p.log.append(&hist_user("more", "轮中插话，没有切片"));
+        p.log.append(&hist_user("u3", "E"));
+        p.log.flush().await;
+    }
+    let end = async |id: &str| {
+        let changed = s.write_head_checkpoint().await;
+        s.write_turn_end(Some(&MessageId::from_raw(id)), changed).await;
+    };
+    // 第一轮：第一次动 a.rs，切片里没有它，起点取基线。
+    s.capture_checkpoint("u1").await;
+    s.file_state.note_baseline(a.clone(), Some("v0\n".into()));
+    tokio::fs::write(&a, "one\n").await.unwrap();
+    end("u1").await;
+    // 两轮之间用户手改。
+    tokio::fs::write(&a, "one\nhand\n").await.unwrap();
+    // 第二轮：再改 a.rs，新建 n.rs。
+    s.capture_checkpoint("u2").await;
+    tokio::fs::write(&a, "one\nhand\ntwo\n").await.unwrap();
+    s.file_state.note_baseline(n.clone(), None);
+    tokio::fs::write(&n, "new\n").await.unwrap();
+    end("u2").await;
+    // 第三轮什么都没改。
+    s.capture_checkpoint("u3").await;
+    end("u3").await;
+
+    let brief = |t: &riot_protocol::TurnChanges| {
+        let files: Vec<_> = t
+            .changes
+            .iter()
+            .map(|c| (c.path.clone(), c.status, c.added, c.removed))
+            .collect();
+        (t.message_id.clone(), files)
+    };
+    use riot_protocol::ChangeStatus::{Created, Modified};
+    let want = vec![
+        ("u1".into(), vec![("a.rs".into(), Modified, 1, 1)]),
+        (
+            "u2".into(),
+            vec![
+                ("a.rs".into(), Modified, 1, 0),
+                ("n.rs".into(), Created, 1, 0),
+            ],
+        ),
+        ("u3".into(), vec![]),
+    ];
+    let all = s.turn_changes(None).await;
+    assert_eq!(all.iter().map(brief).collect::<Vec<_>>(), want);
+    assert_eq!(all[1].follow_ups, ["more"]);
+    assert!(all[0].follow_ups.is_empty() && all[2].follow_ups.is_empty());
+    assert!(all.iter().flat_map(|t| &t.changes).all(|c| c.hunks.is_empty()));
+    // 第二次走记下的行数，结果一样；清 blob 也不能清掉终点引用的正文。
+    s.write_head_checkpoint().await;
+    assert_eq!(s.turn_changes(None).await, all);
+
+    let one = s.turn_changes(Some("u2")).await;
+    assert_eq!(one.len(), 1);
+    assert_eq!(brief(&one[0]), want[1]);
+    assert!(one[0].changes.iter().all(|c| !c.hunks.is_empty()));
+    assert_eq!(s.checkpoint_ids(), ["u1", "u2", "u3"], "终点不算提问切片");
+}
+
+/// 撤销只动那一轮的文件、不动对话，能恢复；文件后来又改过就一个都不碰。
+#[tokio::test]
+#[allow(clippy::disallowed_methods)]
+async fn 撤销一轮的改动再恢复() {
+    use riot_protocol::TurnUndo::{Ready, Undone};
+    let (s, dir) = compact_session();
+    let a = dir.path().join("a.rs");
+    let n = dir.path().join("n.rs");
+    if let Some(p) = &s.persist {
+        p.log.append(&hist_user("u1", "C"));
+        p.log.append(&hist_assistant("a1", "答 C"));
+        p.log.append(&hist_user("u2", "D"));
+        p.log.append(&hist_assistant("a2", "答 D"));
+        p.log.flush().await;
+    }
+    let end = async |id: Option<&str>| {
+        let changed = s.write_head_checkpoint().await;
+        let id = id.map(MessageId::from_raw);
+        s.write_turn_end(id.as_ref(), changed).await;
+    };
+    let read = async |p: &std::path::Path| tokio::fs::read_to_string(p).await.ok();
+    let undo_of = async || -> Vec<_> { s.turn_changes(None).await.iter().map(|t| t.undo).collect() };
+
+    // 第一轮改 a、建 n；第二轮只改 a。
+    s.capture_checkpoint("u1").await;
+    s.file_state.note_baseline(a.clone(), Some("v0\n".into()));
+    s.file_state.note_baseline(n.clone(), None);
+    tokio::fs::write(&a, "one\n").await.unwrap();
+    tokio::fs::write(&n, "new\n").await.unwrap();
+    end(Some("u1")).await;
+    s.capture_checkpoint("u2").await;
+    tokio::fs::write(&a, "two\n").await.unwrap();
+    end(Some("u2")).await;
+    assert_eq!(undo_of().await, [Ready, Ready]);
+
+    // a 被第二轮改过：第一轮撤不了，n 也不能动。
+    let err = s.undo_turn("u1", false).await.expect_err("有冲突");
+    assert!(format!("{err:?}").contains("undoConflict"), "{err:?}");
+    assert_eq!(read(&a).await.as_deref(), Some("two\n"));
+    assert_eq!(read(&n).await.as_deref(), Some("new\n"));
+    assert!(s.undo_note().is_none());
+
+    // 从后往前撤就行。
+    s.undo_turn("u2", false).await.expect("撤第二轮");
+    assert_eq!(read(&a).await.as_deref(), Some("one\n"));
+    s.undo_turn("u1", false).await.expect("撤第一轮");
+    assert_eq!(read(&a).await.as_deref(), Some("v0\n"));
+    assert_eq!(read(&n).await, None);
+    assert_eq!(undo_of().await, [Undone, Undone]);
+    assert_eq!(s.history().await.len(), 4, "对话不动");
+    assert!(!s.restore_preview("u2").await.expect("预览").dirty);
+
+    // 撤销后的唤醒轮什么都没改：卡片还在，还能恢复。
+    end(None).await;
+    assert_eq!(undo_of().await, [Undone, Undone]);
+
+    // 模型只被告知一次。
+    let Some(Attachment::SystemReminder { text }) = s.undo_note() else {
+        panic!("该告诉模型");
+    };
+    assert!(text.contains("a.rs, n.rs"), "{text}");
+    assert!(s.undo_note().is_none());
+
+    s.undo_turn("u1", true).await.expect("恢复第一轮");
+    assert_eq!(read(&a).await.as_deref(), Some("one\n"));
+    assert_eq!(read(&n).await.as_deref(), Some("new\n"));
+    assert_eq!(undo_of().await, [Ready, Undone]);
+    // 恢复又撤、中间没说过话：抵消。
+    s.undo_turn("u1", false).await.expect("再撤");
+    assert!(s.undo_note().is_none());
+    s.undo_turn("u1", true).await.expect("再恢复");
+
+    // 「回退」把第二轮之前的样子写回来，没说出口的撤销作废。
+    s.restore("u2").await.expect("回退");
+    assert!(s.undo_note().is_none());
+    assert_eq!(read(&a).await.as_deref(), Some("one\n"));
+}
+
+/// 老会话没有终点切片：中间的轮退回下一条提问的切片，最后一轮退回 head；
+/// 还在跑的那一轮（head 是上一轮留下的）不给。
+#[tokio::test]
+#[allow(clippy::disallowed_methods)]
+async fn 没有终点切片时退回后一份快照() {
+    let (s, dir) = compact_session();
+    let a = dir.path().join("a.rs");
+    if let Some(p) = &s.persist {
+        p.log.append(&hist_user("u1", "C"));
+        p.log.append(&hist_assistant("a1", "答 C"));
+        p.log.append(&hist_user("u2", "D"));
+        p.log.flush().await;
+    }
+    s.file_state.note_baseline(a.clone(), Some("v0\n".into()));
+    tokio::fs::write(&a, "v0\n").await.unwrap();
+    s.capture_checkpoint("u1").await;
+    tokio::fs::write(&a, "one\n").await.unwrap();
+    s.write_head_checkpoint().await;
+    // 文件系统的时间戳可能很粗，隔开一点再拍下一张。
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    s.capture_checkpoint("u2").await;
+    tokio::fs::write(&a, "two\n").await.unwrap();
+
+    let ids = |v: &[riot_protocol::TurnChanges]| {
+        v.iter()
+            .map(|t| (t.message_id.clone(), t.changes.len()))
+            .collect::<Vec<_>>()
+    };
+    let running = s.turn_changes(None).await;
+    assert_eq!(ids(&running), [("u1".to_owned(), 1)], "第二轮还在跑");
+
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    s.write_head_checkpoint().await;
+    let done = s.turn_changes(None).await;
+    assert_eq!(ids(&done), [("u1".to_owned(), 1), ("u2".to_owned(), 1)]);
+}
+
 /// Delete 工具删掉的文件要能回退回来、再前进又删掉 —— 这就是它相对
 /// `rm` 存在的全部理由。两条路都走：切片里有它（早先轮次碰过）和
 /// 切片里没有它（这一轮第一次碰就是删）。

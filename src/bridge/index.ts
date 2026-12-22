@@ -65,6 +65,7 @@ import type {
   QueuedSummary as GeneratedQueuedSummary,
   RestorePreview,
   RestoreResult,
+  TurnChanges,
   RunTargetSpec,
   ScheduleDraft,
   ScheduleModel,
@@ -96,6 +97,7 @@ export type {
   PermissionResponse,
   RestorePreview,
   RestoreResult,
+  TurnChanges,
   RunTargetSpec,
   ScheduleDraft,
   ScheduleModel,
@@ -1148,13 +1150,29 @@ export function interrupt(sessionId: string): Promise<boolean> {
 }
 
 /**
- * 本次会话改了哪些文件、哪些行（输入框上方的改动条）。
+ * 本次会话改了哪些文件、哪些行（环境栏和右侧「会话改动」）。
  *
  * 只含经 Edit / Write 落下的改动，基线是会话自己记的 —— 所以 commit
  * 之后它还在，回答的是"这个会话动了什么"，不是"工作区还有什么没提交"。
  */
 export function sessionChanges(sessionId: string): Promise<FileChange[]> {
   return invoke<FileChange[]>("session_changes", { sessionId });
+}
+
+/**
+ * 撤销一轮的文件改动，`redo` 时放回去。对话不动。文件后来又被改过就一个都
+ * 不动、报错说明是哪几个。空闲时才能做。
+ */
+export function undoTurn(sessionId: string, messageId: string, redo: boolean): Promise<void> {
+  return invoke("session_undo_turn", { sessionId, messageId, redo }, T_SLOW);
+}
+
+/**
+ * 各轮各改了什么（每轮末尾的改动卡）。给 `messageId` 就只算那一轮并带逐行
+ * 差异；不给是全部轮，只有文件和行数。两轮之间用户自己改的不算。
+ */
+export function sessionTurnChanges(sessionId: string, messageId?: string): Promise<TurnChanges[]> {
+  return invoke<TurnChanges[]>("session_turn_changes", { sessionId, messageId: messageId ?? null });
 }
 
 /** 补丁块「应用到文件」的结果（宿主 patch_apply::PatchOutcome）。 */

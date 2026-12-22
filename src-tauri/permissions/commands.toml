@@ -54,6 +54,8 @@ permissions = [
   "allow-schedule-ack-missed",
   "allow-interrupt",
   "allow-session-changes",
+  "allow-session-turn-changes",
+  "allow-session-undo-turn",
   "allow-apply-patch",
   "allow-widget-fetch",
   "allow-apps-list",

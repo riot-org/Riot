@@ -757,6 +757,28 @@ async fn session_changes(
     state.changes(&session_id).await
 }
 
+/// 各轮各改了什么（每轮末尾的改动卡）。给 `message_id` 就只算那一轮，并
+/// 带上逐行差异。
+#[host_command]
+async fn session_turn_changes(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: Option<String>,
+) -> HostResult<Vec<riot_protocol::TurnChanges>> {
+    state.turn_changes(&session_id, message_id).await
+}
+
+/// 撤销一轮的文件改动，`redo` 时放回去。对话不动。
+#[host_command]
+async fn session_undo_turn(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+    redo: bool,
+) -> HostResult<()> {
+    state.undo_turn(&session_id, &message_id, redo).await
+}
+
 /// 回答里的补丁块「应用到文件」/「撤销」（见 patch_apply）。路径限定在
 /// 会话的项目根下，整份补丁对得上才动文件。
 #[host_command]

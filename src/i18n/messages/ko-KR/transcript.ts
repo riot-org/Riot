@@ -198,6 +198,8 @@ export default {
   "transcript.permission.alwaysRuleNote": "‘항상 허용’은 이 규칙을 저장합니다:",
   "transcript.permission.once": "한 번 허용",
   "transcript.permission.fromTask": "백그라운드 작업 \"{label}\": {summary}",
+  "transcript.preview.showAll": "전체 {count}줄 펼치기",
+  "transcript.preview.showAllText": "전체 펼치기",
   "transcript.preview.runIn": "{cwd}에서 실행됩니다",
   "transcript.preview.writeFile": "파일 쓰기 ({lines}줄 · {bytes}바이트)",
   "transcript.preview.truncated": "… 총 {count}줄, 앞부분만 표시",
@@ -280,10 +282,15 @@ export default {
   "transcript.change.noDiff": "이 파일은 줄 단위 차이를 만들 수 없습니다. 파일을 직접 확인하세요.",
   "transcript.change.unchanged": "내용에 변화가 없습니다.",
   "transcript.change.truncated": "변경이 너무 커서 앞부분만 표시했습니다. 전체 내용은 파일을 직접 확인하세요.",
-  "transcript.changesBar.label": "이번 변경 파일 {count}개",
-  "transcript.changesBar.closeTitle": "변경 숨기기 (파일이 더 바뀌면 다시 표시)",
-  "transcript.changesBar.title":
-    "이 세션에서 편집 도구가 디스크에 기록한 순 변경 사항입니다. git에 커밋한 뒤에도 세션이 끝날 때까지 여기에 남습니다.",
+  "transcript.turnChanges.title": "파일 {count}개 변경",
+  "transcript.turnChanges.undone": "파일 {count}개의 변경을 되돌림",
+  "transcript.turnChanges.undo": "되돌리기",
+  "transcript.turnChanges.redo": "다시 적용",
+  "transcript.turnChanges.undoTitle": "파일을 이번 턴 이전으로 되돌립니다. 대화는 유지됩니다",
+  "transcript.turnChanges.redoTitle": "이번 턴의 변경을 다시 적용합니다",
+  "transcript.turnChanges.undoBusy": "생성 중입니다. 끝나면 사용할 수 있습니다",
+  "transcript.turnChanges.view": "변경 보기",
+  "transcript.turnChanges.more": "파일 {count}개 더 보기",
 
   // Markdown 렌더링 요소
   "transcript.md.cantOpen": "열 수 없습니다",

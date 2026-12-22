@@ -80,17 +80,47 @@ export function locateMessage(messages: Message[], item: TextItem): string | nul
   return null;
 }
 
+/**
+ * 停在等用户决定的那些调用。
+ *
+ * 挂起按批算：同一条助手消息里只要有一个调用在等人答，整批的结果都要等
+ * 答完才一起进历史（见内核 `riot_protocol::suspend`），所以同批的调用都算
+ * 还没结束 —— 和 applyDone 对 `awaiting_user` 的处理一致。后台子 agent 的
+ * 询问指向它自己的调用，在主对话里配不上，不会替真正中断的工具遮掩。
+ */
+export function waitingCalls(messages: Message[], asks: PendingAsk[]): Set<string> {
+  const asked = new Set(asks.map((a) => a.detail.tool_use_id));
+  const out = new Set<string>();
+  if (asked.size === 0) return out;
+  for (const m of messages) {
+    if (m.role !== "assistant") continue;
+    const calls = m.content.flatMap((c) => (c.type === "tool_use" ? [c.id] : []));
+    if (calls.some((id) => asked.has(id))) for (const id of calls) out.add(id);
+  }
+  return out;
+}
+
 /** 活历史 + 压缩前归档 → 界面条目。归档画在分割线上面。 */
-export function historyToItems(live: Message[], archived: Message[], liveTurn = false): Item[] {
+export function historyToItems(
+  live: Message[],
+  archived: Message[],
+  liveTurn = false,
+  asks: PendingAsk[] = [],
+): Item[] {
   const past = messagesToItems(archived, true);
   const now = messagesToItems(live, true);
   const items: Item[] =
     past.length === 0 ? now : [...past, { kind: "compact", id: "compact-boundary" }, ...now];
   if (liveTurn) return items;
-  // 历史里不该有还在转圈的工具。有就是这一轮被中断了，如实说。
+  // 空闲时历史里不该有还在转圈的工具。有就是这一轮被中断了，如实说 ——
+  // 除非它停在等用户决定，那还没完。
   // 轮子还在跑时（liveTurn）不能标 —— 切到正在跑的会话会把活工具
   // 画成「未完成」，下一秒事件又改回来，闪一下像出错了。
-  return finalizeIdleItems(items, t("transcript.session.unfinishedInterrupted"));
+  return finalizeIdleItems(
+    items,
+    t("transcript.session.unfinishedInterrupted"),
+    waitingCalls(live, asks),
+  );
 }
 
 /**
@@ -153,7 +183,7 @@ export function applyHistorySnap(s: SessionState, hist: HistorySnap): SessionSta
     };
   }
 
-  const fromHist = historyToItems(messages, archived, busy);
+  const fromHist = historyToItems(messages, archived, busy, hist.pendingAsks);
   // 空闲时历史里没有、也不会再来的乐观气泡先摘出来（见 phantomBubbles），
   // 别让下面的合并把它当成"还没进历史"保下来。
   const phantoms = busy ? [] : phantomBubbles(s.items, fromHist);

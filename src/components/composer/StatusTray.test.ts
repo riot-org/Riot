@@ -4,7 +4,7 @@ import { arrivalOrder } from "./StatusTray";
 
 describe("arrivalOrder", () => {
   it("后出现的接在尾部，已有的不挪位置", () => {
-    expect(arrivalOrder(["changes"], ["todo", "changes"])).toEqual(["changes", "todo"]);
+    expect(arrivalOrder(["tasks"], ["todo", "tasks"])).toEqual(["tasks", "todo"]);
   });
 
   it("消失的拿掉，再出现时排到最后", () => {

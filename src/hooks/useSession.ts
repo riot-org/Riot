@@ -56,6 +56,7 @@ import {
   dropSettled,
   fillToolInput,
   rememberCheckpoint,
+  settledOf,
   shownUserText,
   stampOf,
   trimAfterUserPrompt,
@@ -276,18 +277,18 @@ export function useSession(
   /** 每个正在流参数的工具一个增量解析器（见 PartialJsonObject）。 */
   const toolJsonById = useRef(new Map<string, PartialJsonObject>());
   /**
-   * 工具卡片出现时就地落定的流式内容。
+   * 这次模型请求里工具卡片就地落定的条目 id。两个用处：
    *
-   * 卡片必须排在模型那句话的**下面**（"先写文件："在上，卡片在下），所以
-   * 工具一开始就把当时的流式文本/思考落成条目。完整消息随后会把同样的块
-   * 再给一遍 —— 靠这里去重，否则同一句话在界面上出现两次。
+   * - 卡片必须排在模型那句话的**下面**（"先写文件："在上，卡片在下），所以
+   *   工具一开始就把当时的流式文本/思考落成条目。完整消息随后会把同样的块
+   *   再给一遍 —— 凭这些 id 找出已经落定的去重（见 settledOf）。
+   * - 流断了重发时只摘掉这些。按 id 而不是按条数截，中途切进来的观看者
+   *   也不会误删历史。
+   *
+   * `[约束]` 这里只记 id，在事件到达时同步记；落定的**正文**不能在 updater
+   * 里往 ref 上抄 —— updater 可能拖到下次渲染才执行，紧跟着到的完整消息
+   * 会读到空的，同一句话就显示两遍。
    */
-  const settled = useRef<{ text: string[]; thinking: string[] }>({
-    text: [],
-    thinking: [],
-  });
-  /** 这次模型请求里工具卡片就地落定的条目 id。流断了重发时只摘掉这些 ——
-   *  按 id 而不是按条数截，中途切进来的观看者也不会误删历史。 */
   const attemptItems = useRef(new Set<string>());
   const rafId = useRef(0);
   const onBrowserOpenRef = useRef(opts?.onBrowserOpen);
@@ -504,8 +505,6 @@ export function useSession(
               const items = [...s.items];
               // 工具块开始 = 前面那段话已经说完了。就地落定，卡片才能
               // 排在它下面 —— 反过来是"卡片在前、话在后"。
-              // `[约束]` 记 settled 用 includes 判重:StrictMode 把 updater
-              // 跑两遍，直接 push 会攒下两份同样的文本。
               if (s.thinking.trim()) {
                 items.push({
                   kind: "thinking",
@@ -513,9 +512,6 @@ export function useSession(
                   text: s.thinking,
                   ...(thinkMs > 0 ? { durationMs: thinkMs } : {}),
                 });
-                if (!settled.current.thinking.includes(s.thinking)) {
-                  settled.current.thinking.push(s.thinking);
-                }
               }
               if (s.streaming.trim()) {
                 items.push({
@@ -527,9 +523,6 @@ export function useSession(
                   // 重建，那时用的是内核那份。
                   at: Date.now(),
                 });
-                if (!settled.current.text.includes(s.streaming)) {
-                  settled.current.text.push(s.streaming);
-                }
               }
               items.push({
                 kind: "tool",
@@ -552,8 +545,6 @@ export function useSession(
 
         case "request_start": {
           toolJsonById.current.clear();
-          // 上一轮的残留会让这一轮的同样一句话被误删。
-          settled.current = { text: [], thinking: [] };
           busyRef.current = true;
           // 流读到一半断了、内核在重发：上一次尝试画出来的半截（流式文字、
           // 思考、工具卡）全部作废。内核没把那半截消息发出来，不清的话
@@ -700,10 +691,18 @@ export function useSession(
               break;
             }
           }
-          // 去重在 updater 外面做：StrictMode 会把 updater 跑两遍，
-          // 而 settled 的消费是一次性的。
-          const deduped = dropSettled(event, settled.current);
-          setState((s) => applyMessage(s, deduped));
+          if (event.role === "assistant") {
+            // 这条消息认领了落定的块，之后同样的一句话不能再被它们误删。
+            const ids = attemptItems.current;
+            attemptItems.current = new Set();
+            // 去重必须在 updater 里对着 s.items 做：落定那次更新可能还排在
+            // 队列里没执行。settledOf 每次新建，跑两遍也没有副作用。
+            setState((s) =>
+              applyMessage(s, dropSettled(event, settledOf(s.items, ids))),
+            );
+          } else {
+            setState((s) => applyMessage(s, event));
+          }
           break;
         }
 

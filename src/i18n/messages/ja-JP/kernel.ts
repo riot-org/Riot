@@ -24,6 +24,9 @@ export default {
   "kernel.fork.compacted": "このメッセージは圧縮済みのため、ここからは分岐できません。",
   "kernel.fork.failed": "分岐できませんでした。元のセッションは変わっていません。",
   "kernel.history.noRedo": "やり直せる回退はありません。再送信や会話の続きをすると復元できなくなります。",
+  "kernel.history.undoConflict": "次のファイルはその後さらに変更されています。上書きを避けるため、どのファイルも変更していません：{files}",
+  "kernel.history.undoUnavailable": "このターンの変更は元に戻せません。ファイルの内容がすべて保存されていないためです。",
+  "kernel.history.undoWriteFailed": "{path} に書き込めないため、元の状態に戻しました：{error}",
 
   // ── 圧縮 ────────────────────────────────────────────────────
   "kernel.compact.empty": "まだ会話がないため、圧縮するものがありません。",

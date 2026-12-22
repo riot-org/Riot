@@ -1,0 +1,933 @@
+/*
+ * 对话里的卡片（设计稿：docs/cards-redesign.html）。
+ *
+ * 按"要不要用户动手"分四档轻重：
+ *   .cc.cc-ask   等你处理 —— 唯一有底色的一档，和输入框同一层
+ *   .cc.cc-link  点进去看 —— 只有细边，箭头常显
+ *   .cc.cc-note  记录、提示 —— 只有细边
+ *   工具行       不加框（.tool-plain，在 styles.css）
+ *
+ * `[约束]` 图标在标题行内，不占列；折行、正文、按钮都从卡片左边缘起排
+ * （见 Card.tsx）。每张卡最多一个实心按钮。规则只写 token，主题差异在
+ * styles.css 顶部的两个块里。
+ */
+
+.cc {
+  align-self: stretch;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cc-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: start;
+  width: 100%;
+}
+
+.cc-title {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: pre-line;
+}
+
+.cc-title code,
+.cc-text code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+.cc-ico {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 22px;
+  margin-right: 8px;
+  vertical-align: top;
+  color: var(--text-faint);
+}
+
+.cc-ico svg {
+  display: block;
+}
+
+.cc-accent {
+  color: var(--accent-text);
+}
+.cc-warn {
+  color: var(--warn);
+}
+.cc-danger {
+  color: var(--danger);
+}
+.cc-ok {
+  color: var(--ok);
+}
+
+.cc-spin svg {
+  animation: tool-spin 1.1s linear infinite;
+}
+
+.cc-meta {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-faint);
+}
+
+.cc-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--text-dim);
+  white-space: pre-line;
+}
+
+.cc-text .cc-ico {
+  height: 21px;
+}
+
+.cc-text.cc-warn {
+  color: var(--warn);
+}
+
+.cc-text .md > :first-child {
+  margin-top: 0;
+}
+
+.cc-text .md > :last-child {
+  margin-bottom: 0;
+}
+
+.cc-clamp1 {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cc-clamp2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+}
+
+/* ── 等你处理 ───────────────────────────────── */
+
+/* 入场：从下方 8px 浮上来、淡入。这类卡片会让流程停下来等用户，值得被
+   看见。只动 transform 和 opacity，不改占位高度 —— 贴底跟随的量法不受影响。 */
+.cc-ask {
+  margin: 10px 0 4px;
+  padding: 14px;
+  border-color: var(--card-ask-edge);
+  background: var(--card-ask);
+  box-shadow: 0 2px 10px var(--card-ask-shadow);
+  animation: card-in 0.32s var(--ease-out);
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.cc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  min-width: 0;
+}
+
+.cc-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-faint);
+}
+
+.cc-hint code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.cc-hint.cc-danger {
+  color: var(--danger);
+}
+
+.cc-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.cc-spacer {
+  flex: 1;
+}
+
+.cc-btn {
+  max-width: 100%;
+  min-height: var(--cc-tap, 32px);
+  padding: 5px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text);
+  text-align: center;
+}
+
+.cc-btn.primary {
+  border-color: var(--btn-main);
+  background: var(--btn-main);
+  color: var(--btn-main-text);
+}
+
+.cc-btn.primary:hover:not(:disabled) {
+  border-color: var(--btn-main-hover);
+  background: var(--btn-main-hover);
+}
+
+.cc-btn.primary.danger {
+  border-color: var(--btn-danger);
+  background: var(--btn-danger);
+  color: var(--on-accent);
+}
+
+.cc-btn.primary.danger:hover:not(:disabled) {
+  border-color: var(--btn-danger-hover);
+  background: var(--btn-danger-hover);
+}
+
+/* 弱按钮没有边框，字要和卡片左边缘对齐，所以把内边距往外让。 */
+.cc-btn.quiet {
+  margin-left: -10px;
+  padding: 5px 10px;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+
+/* 标题右边的弱按钮：上下让出去，不把标题行撑高；字贴卡片右边缘。 */
+.cc-btn.cc-skip {
+  margin: calc((22px - var(--cc-tap, 32px)) / 2) -10px;
+  max-width: none;
+  white-space: nowrap;
+}
+
+.cc-btn:focus-visible,
+.cc-opt:focus-visible,
+.cc-more:focus-visible,
+.cc-head:focus-visible,
+.cc-kid-head:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: -1px;
+}
+
+.cc-kbd {
+  margin-left: 8px;
+  font-family: inherit;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.cc-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-top: -1px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-faint);
+}
+
+.cc-close:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 原文框：命令、diff、网址、报错原话。 */
+.cc-well {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-well);
+  overflow: clip;
+}
+
+.cc-well pre {
+  margin: 0;
+  padding: 9px 12px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* 8 行 + 上内边距（见 Card.tsx 的 FOLD_LINES），正好切在行缝上。 */
+.cc-well.folded pre {
+  max-height: 169px;
+  overflow: hidden;
+}
+
+/* 展开后给个上限：几百行的 diff 不该把按钮推到几屏之外。 */
+.cc-well.open pre {
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.cc-well .add {
+  color: var(--ok);
+}
+.cc-well .del {
+  color: var(--danger);
+}
+.cc-well-note {
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.cc-more {
+  display: block;
+  width: 100%;
+  min-height: var(--cc-foot-tap, 0);
+  padding: 6px 12px;
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: left;
+}
+
+.cc-more:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 选择题：选项合成一个列表。竖排整行而不是横排 —— 选项是句子不是词。 */
+.cc-opts {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: clip;
+}
+
+.cc-opt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px;
+  gap: 10px;
+  align-content: center;
+  width: 100%;
+  min-height: var(--cc-tap, 0);
+  padding: 8px 12px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text);
+  text-align: left;
+}
+
+.cc-opt + .cc-opt {
+  border-top: 1px solid var(--border);
+}
+
+.cc-opt.multi {
+  grid-template-columns: 16px minmax(0, 1fr);
+}
+
+.cc-opt.other {
+  color: var(--text-dim);
+}
+
+.cc-opt .chevron {
+  height: 20px;
+  opacity: 0;
+}
+
+.cc-opt:hover:not(:disabled) .chevron,
+.cc-opt:focus-visible .chevron,
+.cc-opt .chevron.open {
+  opacity: 1;
+}
+
+.cc-box {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--text-faint);
+  border-radius: 4px;
+  color: transparent;
+}
+
+.cc-opt[aria-checked='true'] .cc-box {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.cc-other {
+  padding: 0 8px 8px;
+}
+
+.cc-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--card-well);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text);
+  outline: none;
+  resize: vertical;
+}
+
+.cc-input:focus {
+  border-color: var(--accent);
+}
+
+.cc-input::placeholder {
+  font-family: var(--sans);
+  color: var(--text-faint);
+}
+
+/* 环境变量 */
+.cc-field {
+  display: block;
+  min-width: 0;
+}
+
+.cc-field + .cc-field {
+  margin-top: 4px;
+}
+
+.cc-field-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.cc-field-label code {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.cc-field-link {
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 12px;
+  color: var(--accent-text);
+}
+
+.cc-field-link:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+.cc-field-desc {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-dim);
+}
+
+.cc-secret {
+  position: relative;
+  display: block;
+}
+
+.cc-secret .cc-input {
+  padding-right: 38px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.cc-eye {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-faint);
+}
+
+.cc-eye:hover:not(:disabled),
+.cc-eye[aria-pressed='true'] {
+  color: var(--accent-text);
+}
+
+/* 收尾卡成了历史：不再是卡片，一段淡色小结。 */
+.cc-past {
+  margin: 8px 0 4px;
+}
+
+.cc-past .cc-text {
+  color: var(--text-faint);
+}
+
+/* ── 点进去看 ───────────────────────────────── */
+
+.cc-link {
+  overflow: clip;
+}
+
+button.cc-head,
+.cc-kid-head {
+  padding: 9px 12px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  font-size: inherit;
+  text-align: left;
+}
+
+button.cc-head:hover:not(:disabled),
+.cc-kid-head:hover:not(:disabled) {
+  background: var(--lift-1);
+}
+
+button.cc-head:disabled {
+  opacity: 1;
+}
+
+/* 右侧：类型 / 状态 + 箭头。箭头常显，不用悬停才知道能点。 */
+.cc-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.cc-side .plan-caret {
+  width: 5px;
+  height: 12px;
+  margin-left: -2px;
+  background: var(--warn);
+}
+
+.cc-sub {
+  grid-column: 1 / 3;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-dim);
+}
+
+.cc-sub.cc-danger {
+  color: var(--danger);
+}
+
+.cc-run {
+  grid-column: 1 / 3;
+  display: flex;
+  gap: 4px 12px;
+  min-width: 0;
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-faint);
+}
+
+.cc-run-now {
+  flex: 1;
+  min-width: 0;
+}
+
+.cc-run-model {
+  flex: 0 1 auto;
+  max-width: 45%;
+}
+
+/* 子 agent 派的子 agent：缩进挂在父行下面，左侧一条细线示意层级。 */
+.cc-kids {
+  margin: 0 0 6px 19px;
+  border-left: 1px solid var(--border);
+}
+
+.cc-kid-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: start;
+  width: 100%;
+  padding: 6px 12px 6px 14px;
+}
+
+.cc-kid-head .cc-title {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.cc-kid-head .cc-ico,
+.cc-kid-head .cc-side {
+  height: 20px;
+  min-height: 0;
+}
+
+.cc-session-link {
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.cc-session-link:hover {
+  text-decoration: underline;
+}
+
+.cc-fold-body {
+  padding: 0 12px 11px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.cc-fold-body .md > :first-child {
+  margin-top: 0;
+}
+
+.cc-fold-body .md > :last-child {
+  margin-bottom: 0;
+}
+
+.cc-fold-body .md :is(h1, h2, h3, h4) {
+  margin: 0.9em 0 0.35em;
+  font-size: 1em;
+}
+
+/* 构建：落在用户那一侧，形状就是用户气泡（.msg.user）。 */
+.cc-build {
+  display: block;
+  border: none;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+}
+
+.cc-build .cc-title,
+.cc-build .cc-meta {
+  display: block;
+}
+
+/* ── 记录、提示 ─────────────────────────────── */
+
+.cc-note {
+  padding: 9px 12px;
+}
+
+.cc-note .cc-title {
+  font-weight: 500;
+}
+
+.cc-err {
+  border-color: var(--danger-border);
+}
+
+.cc-note.cc-err .cc-title,
+.cc-note.cc-info .cc-title {
+  font-weight: 400;
+}
+
+.cc-info .cc-title {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.cc-toggle {
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+.cc-toggle:hover:not(:disabled) {
+  background: none;
+  color: var(--text);
+}
+
+.cc-err .cc-well {
+  margin-top: 8px;
+}
+
+.cc-err .cc-well pre {
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--text-dim);
+}
+
+.cc-picks {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 对勾单独一列：这是逐项扫读的列表，长选项折行要和上一行的字对齐。 */
+.cc-picks li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-faint);
+}
+
+.cc-picks li.on {
+  color: var(--text);
+}
+
+.cc-picks .cc-ico {
+  height: 20px;
+  margin: 0;
+}
+
+.cc-rest {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--text-faint);
+}
+
+/* ── 代码块 / 组件底部的条 ───────────────────── */
+
+.cc-foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: start;
+  padding: 6px 8px 6px 12px;
+  border-top: 1px solid var(--border);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-dim);
+  white-space: normal;
+  animation: run-foot-in var(--dur-2) var(--ease-out);
+}
+
+.cc-foot.warn {
+  background: var(--warn-bg);
+  color: var(--text);
+}
+
+.cc-foot.boxed {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.cc-foot-text {
+  min-width: 0;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.cc-foot-text .cc-ico {
+  height: 20px;
+}
+
+.cc-foot-acts {
+  display: flex;
+  gap: 4px;
+}
+
+.cc-foot-acts .run-btn {
+  min-height: var(--cc-foot-tap, 0);
+}
+
+/* ── 手机宽度（.chat-col 的 data-phone，见 lib/chatColWidth） ──
+   `[约束]` 不要写在 data-tight 上：桌面开着抽屉时列宽 500 多，按钮一行
+   放得下，竖排只会让卡片变高。 */
+
+.chat-col[data-phone] .cc-ask {
+  padding: 12px;
+}
+
+/* 两个按钮平分一行；三个时「允许一次」独占第一行，另外两个平分第二行。 */
+.chat-col[data-phone] .cc-acts.stack .cc-spacer {
+  display: none;
+}
+
+.chat-col[data-phone] .cc-acts.stack .cc-btn {
+  flex: 1 1 0;
+  margin-left: 0;
+}
+
+.chat-col[data-phone] .cc-acts.stack .quiet {
+  border-color: var(--border-strong);
+}
+
+.chat-col[data-phone] .cc-acts.three .primary {
+  order: -1;
+  flex-basis: 100%;
+}
+
+.chat-col[data-phone] .cc-foot {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 换到第二行后，弱按钮的字和上一行左对齐。 */
+.chat-col[data-phone] .cc-foot-acts {
+  margin-left: -8px;
+}
+
+/* 通知卡右侧的字最长（状态 + 查看会话），手机上挪到标题下面一行。 */
+.chat-col[data-phone] .cc-notice .cc-side {
+  grid-column: 1 / 3;
+}
+
+/* 手指点的地方放大。按钮直接变高；行内的小键高度不动，只往外扩点击区。 */
+.chat-col[data-phone] {
+  --cc-tap: 40px;
+  --cc-foot-tap: 34px;
+}
+
+.chat-col[data-phone] .cc-kbd {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .chat-col {
+    --cc-tap: 40px;
+    --cc-foot-tap: 34px;
+  }
+
+  .cc-kbd {
+    display: none;
+  }
+
+  .cc-close::after,
+  .cc-eye::after,
+  .cc-session-link::after,
+  .cc-toggle::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+
+  .cc-close,
+  .cc-session-link,
+  .cc-toggle {
+    position: relative;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-ask,
+  .cc-foot,
+  .cc-spin svg {
+    animation: none;
+  }
+}
+
+/* ── 每轮末尾的改动卡（TurnChangesCard） ─────── */
+
+.cc-changes {
+  margin-top: 10px;
+  overflow: clip;
+}
+
+.cc-changes-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.cc-changes-title {
+  color: var(--text);
+}
+
+.cc-changes-view {
+  flex-shrink: 0;
+  min-height: var(--cc-tap, 0);
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+/* 最后一个按钮的字和卡片右边缘对齐；两个之间只靠内边距隔开。 */
+.cc-changes-view:last-child {
+  margin-left: -8px;
+  margin-right: -8px;
+}
+
+/* 已撤销：这些改动不在盘上了，列表和数字退成弱色。 */
+.cc-changes[data-undone] .cc-changes-title {
+  color: var(--text-dim);
+}
+
+.cc-changes[data-undone] .change-stat,
+.cc-changes[data-undone] .cc-changes-list {
+  opacity: 0.55;
+}
+
+.cc-changes-view:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.cc-changes-view:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: -1px;
+}
+
+/* 行自带 8px 内边距，凑成和标题同一条左边缘。 */
+.cc-changes-list {
+  padding: 5px 6px;
+}

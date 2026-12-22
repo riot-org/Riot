@@ -71,7 +71,7 @@ export function usePatchApply({
     applyPatch(sessionId, source, reverse).then(
       (outcome) => {
         setState({ kind: "done", outcome, reverse });
-        // 改了文件：右侧开着的预览、改动条要重读。
+        // 改了文件：右侧开着的预览、改动面板要重读。
         if (outcome.status === "applied") notifyDiskChanged();
       },
       (e: unknown) => setState({ kind: "done", outcome: { status: "failed", reason: String(e) }, reverse }),

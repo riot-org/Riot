@@ -3888,6 +3888,46 @@ impl AppState {
         }
     }
 
+    /// 各轮各改了什么。给 `message_id` 就只算那一轮并带逐行差异。
+    pub async fn turn_changes(
+        &self,
+        session_id: &str,
+        message_id: Option<String>,
+    ) -> HostResult<Vec<riot_protocol::TurnChanges>> {
+        self.ensure_hydrated(session_id).await?;
+        match self
+            .kernel_call(RpcRequest::SessionTurnChanges {
+                session_id: sid(session_id),
+                message_id,
+            })
+            .await?
+        {
+            RpcResponse::TurnChanges { turns } => Ok(turns),
+            _ => Err(HostError::Kernel(crate::kernel::KernelError::Rpc(
+                riot_protocol::ui_error!(
+                    "host.kernel.unexpectedReply",
+                    method = "session.turn_changes"
+                ),
+            ))),
+        }
+    }
+
+    pub async fn undo_turn(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        redo: bool,
+    ) -> HostResult<()> {
+        self.ensure_hydrated(session_id).await?;
+        self.kernel_call(RpcRequest::SessionUndoTurn {
+            session_id: sid(session_id),
+            message_id: message_id.to_owned(),
+            redo,
+        })
+        .await?;
+        Ok(())
+    }
+
     /// 工作区相对所选基线的差异。Git 面板用。
     pub async fn git_changes(
         &self,

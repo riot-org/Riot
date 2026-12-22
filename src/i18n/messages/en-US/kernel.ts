@@ -25,6 +25,9 @@ export default {
   "kernel.fork.compacted": "This message was compacted, so you cannot fork from here.",
   "kernel.fork.failed": "Forking failed. The original session is unchanged.",
   "kernel.history.noRedo": "There is nothing to redo. Sending again or continuing the chat clears the restore.",
+  "kernel.history.undoConflict": "These files were changed again later. To avoid overwriting that, no files were touched: {files}",
+  "kernel.history.undoUnavailable": "This turn's changes can't be undone: the full file contents weren't saved.",
+  "kernel.history.undoWriteFailed": "Couldn't write {path}, so everything was put back: {error}",
 
   // ── Compact ────────────────────────────────────────────────
   "kernel.compact.empty": "There is no conversation to compact yet.",

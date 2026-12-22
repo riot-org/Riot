@@ -223,7 +223,7 @@ export function ComposerDock({
   /** 后台任务面板：这个会话里在跑 / 刚跑完的子 agent。 */
   tasks?: BackgroundTaskView[];
   onTaskCancel?: (agentId: string) => void;
-  /** 外层给的托盘分区（任务清单、本次改动 —— 数据在会话那一层）。和这里
+  /** 外层给的托盘分区（任务清单 —— 数据在会话那一层）。和这里
    *  的后台任务、排队一起排进输入框上方的状态托盘，见 StatusTray。 */
   traySections?: (TraySection | null)[];
   /** 返回 false = 没发出去（hook 拦了、模型没配好），输入要放回输入框。
@@ -1463,7 +1463,7 @@ export function ComposerDock({
   };
 
   // 托盘四类按优先级传（顺序即「默认展开谁」的优先级，见 TraySection）：
-  // 任务清单 > 后台任务 > 排队 > 本次改动。标签的显示顺序是出现先后，托盘自己排。
+  // 任务清单 > 后台任务 > 排队。标签的显示顺序是出现先后，托盘自己排。
   const tasksSection = useTasksSection(tasks, (id) => onTaskCancel?.(id));
   const [todoSection = null, changesSection = null] = traySections;
   const sections = [
@@ -1531,7 +1531,7 @@ export function ComposerDock({
         </button>
       ) : null}
 
-      {/* 任务清单 / 后台任务 / 排队 / 本次改动收成一行标签，点开一类看
+      {/* 任务清单 / 后台任务 / 排队收成一行标签，点开一类看
           一类（见 StatusTray）。早先是四条各自独立的横条，同时出现时层层叠起。 */}
       <StatusTray sections={sections} />
 

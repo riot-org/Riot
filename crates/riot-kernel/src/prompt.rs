@@ -661,6 +661,45 @@ tool calls, and again when you try to wrap up. Their feedback arrives as a `<sys
 change the approach in the direction the feedback points. If it says the tests failed, go fix \
 them rather than routing around the check.";
 
+/// 用户在改动卡上撤销 / 恢复了模型的改动。不说的话，模型以为自己写的代码
+/// 还在，接着在上面改；或者读到旧内容，当成出了错又写一遍。
+pub fn undo_reminder(notes: &[crate::checkpoint::UndoNote]) -> Option<Attachment> {
+    const MAX_FILES: usize = 20;
+    let list = |undone: bool| {
+        let mut files: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.undone == undone)
+            .flat_map(|n| n.files.iter().map(String::as_str))
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        let more = files.len().saturating_sub(MAX_FILES);
+        files.truncate(MAX_FILES);
+        let mut text = files.join(", ");
+        if more > 0 {
+            text.push_str(&format!(" and {more} more"));
+        }
+        (!text.is_empty()).then_some(text)
+    };
+    let mut text = Vec::new();
+    if let Some(files) = list(true) {
+        text.push(format!(
+            "Since your last reply, the user undid file changes you had made. These files no \
+             longer contain those edits (files you had created are gone): {files}. This was \
+             deliberate: do not reapply the edits unless the user asks."
+        ));
+    }
+    if let Some(files) = list(false) {
+        text.push(format!(
+            "Since your last reply, the user put back file changes they had undone earlier. The \
+             edits are in place again in: {files}."
+        ));
+    }
+    (!text.is_empty()).then(|| Attachment::SystemReminder {
+        text: text.join("\n"),
+    })
+}
+
 /// 规划模式的每轮提醒，以 system-reminder 附在用户消息**末尾**；
 /// 其它模式返回 None（这段话每轮都收上下文税，不在规划模式就别付）。
 ///

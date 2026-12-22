@@ -41,7 +41,7 @@ pub use browser::{
 };
 pub use changes::{
     ChangeStatus, DiffLine, FileChange, GitChanges, Hunk, LineKind, RestorePreview, RestoreResult,
-    RestoreSkip,
+    RestoreSkip, TurnChanges, TurnUndo,
 };
 pub use compact::{CompactBudget, CompactResult, Compactor};
 pub use context::{ContextBreakdown, ContextItem};

@@ -1001,6 +1001,7 @@ impl Session {
         // 通道断开提前 break 的那条路 —— 不清的话残留会拼进这一轮。
         *self.live_stream.lock().await = LiveStream::default();
 
+        let prompt_id = submitted.clone();
         let stream = run_agent(state, deps, cancel.clone());
         let terminal = self
             .drive_turn(stream, &turn, submitted, &reactive_compacted)
@@ -1020,7 +1021,8 @@ impl Session {
         }
 
         // 含取消定稿：head 是"这一轮结束后磁盘什么样"，脏检查对着它。
-        self.write_head_checkpoint().await;
+        let disk_changed = self.write_head_checkpoint().await;
+        self.write_turn_end(prompt_id.as_ref(), disk_changed).await;
 
         Ok(terminal)
     }
@@ -1582,6 +1584,7 @@ impl Session {
             .await,
         );
         prelude.extend(self.fork_note());
+        prelude.extend(self.undo_note().map(UserContent::Attachment));
         if !prelude.is_empty() {
             prelude.append(&mut content);
             content = prelude;

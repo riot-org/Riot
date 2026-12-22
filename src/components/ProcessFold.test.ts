@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { setLocaleChoice } from "../i18n";
 import type { Item } from "../hooks/useSession";
-import { type Block, type FoldItem, foldStat, foldSummary, groupBlocks } from "./ProcessFold";
+import { type Block, type FoldItem, foldStat, foldSummary, formatDuration, formatElapsed, groupBlocks } from "./ProcessFold";
 
 let n = 0;
 function tool(name: string, input: Record<string, unknown> = {}, result?: string): FoldItem {
@@ -24,6 +24,34 @@ function think(durationMs?: number): FoldItem {
   n++;
   return { kind: "thinking", id: `k${n}`, text: "…", ...(durationMs ? { durationMs } : {}) };
 }
+
+describe("formatDuration", () => {
+  afterAll(() => setLocaleChoice(null));
+  it.each([
+    [0, "1s"],
+    [59_000, "59s"],
+    [60_000, "1m 0s"],
+    [1_261_000, "21m 1s"],
+    [3_600_000, "1h 0m 0s"],
+    [7_505_000, "2h 5m 5s"],
+  ])("%d ms → %s", (ms, want) => {
+    setLocaleChoice("en-US");
+    expect(formatDuration(ms)).toBe(want);
+  });
+});
+
+describe("formatElapsed", () => {
+  afterAll(() => setLocaleChoice(null));
+  it.each([
+    [59, "59s"],
+    [60, "1m 0s"],
+    [1261, "21m 1s"],
+    [7505, "2h 5m 5s"],
+  ])("中文界面下 %d 秒 → %s", (secs, want) => {
+    setLocaleChoice("zh-CN");
+    expect(formatElapsed(secs)).toBe(want);
+  });
+});
 
 describe("foldSummary", () => {
   afterAll(() => setLocaleChoice(null));

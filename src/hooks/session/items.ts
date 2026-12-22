@@ -49,10 +49,15 @@ export function trimAfterUserPrompt(items: Item[], assistantItemId: string): Ite
   return items.slice(0, ast);
 }
 
-export function finalizeIdleItems(items: Item[], result: string): Item[] {
+/** `waiting`：停在等用户决定的调用（见 waitingCalls），没有结果但也没中断。 */
+export function finalizeIdleItems(
+  items: Item[],
+  result: string,
+  waiting?: ReadonlySet<string>,
+): Item[] {
   let hit = false;
   const out = items.map((it) => {
-    if (it.kind !== "tool" || it.status !== "running") return it;
+    if (it.kind !== "tool" || it.status !== "running" || waiting?.has(it.id)) return it;
     hit = true;
     return { ...it, status: "error" as const, result: it.result ?? result };
   });
@@ -146,6 +151,20 @@ export function fillToolInput(items: Item[], partial: Map<string, Record<string,
     return { ...it, input: fields };
   });
   return hit ? out : items;
+}
+
+/** `ids` 里那些已经就地落定的正文和思考，交给 dropSettled 去重。 */
+export function settledOf(
+  items: Item[],
+  ids: ReadonlySet<string>,
+): { text: string[]; thinking: string[] } {
+  const out = { text: [] as string[], thinking: [] as string[] };
+  for (const it of items) {
+    if (!ids.has(it.id)) continue;
+    if (it.kind === "assistant") out.text.push(it.text);
+    else if (it.kind === "thinking") out.thinking.push(it.text);
+  }
+  return out;
 }
 
 /**

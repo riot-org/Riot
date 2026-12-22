@@ -24,6 +24,9 @@ export default {
   "kernel.fork.compacted": "이 메시지는 압축되어 여기서 분기할 수 없습니다.",
   "kernel.fork.failed": "분기하지 못했습니다. 원래 세션은 그대로입니다.",
   "kernel.history.noRedo": "다시 적용할 되돌리기가 없습니다. 다시 보내거나 대화를 이어가면 복원할 수 없습니다.",
+  "kernel.history.undoConflict": "다음 파일은 이후에 다시 변경되었습니다. 덮어쓰지 않도록 어떤 파일도 바꾸지 않았습니다: {files}",
+  "kernel.history.undoUnavailable": "이번 턴의 변경은 되돌릴 수 없습니다. 파일 내용이 모두 저장되어 있지 않습니다.",
+  "kernel.history.undoWriteFailed": "{path}에 쓸 수 없어 원래대로 돌려놓았습니다: {error}",
 
   // ── 압축 ────────────────────────────────────────────────────
   "kernel.compact.empty": "아직 대화 내용이 없어 압축할 것이 없습니다.",

@@ -3902,7 +3902,7 @@
           "type": "object"
         },
         {
-          "description": "本会话的净改动(输入框上方的会话改动条)。",
+          "description": "本会话的净改动(环境栏和侧边抽屉的「会话改动」)。",
           "properties": {
             "method": {
               "const": "session.changes",
@@ -3916,6 +3916,71 @@
               },
               "required": [
                 "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "各轮各改了什么(每轮末尾的改动卡)。给 `message_id` 就只算那一轮,\n并带上逐行差异;不给则是全部轮,只有文件和行数。",
+          "properties": {
+            "method": {
+              "const": "session.turn_changes",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "message_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "撤销一轮的文件改动,`redo` 时放回去。对话不动;文件后来又被改过就\n整个不做、报错。空闲时才能做。",
+          "properties": {
+            "method": {
+              "const": "session.undo_turn",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "message_id": {
+                  "type": "string"
+                },
+                "redo": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "session_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session_id",
+                "message_id"
               ],
               "type": "object"
             }
@@ -5190,6 +5255,33 @@
             },
             "result": {
               "const": "changes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "properties": {
+                "turns": {
+                  "items": {
+                    "$ref": "#/$defs/TurnChanges"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "turns"
+              ],
+              "type": "object"
+            },
+            "result": {
+              "const": "turn_changes",
               "type": "string"
             }
           },
@@ -6797,6 +6889,38 @@
         }
       ]
     },
+    "TurnChanges": {
+      "description": "`session.turn_changes` 的一项:一条提问引出的那一轮改了什么。",
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/FileChange"
+          },
+          "type": "array"
+        },
+        "followUps": {
+          "default": [],
+          "description": "同一轮里后来注入的插话。界面上它们各起一段,而改动按整轮算,卡片\n要落在最后一段的末尾。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "messageId": {
+          "description": "那条提问的消息 id。",
+          "type": "string"
+        },
+        "undo": {
+          "$ref": "#/$defs/TurnUndo"
+        }
+      },
+      "required": [
+        "messageId",
+        "undo",
+        "changes"
+      ],
+      "type": "object"
+    },
     "TurnConfig": {
       "description": "提交一轮所需的完整配置(`turn.submit` 的 RPC 载荷,除用户输入之外的一切)。\n\n宿主从 `AppConfig` + 会话设置解析出它,内核据此现装 provider、联网、视觉、\n子 agent、权限。**不含** MCP / Skill 工具:那些是 trait object,不能跨进程,\n由内核自己从 MCP hub 和技能目录装配(见 M-B4b)。",
       "properties": {
@@ -7009,6 +7133,27 @@
         "compact_threshold_tokens"
       ],
       "type": "object"
+    },
+    "TurnUndo": {
+      "description": "一轮的改动能不能单独撤销(`session.undo_turn`)。",
+      "oneOf": [
+        {
+          "enum": [
+            "ready"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "老会话没存这一轮的终点,或有文件没存正文(二进制、太大)。",
+          "type": "string"
+        },
+        {
+          "const": "undone",
+          "description": "已经撤销,可以恢复。",
+          "type": "string"
+        }
+      ]
     },
     "UiError": {
       "description": "给人看的错误：一句 [`UiText`]，外加一段可选的技术细节。\n\n`detail` 是原始原因 —— 操作系统的错误文本、HTTP 状态、内核的原话。\n它不翻译（多半是英文，或者本来就是机器话），前端放在次要位置。\n给模型看的那一面也用它：模型读 `detail`，不读词典键。",

@@ -9,7 +9,7 @@ import {
   type PermissionResponse,
   type ThinkingPolicy,
 } from "../bridge";
-import { useChangesSection } from "./SessionChangesBar";
+import { useTurnChanges } from "./TurnChangesCard";
 import { hasActiveTodos, useTodoSection } from "./TodoPanel";
 import { thinkingClock, useSession, waitStartedAt } from "../hooks/useSession";
 import { assistantMessageId, latestForkPoint } from "../hooks/session/history";
@@ -28,8 +28,8 @@ import { NextStepContext, nextStepState, readNextStep, setNextStepWaiting, useNe
 /** 组件发出的话多久之内被撤回算"组件的"（撤回只发生在模型开口之前，几秒内）。 */
 const WIDGET_WITHDRAW_MS = 60_000;
 
-/** 跑完之后改动条要重算的工具。三个文件工具落基线；Bash 也算 —— 它能
- *  按字面记基线（`cp` / `mv` / `rm`），更要紧的是能把已在改动栏里的文件
+/** 跑完之后改动面板、环境栏要重算的工具。三个文件工具落基线；Bash 也算 —— 它能
+ *  按字面记基线（`cp` / `mv` / `rm`），更要紧的是能把已在改动列表里的文件
  *  删掉：Write 新建、再 `rm -f`，不重算的话那条「A」会一直挂着。 */
 function touchesFiles(name: unknown): boolean {
   return name === "Edit" || name === "Write" || name === "Delete" || name === "Bash";
@@ -246,7 +246,7 @@ export function Chat({
     if (withdrawn?.sessionEmpty) emptiedRef.current?.(sessionId);
   }, [withdrawn, sessionId]);
 
-  // 每有一次会动文件的工具跑完就递增,改动条跟着重新比对 —— 跑轮当中改动
+  // 每有一次会动文件的工具跑完就递增,改动面板跟着重新比对 —— 跑轮当中改动
   // 也要实时长出来,不能等轮子结束才一次性冒出一排文件。Bash 失败也算：
   // `rm -f a && false` 退出码非零，文件照样已经没了。
   const editCount = useMemo(
@@ -255,7 +255,7 @@ export function Chat({
         .length,
     [session.items],
   );
-  // 改动条的刷新键。主 agent 的编辑之外还要盯子 agent：它们改的文件也算
+  // 改动的刷新键。主 agent 的编辑之外还要盯子 agent：它们改的文件也算
   // 这个会话的（内核把基线记到父会话头上），但它们的 Edit / Write / Delete /
   // Bash 不进主会话的 items —— 主会话只看得到 Task 卡片收尾、后台完成通知，
   // 以及任务面板里"正在调哪个工具"那一行。只在那一行是会动文件的工具时把
@@ -274,7 +274,7 @@ export function Chat({
     return `${n}|${sub}`;
   }, [editCount, session.items, session.tasks]);
 
-  // 预览抽屉 / Git 面板跟改动条用同一条线索：Edit / Write 一落盘就重读，
+  // 预览抽屉、改动面板、环境栏用同一条线索：Edit / Write 一落盘就重读，
   // 不能等轮子结束。跳过挂载；后台保活的会话不推 —— 切回来面板会整块
   // 重挂，那一次读的就是新的。
   const changesKeySeen = useRef(changesKey);
@@ -285,20 +285,16 @@ export function Chat({
     filesChangedRef.current?.();
   }, [changesKey, visible]);
 
-  // 输入框上方那一格的占位规则:跑轮期间有没做完的任务清单,就让
-  // 任务临时顶掉改动条;清单全部完成、或轮子停了(含切回已结束的
-  // 会话),任务自动让位 —— 它是进行时的进度,不是要留档的结果。
+  // 任务清单只在跑轮期间、还有没做完的时候占输入框上方那一格;全部完成、
+  // 或轮子停了(含切回已结束的会话)就收走 —— 它是进行时的进度,不是要
+  // 留档的结果。
   const todoActive = busy && hasActiveTodos(session.items);
-  // 状态托盘里归会话这一层的两类：任务清单、本次改动。交给输入框，和那边
-  // 的后台任务、排队排成一行（见 composer/StatusTray）。
+  // 状态托盘里归会话这一层的：任务清单。交给输入框，和那边的后台任务、排队
+  // 排成一行（见 composer/StatusTray）。
   const todoSection = useTodoSection(session.items, todoActive);
-  const changesSection = useChangesSection({
-    sessionId,
-    refreshKey: `${changesKey}/${session.filesRev}`,
-    paused: !visible,
-  });
+  const turnChanges = useTurnChanges({ sessionId, busy, rev: session.filesRev, visible });
   // 输入框是 memo 的：数组每次新建的话它每帧都会重画（见 Composer.tsx）。
-  const traySections = useMemo(() => [todoSection, changesSection], [todoSection, changesSection]);
+  const traySections = useMemo(() => [todoSection], [todoSection]);
 
   // 所有询问都走对话流里的内联卡（照 Claude Code，不弹窗）：换模式的建议、
   // 选择题、环境变量表单，以及 Bash / Write 这类权限确认 —— 后者的卡片
@@ -550,6 +546,7 @@ export function Chat({
             onAnswerChoice={onAnswerChoice}
             permAsks={permAsks}
             onAnswerPermission={onAnswerPermission}
+            turnChanges={turnChanges}
           />
         </NextStepContext.Provider>
         </SubagentsContext.Provider>

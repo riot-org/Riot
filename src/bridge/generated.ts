@@ -929,6 +929,21 @@ export type RpcRequest =
       };
     }
   | {
+      method: "session.turn_changes";
+      params: {
+        message_id?: string | null;
+        session_id: string;
+      };
+    }
+  | {
+      method: "session.undo_turn";
+      params: {
+        message_id: string;
+        redo?: boolean;
+        session_id: string;
+      };
+    }
+  | {
       method: "session.git_changes";
       params: {
         /**
@@ -1376,6 +1391,12 @@ export type RpcResponse =
     }
   | {
       data: {
+        turns: TurnChanges[];
+      };
+      result: "turn_changes";
+    }
+  | {
+      data: {
         git: GitChanges;
       };
       result: "git_changes";
@@ -1457,6 +1478,10 @@ export type RpcResponse =
     };
 export type LineKind = "context" | "add" | "del";
 export type ChangeStatus = ("created" | "modified" | "deleted") | "renamed";
+/**
+ * 一轮的改动能不能单独撤销(`session.undo_turn`)。
+ */
+export type TurnUndo = "ready" | "unavailable" | "undone";
 /**
  * 设置页一次探测（`probe.*`）的结论。
  *
@@ -2331,6 +2356,22 @@ export interface Hunk {
 export interface DiffLine {
   kind: LineKind;
   text: string;
+}
+/**
+ * `session.turn_changes` 的一项:一条提问引出的那一轮改了什么。
+ */
+export interface TurnChanges {
+  changes: FileChange[];
+  /**
+   * 同一轮里后来注入的插话。界面上它们各起一段,而改动按整轮算,卡片
+   * 要落在最后一段的末尾。
+   */
+  followUps?: string[];
+  /**
+   * 那条提问的消息 id。
+   */
+  messageId: string;
+  undo: TurnUndo;
 }
 /**
  * `session.git_changes` 的应答:工作区相对所选基线的差异。

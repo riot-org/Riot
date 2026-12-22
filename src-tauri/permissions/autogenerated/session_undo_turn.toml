@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-session-undo-turn"
+description = "Enables the session_undo_turn command without any pre-configured scope."
+commands.allow = ["session_undo_turn"]
+
+[[permission]]
+identifier = "deny-session-undo-turn"
+description = "Denies the session_undo_turn command without any pre-configured scope."
+commands.deny = ["session_undo_turn"]

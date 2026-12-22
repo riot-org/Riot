@@ -866,7 +866,7 @@ export function App() {
     () => subscribeFilePreview((p) => openTab({ kind: "preview", path: p })),
     [openTab],
   );
-  // 对话里的改动条点了一个文件：diff 开到「改动」标签的会话改动（定位由面板自己取）。
+  // 每轮末尾的改动卡点了一个文件：diff 开到「改动」标签的那一轮（定位由面板自己取）。
   useEffect(() => subscribeChangeReveal(() => openTab({ kind: "changes" })), [openTab]);
   // 回答里的 `browser:` 链接（见 lib/linkIntent）：在内置浏览器里开。
   // 先问宿主手上有哪些页 —— 面板没开时 browserPages 是空的，可模型的

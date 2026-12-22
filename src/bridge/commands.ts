@@ -52,6 +52,8 @@ export type HostCommand =
   | "schedule_ack_missed"
   | "interrupt"
   | "session_changes"
+  | "session_turn_changes"
+  | "session_undo_turn"
   | "apply_patch"
   | "widget_fetch"
   | "apps_list"

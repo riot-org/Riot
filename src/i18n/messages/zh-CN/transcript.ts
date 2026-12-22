@@ -200,6 +200,8 @@ export default {
   "transcript.permission.alwaysRuleNote": "「总是允许」会记下这条规则：",
   "transcript.permission.once": "允许一次",
   "transcript.permission.fromTask": "后台任务「{label}」：{summary}",
+  "transcript.preview.showAll": "展开全部 {count} 行",
+  "transcript.preview.showAllText": "展开全部",
   "transcript.preview.runIn": "将在 {cwd} 执行",
   "transcript.preview.writeFile": "写入文件（{lines} 行 · {bytes} 字节）",
   "transcript.preview.truncated": "… 共 {count} 行，仅显示前段",
@@ -267,7 +269,7 @@ export default {
   "transcript.scope.revokeFailed": "撤销 {host} 失败，授权仍然有效",
   "transcript.scope.allRevoked": "已全部撤销",
 
-  // 文件改动列表与会话改动条
+  // 文件改动列表与每轮的改动卡
   "transcript.change.created": "新增",
   "transcript.change.modified": "修改",
   "transcript.change.deleted": "删除",
@@ -282,10 +284,15 @@ export default {
   "transcript.change.noDiff": "这个文件没能比出逐行差异，请直接看文件本身。",
   "transcript.change.unchanged": "内容没有变化。",
   "transcript.change.truncated": "改动太大，只显示了前面一截。完整内容请看文件本身。",
-  "transcript.changesBar.label": "本次改动 {count} 个文件",
-  "transcript.changesBar.closeTitle": "隐藏改动（之后再改文件时会重新出现）",
-  "transcript.changesBar.title":
-    "本次会话经编辑工具落盘的净改动。提交到 git 之后这里依然保留，直到会话结束。",
+  "transcript.turnChanges.title": "改了 {count} 个文件",
+  "transcript.turnChanges.undone": "已撤销 {count} 个文件的改动",
+  "transcript.turnChanges.undo": "撤销",
+  "transcript.turnChanges.redo": "恢复",
+  "transcript.turnChanges.undoTitle": "把这些文件还原到这一轮之前，对话保留",
+  "transcript.turnChanges.redoTitle": "把这一轮的改动放回去",
+  "transcript.turnChanges.undoBusy": "生成中，结束后才能操作",
+  "transcript.turnChanges.view": "查看改动",
+  "transcript.turnChanges.more": "另外 {count} 个文件",
 
   // Markdown 渲染件
   "transcript.md.cantOpen": "打不开",

@@ -63,6 +63,7 @@ import { HYDRATE_EVENT, LazyMarkdown, Markdown, ProjectRootContext } from "./Mar
 import { AskChoiceCard, EnvVarsCard, ModeSwitchCard, PermissionCard } from "./PermissionDialog";
 import {
   type Block,
+  formatElapsed,
   groupBlocks,
   LiveThinking,
   ProcessGroup,
@@ -72,6 +73,12 @@ import {
 import { SmoothFold } from "./SmoothFold";
 import { TaskNoticeCard } from "./TaskPanel";
 import { ShotViewer, ToolCard } from "./ToolCard";
+import {
+  placeTurnChanges,
+  TurnChangesCard,
+  turnChangesHeight,
+  type TurnChangesState,
+} from "./TurnChangesCard";
 import { TurnRail } from "./TurnRail";
 
 /**
@@ -626,6 +633,7 @@ export const Transcript = memo(function Transcript({
   forkOrigin,
   jumpTo,
   onJumped,
+  turnChanges,
 }: {
   sessionId: string;
   items: Item[];
@@ -696,6 +704,8 @@ export const Transcript = memo(function Transcript({
    */
   jumpTo?: { messageId: string; nonce: number };
   onJumped?: () => void;
+  /** 各轮改了哪些文件（每轮末尾的改动卡，见 TurnChangesCard）。 */
+  turnChanges?: TurnChangesState;
 }) {
   const { t } = useT();
   const boxRef = useRef<HTMLDivElement>(null);
@@ -1900,6 +1910,21 @@ export const Transcript = memo(function Transcript({
       ),
     [appUpdates, turns],
   );
+  // 每轮末尾的改动卡。最后一轮要等它真的收场：生成中、停着等用户答的都还没完。
+  const tailOpen =
+    busy || !turnChanges?.tailReady || !!modeAsk || !!choiceAsk || !!permAsks?.length;
+  const changesByTurn = useMemo(() => {
+    const at = placeTurnChanges(
+      turnChanges?.turns ?? [],
+      turns.map((tn) => {
+        const b = tn.blocks[0];
+        return b?.kind === "row" && b.item.kind === "user" ? b.item.id : undefined;
+      }),
+      turns.map((tn) => tn.blocks.length > 1),
+    );
+    if (tailOpen) at.delete(turns.length - 1);
+    return at;
+  }, [turnChanges, turns, tailOpen]);
   // 分叉点落在哪一轮。轮尾是工具结果（停在工具中间）时对不上，就不画 —— 侧栏的记号还在。
   const forkTurn = useMemo(() => {
     const mid = forkOrigin?.messageId;
@@ -1969,8 +1994,14 @@ export const Transcript = memo(function Transcript({
   //
   // 当过最后一轮的例外，用量到的真实高度（见 liveTurnHeights）。
   const turnHeights = useMemo(
-    () => turns.map((t) => liveTurnHeights.current.get(t.key) ?? estimateTurnHeight(t.blocks, colWidth)),
-    [turns, colWidth],
+    () =>
+      turns.map((t, i) => {
+        const seen = liveTurnHeights.current.get(t.key);
+        if (seen !== undefined) return seen;
+        const card = changesByTurn.get(i);
+        return estimateTurnHeight(t.blocks, colWidth) + (card ? turnChangesHeight(card) : 0);
+      }),
+    [turns, colWidth, changesByTurn],
   );
   // 正在流的思考挂进尾部那个组的组尾 —— 它落定后就进这个组（见
   // groupBlocks 的 liveThink），挂在别处落定时就是一次换位。正文已经
@@ -2067,6 +2098,10 @@ export const Transcript = memo(function Transcript({
               // 生成中的那一轮先不挂：版本要等这一轮结束才存，挂上去的只会是上一轮的。
               const ups = busy && ti === turns.length - 1 ? undefined : updatesByTurn.get(ti);
               return ups ? <AppUpdateBars sessionId={sessionId} updates={ups} /> : null;
+            })()}
+            {(() => {
+              const tc = changesByTurn.get(ti);
+              return tc ? <TurnChangesCard sessionId={sessionId} turn={tc} busy={busy} /> : null;
             })()}
             {ti === forkTurn && forkOrigin ? <ForkRule origin={forkOrigin} /> : null}
           </div>
@@ -2923,7 +2958,7 @@ function Dots({
     </div>
   );
   // 头几秒不报时:答得快的时候跳一下数字，看着像出了故障。
-  const secs = timed && elapsed >= 3 ? `${elapsed}s` : "";
+  const secs = timed && elapsed >= 3 ? formatElapsed(elapsed) : "";
   if (!label && !secs) return dots;
   return (
     <div className="wait-note" role="status">

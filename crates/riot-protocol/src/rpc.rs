@@ -4,7 +4,7 @@
 //! 但所有调用仍然穿过这里定义的类型 —— 这样阶段 B 拆进程时
 //! 只需要换一个 transport 实现。见 ARCHITECTURE.md §2.2
 
-use crate::changes::{FileChange, GitChanges, RestorePreview, RestoreResult};
+use crate::changes::{FileChange, GitChanges, RestorePreview, RestoreResult, TurnChanges};
 use crate::event::AgentEvent;
 use crate::fork::{ForkFiles, ForkPreview, ForkWorktree};
 use crate::id::{RequestId, SessionId, TurnId};
@@ -206,9 +206,26 @@ pub enum RpcRequest {
         session_id: SessionId,
         model: Box<ModelEndpoint>,
     },
-    /// 本会话的净改动(输入框上方的会话改动条)。
+    /// 本会话的净改动(环境栏和侧边抽屉的「会话改动」)。
     #[serde(rename = "session.changes")]
     SessionChanges { session_id: SessionId },
+    /// 各轮各改了什么(每轮末尾的改动卡)。给 `message_id` 就只算那一轮,
+    /// 并带上逐行差异;不给则是全部轮,只有文件和行数。
+    #[serde(rename = "session.turn_changes")]
+    SessionTurnChanges {
+        session_id: SessionId,
+        #[serde(default)]
+        message_id: Option<String>,
+    },
+    /// 撤销一轮的文件改动,`redo` 时放回去。对话不动;文件后来又被改过就
+    /// 整个不做、报错。空闲时才能做。
+    #[serde(rename = "session.undo_turn")]
+    SessionUndoTurn {
+        session_id: SessionId,
+        message_id: String,
+        #[serde(default)]
+        redo: bool,
+    },
     /// 工作区相对所选基线的差异(侧边抽屉的 Git 面板)。
     #[serde(rename = "session.git_changes")]
     SessionGitChanges {
@@ -477,6 +494,9 @@ pub enum RpcResponse {
     },
     Changes {
         changes: Vec<FileChange>,
+    },
+    TurnChanges {
+        turns: Vec<TurnChanges>,
     },
     GitChanges {
         git: GitChanges,

@@ -13,11 +13,23 @@ import { diffStat, hasImage, noteToolRunning, summarize, ToolCard, ToolThumb } f
 /** 正在流的那段思考的计时（见 useSession 的 thinkingClock）。`end` = 已转去写正文。 */
 export type ThinkClock = { start: number; end?: number };
 
-/** 思考时长的读法：「12 秒」「1 分 5 秒」。不足一秒按一秒说。 */
+/** 时长的读法：「12 秒」「1 分 5 秒」「1 小时 2 分 5 秒」。不足一秒按一秒说。 */
 export function formatDuration(ms: number): string {
   const total = Math.max(1, Math.round(ms / 1000));
   if (total < 60) return t("common.durSec", { s: total });
-  return t("common.durMinSec", { m: Math.floor(total / 60), s: total % 60 });
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0 ? t("common.durHourMinSec", { h, m, s }) : t("common.durMinSec", { m, s });
+}
+
+/** 状态行计时的读法：「59s」「21m 1s」「2h 5m 5s」。不分界面语言，一律用缩写。 */
+export function formatElapsed(totalSecs: number): string {
+  const h = Math.floor(totalSecs / 3600);
+  const m = Math.floor((totalSecs % 3600) / 60);
+  const s = totalSecs % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
 /**

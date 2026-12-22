@@ -54,6 +54,8 @@ impl Session {
         let Some(dir) = self.checkpoints_dir() else {
             return;
         };
+        // 同一条提问改了重发：上次跑完的终点作废，别拿它和新起点比。
+        crate::checkpoint::remove_end(&dir, user_msg_id);
         let snap = crate::checkpoint::capture(&dir, self.baseline_paths()).await;
         if let Err(e) = crate::checkpoint::save_snapshot(
             &crate::checkpoint::slice_path(&dir, user_msg_id),
@@ -65,16 +67,160 @@ impl Session {
 
     /// 轮次结束 / 回退 / 前进之后：刷 head，顺手清掉没人引用的 blob。
     /// 这些时刻都在 `running` 下，和拍切片串行（见 checkpoint 模块文档）。
-    pub(super) async fn write_head_checkpoint(&self) {
+    /// 返回磁盘和上一份 head 比变了没有。
+    pub(super) async fn write_head_checkpoint(&self) -> bool {
         let Some(dir) = self.checkpoints_dir() else {
-            return;
+            return false;
         };
+        let last = crate::checkpoint::load_snapshot(&crate::checkpoint::head_path(&dir));
         let snap = crate::checkpoint::capture(&dir, self.baseline_paths()).await;
         if let Err(e) = crate::checkpoint::save_snapshot(&crate::checkpoint::head_path(&dir), &snap)
         {
             tracing::warn!(error = %e, "head 检查点没写上盘");
         }
         crate::checkpoint::gc(&dir);
+        !last.is_some_and(|last| crate::checkpoint::same_disk(&last, &snap))
+    }
+
+    /// 轮次结束：把刚写的 head 另存成这一轮的终点，每轮的改动卡靠它。
+    ///
+    /// 不能用下一条提问的切片代替：两轮之间用户自己改的内容会算到这一轮
+    /// 头上。`submitted` 是本轮追加的提问；没有（后台任务唤醒、续跑、重新
+    /// 生成）就算在最近那条提问上 —— 界面上它们也接在那一轮后面。
+    /// `disk_changed` 是 [`Self::write_head_checkpoint`] 的返回值。
+    pub(super) async fn write_turn_end(&self, submitted: Option<&MessageId>, disk_changed: bool) {
+        let Some(dir) = self.checkpoints_dir() else {
+            return;
+        };
+        let id = match submitted {
+            // 切片不在了 = 提问已经撤回，这一轮不存在。
+            Some(id) => Some(id.as_str().to_owned())
+                .filter(|id| crate::checkpoint::slice_path(&dir, id).is_file()),
+            None => self.turn_refs(&dir).await.pop().map(|t| t.prompt),
+        };
+        let Some(id) = id else { return };
+        let Some(head) = crate::checkpoint::load_snapshot(&crate::checkpoint::head_path(&dir))
+        else {
+            return;
+        };
+        // 被唤醒的一轮什么都没改：终点照旧。用户在它之前撤销过的话，重写会把
+        // 撤销算成这一轮的改动，卡片上的「恢复」也跟着没了。
+        if submitted.is_none() && !disk_changed && crate::checkpoint::end_path(&dir, &id).is_file()
+        {
+            return;
+        }
+        if let Err(e) =
+            crate::checkpoint::save_snapshot(&crate::checkpoint::end_path(&dir, &id), &head)
+        {
+            tracing::warn!(error = %e, "这一轮的终点没写上盘");
+        }
+    }
+
+    /// 各轮的起点，按对话顺序（含压缩前归档的）。
+    async fn turn_refs(&self, dir: &std::path::Path) -> Vec<crate::checkpoint::TurnRef> {
+        let have: std::collections::HashSet<String> =
+            crate::checkpoint::list_ids(dir).into_iter().collect();
+        let live = self.history.lock().await;
+        let archived = self.ui_archive.lock().await;
+        let mut out: Vec<crate::checkpoint::TurnRef> = Vec::new();
+        for m in archived.iter().chain(live.iter()) {
+            if !m.is_user_prompt() {
+                continue;
+            }
+            let id = m.id().as_str().to_owned();
+            if have.contains(&id) {
+                out.push(crate::checkpoint::TurnRef {
+                    prompt: id,
+                    follow_ups: Vec::new(),
+                });
+            } else if let Some(turn) = out.last_mut() {
+                turn.follow_ups.push(id);
+            }
+        }
+        out
+    }
+
+    /// 各轮各改了什么：比每轮起点和终点的两份切片。给 `message_id` 就只算
+    /// 那一轮并带逐行差异；不给是全部轮，只有文件和行数。
+    pub async fn turn_changes(&self, message_id: Option<&str>) -> Vec<riot_protocol::TurnChanges> {
+        self.hydrate().await;
+        let Some(dir) = self.checkpoints_dir() else {
+            return Vec::new();
+        };
+        let turns = self.turn_refs(&dir).await;
+        let baselines = self.file_state.baselines().into_iter().collect();
+        let (root, only) = (self.cwd.clone(), message_id.map(str::to_owned));
+        let memo = Arc::clone(&self.turn_stats);
+        // 读盘加逐行比对，长会话要算几十上百轮，不占异步线程。
+        tokio::task::spawn_blocking(move || {
+            crate::checkpoint::turn_changes(&dir, &root, &turns, &baselines, only.as_deref(), &memo)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "各轮改动没算出来");
+            Vec::new()
+        })
+    }
+
+    /// 撤销一轮的文件改动（`redo` 时放回去）。对话不动 —— 要连对话一起退用
+    /// [`Self::restore`]。模型在下一条提问时会被告知（见 [`Self::undo_note`]）。
+    pub async fn undo_turn(&self, message_id: &str, redo: bool) -> Result<(), SessionError> {
+        use crate::checkpoint::UndoError;
+        self.with_idle_lock(async {
+            let unavailable = || SessionError::invalid(ui_error!("kernel.history.undoUnavailable"));
+            let Some(dir) = self.checkpoints_dir() else {
+                return Err(unavailable());
+            };
+            if !self
+                .turn_refs(&dir)
+                .await
+                .iter()
+                .any(|t| t.prompt == message_id)
+            {
+                return Err(unavailable());
+            }
+            let files = crate::checkpoint::undo_turn(
+                &dir,
+                &self.cwd,
+                message_id,
+                &self.file_state.baselines().into_iter().collect(),
+                self.file_state_for_tools().as_ref(),
+                redo,
+            )
+            .await
+            .map_err(|e| match e {
+                UndoError::Unavailable => unavailable(),
+                UndoError::Conflict(files) => SessionError::invalid(ui_error!(
+                    "kernel.history.undoConflict",
+                    files = files.join(", ")
+                )),
+                UndoError::Write { path, error } => SessionError::invalid(ui_error!(
+                    "kernel.history.undoWriteFailed",
+                    path = path,
+                    error = error
+                )),
+            })?;
+            if !files.is_empty() {
+                crate::checkpoint::push_undo_note(
+                    &dir,
+                    crate::checkpoint::UndoNote {
+                        message_id: message_id.to_owned(),
+                        undone: !redo,
+                        files,
+                    },
+                );
+            }
+            // head 是「回退」脏检查的对照，不刷的话这次撤销会被当成用户手改。
+            self.write_head_checkpoint().await;
+            Ok(())
+        })
+        .await
+    }
+
+    /// 上次说话之后用户撤销 / 恢复了哪些改动。说过一次就清。
+    pub(super) fn undo_note(&self) -> Option<Attachment> {
+        let notes = crate::checkpoint::take_undo_notes(&self.checkpoints_dir()?);
+        crate::prompt::undo_reminder(&notes)
     }
 
     pub(super) async fn apply_snapshot(
@@ -101,6 +247,9 @@ impl Session {
         else {
             return;
         };
+        crate::checkpoint::clear_undo_notes(&dir);
+        // 这一轮要重来：上次的终点（连同撤没撤过）作废。
+        crate::checkpoint::remove_end(&dir, user_msg_id);
         let report = self.apply_snapshot(&dir, &snap).await;
         if !report.failed.is_empty() {
             tracing::warn!(failed = report.failed.len(), "重发前写回检查点有文件失败");
@@ -186,6 +335,7 @@ impl Session {
             ) {
                 tracing::warn!(error = %e, "redo 栈没写上盘，这次回退将无法 Redo");
             }
+            crate::checkpoint::clear_undo_notes(&dir);
             let mut result = self.apply_snapshot(&dir, &snap).await;
             // head 是脏检查的对照。回退刚把磁盘换成切片，不刷的话下一次
             // 预览会把这次回退本身当成"用户手改过"报出来。

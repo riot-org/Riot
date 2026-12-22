@@ -548,6 +548,8 @@ pub struct Session {
     suspended: Mutex<riot_protocol::suspend::SuspendState>,
     /// 进行中的半截流（见 [`LiveStream`]）。随 session.resume 快照回给界面。
     live_stream: Mutex<LiveStream>,
+    /// 各轮改动算过的行数（见 [`crate::checkpoint::StatMemo`]）。
+    turn_stats: Arc<crate::checkpoint::StatMemo>,
     /// 会话级 Python 虚拟环境（venv 根目录）。
     ///
     /// 设置后，工具子进程带上 `VIRTUAL_ENV` 且 `<venv>/bin` 排在 PATH
@@ -753,6 +755,7 @@ impl Session {
             pending_asks: Arc::new(PendingAsks::default()),
             suspended: Mutex::new(Default::default()),
             live_stream: Mutex::new(LiveStream::default()),
+            turn_stats: Arc::default(),
             python_venv: Mutex::new(None),
             plugins: Mutex::new(Vec::new()),
             system_prompt_extra: Mutex::new(None),

@@ -56,7 +56,7 @@ function isForkSelf(it: Extract<Item, { kind: "tool" }>): boolean {
 }
 
 /**
- * 清单里还有没做完的活吗。外层用它决定这一格给任务面板还是改动条 ——
+ * 清单里还有没做完的活吗。外层用它决定输入框上方要不要放任务面板 ——
  * 全部 completed 的清单没有进行时价值，不该继续占着输入框上方。
  */
 export function hasActiveTodos(items: Item[]): boolean {

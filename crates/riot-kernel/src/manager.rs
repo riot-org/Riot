@@ -759,6 +759,27 @@ impl SessionManager {
         }
     }
 
+    pub async fn turn_changes(
+        &self,
+        session_id: &str,
+        message_id: Option<&str>,
+    ) -> Vec<riot_protocol::TurnChanges> {
+        match self.get(session_id).await {
+            Some(s) => s.turn_changes(message_id).await,
+            None => Vec::new(),
+        }
+    }
+
+    pub async fn undo_turn(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        redo: bool,
+    ) -> Result<(), RpcError> {
+        let s = self.require(session_id).await?;
+        Ok(s.undo_turn(message_id, redo).await?)
+    }
+
     pub async fn git_changes(
         &self,
         session_id: &str,

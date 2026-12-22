@@ -58,6 +58,7 @@ export default {
   "common.chars": "{count} 字",
   "common.durSec": "{s} 秒",
   "common.durMinSec": "{m} 分 {s} 秒",
+  "common.durHourMinSec": "{h} 小时 {m} 分 {s} 秒",
   "common.lines": "{count} 行",
   "common.items": "{count} 项",
   "common.files": "{count} 个文件",

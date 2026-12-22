@@ -52,7 +52,7 @@ pub async fn collect(root: &Path, baselines: Vec<(PathBuf, Option<String>)>) -> 
     out
 }
 
-fn diff_one(
+pub(crate) fn diff_one(
     root: &Path,
     path: &Path,
     before: Option<&str>,
@@ -273,7 +273,7 @@ impl FileStateCache for PersistingBaselines {
 ///
 /// 两样东西刻意分开。"读过没读过"必须各算各的 —— 共享缓存的话，父读过的
 /// 文件子 agent 没看就能改（见 `subagent::TaskTool::build_job`）。但"这个
-/// 会话改了什么"是按会话问的：用户看输入框上方那条改动栏时，不会区分是
+/// 会话改了什么"是按会话问的：用户看「会话改动」时，不会区分是
 /// 主 agent 还是它派出去的子 agent 动的手。此前子 agent 的基线记在它自己
 /// 那份缓存里，随任务结束一起丢掉，改动栏就漏了它们改的文件（真实事故：
 /// 子 agent 新建的文件在改动栏里一个都没有，主 agent 只改了一个就只显示

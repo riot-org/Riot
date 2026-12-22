@@ -1,8 +1,8 @@
 //! 变更集的传输形状。
 //!
-//! 两个面板共用这一套形状:输入框上方的"本次会话改动"(session.changes,
-//! 基线来自文件状态缓存)和侧边抽屉的"Git 改动"(session.git_changes,
-//! 工作区相对 HEAD 的未提交差异)。算法都在内核侧;这里只有要跨进程
+//! 三处共用这一套形状:「会话改动」(session.changes,基线来自文件状态
+//! 缓存)、「Git 改动」(session.git_changes,工作区相对 HEAD 的未提交
+//! 差异)、每轮末尾的改动卡(session.turn_changes,比两份检查点切片)。算法都在内核侧;这里只有要跨进程
 //! 走 RPC 的形状定义。
 
 use schemars::JsonSchema;
@@ -57,6 +57,31 @@ pub struct FileChange {
     /// 二进制文件:没有可读的逐行差异,`hunks` 为空、行数为 0。
     #[serde(default)]
     pub binary: bool,
+}
+
+/// 一轮的改动能不能单独撤销(`session.undo_turn`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnUndo {
+    /// 老会话没存这一轮的终点,或有文件没存正文(二进制、太大)。
+    Unavailable,
+    Ready,
+    /// 已经撤销,可以恢复。
+    Undone,
+}
+
+/// `session.turn_changes` 的一项:一条提问引出的那一轮改了什么。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnChanges {
+    /// 那条提问的消息 id。
+    pub message_id: String,
+    /// 同一轮里后来注入的插话。界面上它们各起一段,而改动按整轮算,卡片
+    /// 要落在最后一段的末尾。
+    #[serde(default)]
+    pub follow_ups: Vec<String>,
+    pub undo: TurnUndo,
+    pub changes: Vec<FileChange>,
 }
 
 /// `session.git_changes` 的应答:工作区相对所选基线的差异。
