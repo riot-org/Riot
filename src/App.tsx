@@ -580,8 +580,13 @@ export function App() {
    *  changesRev —— 那个会连带 Git 改动面板的全量 diff、文件树一起重读。 */
   const [envRev, setEnvRev] = useState(0);
   /** 「环境」栏开没开（顶栏设置左边的按钮、分支标签）。不跟会话走：切会话
-   *  时开着就继续开着，内容换成新会话的。 */
+   *  时开着就继续开着，内容换成新会话的。还没开聊的会话例外，见 envBlankFor。 */
   const [envOpen, setEnvOpen] = useState(false);
+  /** 还没开聊的会话不显示环境栏（空白页只留输入框），发出第一条消息才展开。
+   *  用户在空白页自己点开的，记下是哪个会话。没标题就是还没开聊。 */
+  const [envBlankFor, setEnvBlankFor] = useState<string | null>(null);
+  const envBlank = activeSession != null && activeSession.title == null;
+  const envShown = envBlank ? envBlankFor === activeSession.id : envOpen;
   /** 右侧工作台面板打开时自动收起环境栏，关闭后再恢复；期间用户手动点过
    *  环境按钮则放弃自动恢复，尊重显式操作。 */
   const [prevWbOpen, setPrevWbOpen] = useState(wb.open);
@@ -589,6 +594,7 @@ export function App() {
   if (wb.open !== prevWbOpen) {
     setPrevWbOpen(wb.open);
     if (wb.open) {
+      setEnvBlankFor(null);
       if (envOpen) {
         setEnvRestoreAfterDrawer(true);
         setEnvOpen(false);
@@ -598,11 +604,31 @@ export function App() {
       setEnvOpen(true);
     }
   }
-  const toggleEnv = useCallback(() => {
+  const toggleEnv = () => {
+    if (envBlank) {
+      setEnvBlankFor(envShown ? null : activeSession.id);
+      return;
+    }
     setEnvRestoreAfterDrawer(false);
     setEnvOpen((v) => !v);
-  }, []);
-  const envVisible = Boolean(envOpen && activeSession && !offChat);
+  };
+  /**
+   * 会话开聊了，展开环境栏。放不下（会变成盖在对话上的浮层）和手机上不自动
+   * 展开，除非用户在空白页已经自己点开了；右侧面板开着就等它关了再展开。
+   */
+  const openEnvOnStart = (sessionId: string) => {
+    if (sessionId !== activeSession?.id) return;
+    const { sidebarOpen: open, sidebarW: w, isMobile: mobile } = fitLeft.current;
+    const fits = !mobile && window.innerWidth - (open ? w : 0) >= ENV_DOCK_MIN;
+    if (envShown) setEnvOpen(true);
+    else if (!fits) setEnvOpen(false);
+    else if (wb.open) setEnvRestoreAfterDrawer(true);
+    else setEnvOpen(true);
+    setEnvBlankFor(null);
+  };
+  const openEnvOnStartRef = useRef(openEnvOnStart);
+  openEnvOnStartRef.current = openEnvOnStart;
+  const envVisible = Boolean(envShown && activeSession && !offChat);
   /** 收起动画那一拍里内容还要留着，滑完/淡出后再卸载 EnvPanel。 */
   const envPresent = usePresence(envVisible);
 
@@ -1152,6 +1178,10 @@ export function App() {
    * 的那一瞬间侧栏不空着。
    */
   const onFirstMessage = useCallback((sessionId: string, text: string) => {
+    // 每次发送都会走到这里，没标题的才是第一条。
+    if (sessionsRef.current.find((s) => s.id === sessionId)?.title == null) {
+      openEnvOnStartRef.current(sessionId);
+    }
     setSessions((prev) =>
       prev.map((s) =>
         s.id === sessionId && !s.title ? { ...s, title: titleExcerpt(text) } : s,
@@ -1515,7 +1545,7 @@ export function App() {
             onWorktreeMenu={worktreeMenu}
             repo={repoStatus}
             onOpenEnv={toggleEnv}
-            envOpen={envOpen}
+            envOpen={envShown}
             onBranchMenu={branchMenu}
           />
         )}
