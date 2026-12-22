@@ -86,6 +86,18 @@ struct Input {
     /// command). Letters, digits and underscores only. Not with background modes.
     #[serde(default)]
     capture_stdout_as: Option<String>,
+    /// Store several secrets from one command: stdout must be one JSON object
+    /// of strings, `{"NAME": "value", ...}`, and each key is stored like
+    /// `capture_stdout_as` (letters, digits and underscores). Use it instead of
+    /// one command per value, e.g. all of a site's cookies. Not with
+    /// `capture_stdout_as` or background modes.
+    #[serde(default)]
+    capture_stdout_json: bool,
+    /// With `capture_stdout_as` / `capture_stdout_json`: sites the stored value may also be sent to,
+    /// besides commands — `web:host` or `web:*.host` (e.g. `web:app.example.com`
+    /// for a cookie of that site). Omit and it can only go to commands.
+    #[serde(default)]
+    capture_scope: Option<Vec<String>>,
 }
 
 pub struct Bash;
@@ -213,7 +225,11 @@ impl Tool for Bash {
              (`gh auth token`, `aws sts get-session-token --query ...`) sets \
              `capture_stdout_as: \"NAME\"`: the output is stored for this session without \
              being shown to you. A value stored this way is only passed to a command \
-             that names it (`$NAME`), and the user confirms that.\n\
+             that names it (`$NAME`), and the user confirms that. If it is meant for a \
+             site instead (a cookie or token of that site), also set `capture_scope: \
+             [\"web:host\"]` so it can be used there as `${{env:NAME}}`. Several values \
+             at once (all of a site's cookies): print one JSON object `{{\"NAME\": \"value\"}}` \
+             and set `capture_stdout_json: true` — one command, one approval.\n\
              - Quote paths that contain spaces: `cd \"/a/My Documents\"`, not \
              `cd /a/My Documents`.\n\
              \n\
@@ -374,6 +390,31 @@ impl Tool for Bash {
                 ));
             }
         }
+        if parsed.capture_stdout_json {
+            if parsed.capture_stdout_as.is_some() {
+                return Err(ValidationError::rejected(
+                    "capture_stdout_json 和 capture_stdout_as 二选一：一个存一个值，一个按 JSON 的键存多个。",
+                ));
+            }
+            if parsed.background || parsed.run_in_background {
+                return Err(ValidationError::rejected(
+                    "capture_stdout_json 只能用在前台命令上：后台命令的输出不会回到这里。",
+                ));
+            }
+        }
+        if let Some(scope) = parsed.capture_scope.as_deref() {
+            if parsed.capture_stdout_as.is_none() && !parsed.capture_stdout_json {
+                return Err(ValidationError::rejected(
+                    "capture_scope 要和 capture_stdout_as / capture_stdout_json 一起给：它说的是存下来的值能送到哪儿。",
+                ));
+            }
+            if let Some(bad) = scope.iter().find(|e| !valid_capture_scope_entry(e)) {
+                return Err(ValidationError::rejected(format!(
+                    "capture_scope 的 {bad} 不行：只能写具体站点，`web:host` 或 `web:*.host`\
+                     （如 `web:app.example.com`）。命令行本来就能用，不用写。"
+                )));
+            }
+        }
         if !session_refs.is_empty() && (parsed.background || parsed.run_in_background) {
             return Err(ValidationError::rejected(format!(
                 "{} 是会话里临时存的值，只能交给前台命令。",
@@ -491,7 +532,13 @@ impl Tool for Bash {
         // 调度器那层统一的遮蔽（`user_env::mask`）只换 6 个字符以上的值，
         // 短值只有这里知道。
         if let Some(name) = parsed.capture_stdout_as.as_deref() {
-            let outcome = capture_stdout(&ctx, name, &parsed.command, out, timeout_ms).await;
+            let scope = capture_scope(parsed.capture_scope.as_deref().unwrap_or_default());
+            let outcome = capture_stdout(&ctx, Capture::One(name), &parsed.command, out, timeout_ms, scope).await;
+            return crate::secrets::scrub_outcome(outcome, &used);
+        }
+        if parsed.capture_stdout_json {
+            let scope = capture_scope(parsed.capture_scope.as_deref().unwrap_or_default());
+            let outcome = capture_stdout(&ctx, Capture::Json, &parsed.command, out, timeout_ms, scope).await;
             return crate::secrets::scrub_outcome(outcome, &used);
         }
 
@@ -544,17 +591,77 @@ fn session_layer_refs(command: &str, ctx: &ToolContext) -> Vec<String> {
         .collect()
 }
 
-/// `capture_stdout_as`：命令成功时把标准输出存进会话层，不给模型看。失败时
-/// 什么都不存，照常给出错误输出（标准输出也不给 —— 里面可能已经是半个令牌）。
+/// `capture_scope` 的一条写得行不行。只收具体站点：范围是模型自己报的，
+/// `*`、`file:`、`mcp:` 这类宽口子不能由它开 —— 那等于把去向核对整个拆掉。
+/// `web:*.com` 这种只到顶级域的通配同理。
+fn valid_capture_scope_entry(entry: &str) -> bool {
+    let Some(host) = entry.strip_prefix("web:") else {
+        return false;
+    };
+    riot_protocol::secret::valid_scope_entry(entry)
+        && host.strip_prefix("*.").unwrap_or(host).contains('.')
+}
+
+/// 存下来的值能去哪儿：命令行（它本来就是命令的输出）加上模型报的站点。
+fn capture_scope(sites: &[String]) -> Vec<String> {
+    let mut scope = vec!["process".to_owned()];
+    for s in sites {
+        let s = s.to_ascii_lowercase();
+        if !scope.contains(&s) {
+            scope.push(s);
+        }
+    }
+    scope
+}
+
+/// 标准输出怎么存。
+#[derive(Clone, Copy)]
+enum Capture<'a> {
+    /// 整段存成这一个名字（`capture_stdout_as`）。
+    One(&'a str),
+    /// 一个 JSON 对象，每个键存一个（`capture_stdout_json`）。
+    Json,
+}
+
+/// 把 `capture_stdout_json` 的输出拆成（名字, 值）。全部合法才返回：存一半
+/// 比一个都不存更难收拾。错误信息里不带值。
+fn parse_capture_json(stdout: &str) -> Result<Vec<(String, String)>, String> {
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|_| "标准输出不是一个 JSON 对象，什么都没存。输出要是 {\"NAME\": \"值\", ...}。".to_owned())?;
+    let Some(obj) = parsed.as_object().filter(|o| !o.is_empty()) else {
+        return Err("标准输出要是一个非空的 JSON 对象 {\"NAME\": \"值\", ...}，什么都没存。".to_owned());
+    };
+    let mut out = Vec::with_capacity(obj.len());
+    for (k, v) in obj {
+        if !riot_protocol::secret::valid_env_name(k) {
+            return Err(format!(
+                "键 {k} 不能当名字：只能用字母、数字、下划线，且不能以数字开头。什么都没存。"
+            ));
+        }
+        let Some(v) = v.as_str() else {
+            return Err(format!("键 {k} 的值不是字符串，什么都没存。"));
+        };
+        out.push((k.clone(), v.to_owned()));
+    }
+    Ok(out)
+}
+
+/// `capture_stdout_as` / `capture_stdout_json`：命令成功时把标准输出存进会话层，
+/// 不给模型看。失败时什么都不存，照常给出错误输出（标准输出也不给 —— 里面
+/// 可能已经是半个令牌）。
 async fn capture_stdout(
     ctx: &ToolContext,
-    name: &str,
+    how: Capture<'_>,
     command: &str,
     out: riot_protocol::tool::ProcessOutput,
     timeout_ms: u64,
+    scope: Vec<String>,
 ) -> ToolOutcome {
     let hidden = Clamped {
-        text: format!("（标准输出要存为 ${name}，不显示）"),
+        text: match how {
+            Capture::One(name) => format!("（标准输出要存为 ${name}，不显示）"),
+            Capture::Json => "（标准输出要按 JSON 的键存成机密值，不显示）".to_owned(),
+        },
         total_lines: 1,
         truncated: false,
     };
@@ -574,14 +681,41 @@ async fn capture_stdout(
             ui_payload: ui,
         };
     }
-    let value = out.stdout.trim_end_matches(['\n', '\r']).to_owned();
+    let pairs = match how {
+        Capture::One(name) => vec![(name.to_owned(), out.stdout.trim_end_matches(['\n', '\r']).to_owned())],
+        Capture::Json => match parse_capture_json(&out.stdout) {
+            Ok(p) => p,
+            Err(e) => {
+                return ToolOutcome::Failed {
+                    error_for_model: e,
+                    ui_payload: ui,
+                };
+            }
+        },
+    };
     let short: String = command.chars().take(60).collect();
     let source = if command.chars().count() > 60 {
         format!("命令 `{short}…` 的输出")
     } else {
         format!("命令 `{short}` 的输出")
     };
-    match crate::secrets::capture(ctx, name, value, &source, vec!["process".to_owned()]).await {
+    let mut texts = Vec::with_capacity(pairs.len());
+    for (name, value) in pairs {
+        match crate::secrets::capture(ctx, &name, value, &source, scope.clone()).await {
+            Ok(text) => texts.push(text),
+            Err(e) => {
+                let mut msg = e;
+                if !texts.is_empty() {
+                    msg.push_str(&format!("\n\n在它之前已经存下的：\n{}", texts.join("\n\n")));
+                }
+                return ToolOutcome::Failed {
+                    error_for_model: msg,
+                    ui_payload: ui,
+                };
+            }
+        }
+    }
+    match Ok::<_, String>(texts.join("\n\n")) {
         Ok(text) => {
             let mut body = text;
             if !stderr.text.trim().is_empty() {

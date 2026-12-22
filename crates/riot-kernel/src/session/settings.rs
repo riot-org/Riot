@@ -46,6 +46,7 @@ impl Session {
             *self.planning.lock().await = true;
         } else {
             *self.mode.lock().await = m;
+            riot_tools::user_env::set_unrestricted(self.id.as_str(), m == PermissionMode::Unattended);
         }
     }
 

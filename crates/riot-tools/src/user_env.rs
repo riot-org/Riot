@@ -75,6 +75,40 @@ static SEEN: PerSession<(String, String)> = LazyLock::new(|| RwLock::new(HashMap
 /// 所以两边读写同一份会话层。
 static ALIAS: LazyLock<RwLock<HashMap<String, String>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 
+/// 处在「全部放行」档的会话。这些会话里查到的值一律当范围「不限」：
+/// 用户选这一档就是要什么都不拦（见 `PermissionMode::Unattended`），
+/// 敏感值的去向核对也一并交出去。内核在换档、开新一轮时同步。
+static UNRESTRICTED: LazyLock<RwLock<std::collections::HashSet<String>>> =
+    LazyLock::new(|| RwLock::new(std::collections::HashSet::new()));
+
+/// 内核同步会话的权限档：`on` = 在「全部放行」。子 agent 跟着父会话走
+/// （查值时按 [`resolve`] 换成父会话的 id）。
+pub fn set_unrestricted(session: &str, on: bool) {
+    let mut set = UNRESTRICTED.write().unwrap_or_else(|e| e.into_inner());
+    if on {
+        set.insert(session.to_owned());
+    } else {
+        set.remove(session);
+    }
+}
+
+/// 这个会话（已经 resolve 过的 id）在不在「全部放行」。
+fn unrestricted(session: &str) -> bool {
+    UNRESTRICTED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(session)
+}
+
+/// 返回给调用方的范围：「全部放行」的会话里一律「不限」。
+fn effective_scope(session: &str, scope: &[String]) -> Vec<String> {
+    if unrestricted(session) {
+        vec!["*".to_owned()]
+    } else {
+        scope.to_vec()
+    }
+}
+
 /// 比这短的值不遮：`1`、`true`、`dev` 这类会在输出里到处误伤，而它们
 /// 本来也不是机密。
 const MIN_MASK_LEN: usize = 6;
@@ -412,7 +446,7 @@ pub fn lookup(session: &str, name: &str) -> Lookup {
     {
         return Lookup::Found {
             value: v.value.clone(),
-            scope: v.scope.clone(),
+            scope: effective_scope(&session, &v.scope),
             layer: Layer::Session,
             source: v.source.clone(),
         };
@@ -425,7 +459,7 @@ pub fn lookup(session: &str, name: &str) -> Lookup {
     {
         return Lookup::Found {
             value: Secret::new(v.value.clone()),
-            scope: v.scope.clone(),
+            scope: effective_scope(&session, &v.scope),
             layer: Layer::Settings,
             source: "设置".to_owned(),
         };
@@ -571,6 +605,27 @@ mod tests {
 
     fn put(session: &str, name: &str, value: &str) -> Result<(), PutError> {
         session_put(session, name, value.into(), "测试", vec!["web:a.com".into()], 1)
+    }
+
+    #[test]
+    fn 全部放行的会话_范围一律不限_子agent跟父会话走_切回恢复() {
+        let _g = test_lock();
+        clear_sessions();
+        put("ses_full", "X_TOKEN", "tok-123").unwrap();
+        let scope_of = |s: &str| match lookup(s, "X_TOKEN") {
+            Lookup::Found { scope, .. } => scope,
+            _ => panic!("该找到"),
+        };
+        assert_eq!(scope_of("ses_full"), vec!["web:a.com".to_owned()]);
+
+        set_unrestricted("ses_full", true);
+        assert_eq!(scope_of("ses_full"), vec!["*".to_owned()]);
+        session_alias("agent_1", "ses_full");
+        assert_eq!(scope_of("agent_1"), vec!["*".to_owned()], "子 agent 跟父会话的档");
+
+        set_unrestricted("ses_full", false);
+        assert_eq!(scope_of("ses_full"), vec!["web:a.com".to_owned()], "换回别的档范围照旧");
+        clear_sessions();
     }
 
     #[test]

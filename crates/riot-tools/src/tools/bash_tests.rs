@@ -1036,6 +1036,110 @@ fn capture_stdout_as_输出存进保险箱() {
     crate::user_env::clear_sessions();
 }
 
+/// capture_scope：存下来的值除了命令行还能送到报的站点。
+#[test]
+fn capture_scope_站点加进范围() {
+    let _g = vault();
+    let h = harness(FakeProc::new().on("read-cookie", Script::ok("sid-abc-123456\n")));
+    let out = block_on(Bash.call(
+        serde_json::json!({
+            "command": "read-cookie",
+            "capture_stdout_as": "APP_SID",
+            "capture_scope": ["web:App.Example.com", "web:app.example.com"],
+        }),
+        h.ctx.clone(),
+    ));
+    assert!(matches!(out, ToolOutcome::Ok { .. }), "{out:?}");
+    match crate::user_env::lookup("s1", "APP_SID") {
+        crate::user_env::Lookup::Found { scope, .. } => {
+            assert_eq!(scope, ["process", "web:app.example.com"], "小写、去重、命令行留着");
+        }
+        other => panic!("{other:?}"),
+    }
+    crate::user_env::clear_sessions();
+}
+
+/// capture_stdout_json：一条命令存多个值，各自带上范围，值不进结果。
+#[test]
+fn capture_stdout_json_一次存多个() {
+    let _g = vault();
+    let h = harness(FakeProc::new().on(
+        "read-cookies",
+        Script::ok("{\"GH_SID\": \"sid-abc-123456\", \"GH_LOGGED_IN\": \"yes\"}\n"),
+    ));
+    let out = block_on(Bash.call(
+        serde_json::json!({
+            "command": "read-cookies",
+            "capture_stdout_json": true,
+            "capture_scope": ["web:github.com"],
+        }),
+        h.ctx.clone(),
+    ));
+    let ToolOutcome::Ok { model_content, ui_payload, .. } = &out else {
+        panic!("{out:?}");
+    };
+    let text = format!("{model_content:?} {ui_payload:?}");
+    assert!(text.contains("${env:GH_SID}") && text.contains("${env:GH_LOGGED_IN}"), "{text}");
+    assert!(!text.contains("sid-abc"), "值不能出现在结果和界面里：{text}");
+    for (name, want) in [("GH_SID", "sid-abc-123456"), ("GH_LOGGED_IN", "yes")] {
+        match crate::user_env::lookup("s1", name) {
+            crate::user_env::Lookup::Found { value, scope, .. } => {
+                assert_eq!(value.expose(), want);
+                assert_eq!(scope, ["process", "web:github.com"]);
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    crate::user_env::clear_sessions();
+}
+
+/// capture_stdout_json 的输出不合规就一个都不存，报错里不带值。
+#[test]
+fn capture_stdout_json_不合规一个都不存() {
+    let _g = vault();
+    for (stdout, why) in [
+        ("sid-abc-123456", "不是 JSON"),
+        ("{\"OK\": \"sid-abc-123456\", \"bad-name\": \"x\"}", "键不合法"),
+        ("{\"OK\": \"sid-abc-123456\", \"N\": 1}", "值不是字符串"),
+        ("{}", "空对象"),
+    ] {
+        let h = harness(FakeProc::new().on("read", Script::ok(stdout)));
+        let out = block_on(Bash.call(
+            serde_json::json!({ "command": "read", "capture_stdout_json": true }),
+            h.ctx.clone(),
+        ));
+        let ToolOutcome::Failed { error_for_model, .. } = &out else {
+            panic!("{why}: {out:?}");
+        };
+        assert!(!error_for_model.contains("sid-abc"), "{why}: {error_for_model}");
+        assert_eq!(crate::user_env::lookup("s1", "OK"), crate::user_env::Lookup::Missing, "{why}");
+    }
+    let h = harness(FakeProc::new());
+    let both = serde_json::json!({ "command": "x", "capture_stdout_json": true, "capture_stdout_as": "V" });
+    assert!(block_on(Bash.validate_input(&both, &h.ctx)).is_err(), "两个不能一起给");
+    crate::user_env::clear_sessions();
+}
+
+/// capture_scope 只收具体站点，宽口子和单独给都拒。
+#[test]
+fn capture_scope_只收具体站点() {
+    let h = harness(FakeProc::new());
+    let check = |input: serde_json::Value| block_on(Bash.validate_input(&input, &h.ctx));
+    for bad in ["*", "process", "file:/tmp", "mcp:gh", "web:*", "web:*.com", "web:com", "web:"] {
+        let r = check(serde_json::json!({
+            "command": "x", "capture_stdout_as": "V", "capture_scope": [bad],
+        }));
+        assert!(r.is_err(), "{bad} 该拒");
+    }
+    assert!(check(serde_json::json!({ "command": "x", "capture_scope": ["web:a.com"] })).is_err(), "没有 capture_stdout_as");
+    for ok in ["web:a.com", "web:*.a.com"] {
+        let r = check(serde_json::json!({
+            "command": "x", "capture_stdout_as": "V", "capture_scope": [ok],
+        }));
+        assert!(r.is_ok(), "{ok}: {r:?}");
+    }
+}
+
 /// 命令失败时什么都不存。
 #[test]
 fn capture_stdout_as_失败不存() {

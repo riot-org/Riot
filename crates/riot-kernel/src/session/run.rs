@@ -1082,6 +1082,14 @@ impl Session {
             );
         }
 
+        // 「全部放行」连敏感值的去向核对也不做（见 user_env::set_unrestricted）。
+        // 换档时 set_mode 会同步，这里开轮时再对一次：会话可能是带着这一档
+        // 恢复出来的，从没走过 set_mode。
+        riot_tools::user_env::set_unrestricted(
+            self.id.as_str(),
+            *self.mode.lock().await == PermissionMode::Unattended,
+        );
+
         // 权限闸先装：工具装配就要用它（Task 子 agent 与父共用同一个闸）。
         let gate = Arc::new(HostGate {
             sink: sink.clone(),

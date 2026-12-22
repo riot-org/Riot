@@ -4011,8 +4011,9 @@ struct SetCookieInput {
     /// set（写入，默认）或 delete（删除）。
     #[serde(default)]
     action: Option<String>,
-    /// Cookie 名。
-    name: String,
+    /// Cookie 名。单条时必填；用 `cookies` 一次设多条时不给。
+    #[serde(default)]
+    name: Option<String>,
     /// 新的值。set 必填。可以写 `${env:NAME}` 引用保存的机密值（会话里
     /// save_as 存的、或设置里的环境变量），真值由 Riot 填入。
     #[serde(default)]
@@ -4037,6 +4038,110 @@ struct SetCookieInput {
     /// 过期时间，Unix 秒。不给:修改时沿用原来的，新建时是会话 Cookie。
     #[serde(default)]
     expires: Option<f64>,
+    /// 一次设 / 删多条（比如把一个站的登录态整个搬过来）：每项的字段同上，
+    /// 用户只确认一次。给了它就不要再给顶层的 name / value 等。
+    #[serde(default)]
+    cookies: Option<Vec<CookieEntry>>,
+}
+
+/// `cookies` 里的一项，字段同 [`SetCookieInput`] 顶层。
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[allow(dead_code)]
+struct CookieEntry {
+    /// set（默认）或 delete。
+    #[serde(default)]
+    action: Option<String>,
+    /// Cookie 名。
+    name: String,
+    /// 新的值，set 必填。可以写 `${env:NAME}`。
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    http_only: Option<bool>,
+    #[serde(default)]
+    secure: Option<bool>,
+    #[serde(default)]
+    same_site: Option<String>,
+    #[serde(default)]
+    expires: Option<f64>,
+}
+
+/// 这次要改的每一条：给了 `cookies` 就是它的各项，否则是顶层那一条。
+fn cookie_entries(input: &serde_json::Value) -> Vec<&serde_json::Value> {
+    match input.get("cookies").and_then(|v| v.as_array()) {
+        Some(list) => list.iter().collect(),
+        None => vec![input],
+    }
+}
+
+/// 所有条目的 value 里引用到的机密值名，去重。
+fn cookie_secret_names(input: &serde_json::Value) -> Vec<String> {
+    let mut names = Vec::new();
+    for e in cookie_entries(input) {
+        for n in crate::secrets::names_in(e.get("value").and_then(|v| v.as_str()).unwrap_or("")) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+    }
+    names
+}
+
+/// 校验一条。`which` 是给错误信息用的前缀（多条时说第几条）。
+fn validate_cookie_entry(e: &serde_json::Value, which: &str) -> Result<(), ValidationError> {
+    if e.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).is_none() {
+        return Err(ValidationError::rejected(format!("{which}要给 Cookie 的 name。")));
+    }
+    match e.get("action").and_then(|v| v.as_str()) {
+        Some("delete") => Ok(()),
+        None | Some("set") => {
+            let Some(value) = e.get("value").and_then(|v| v.as_str()) else {
+                return Err(ValidationError::rejected(format!("{which}set 要给 value。")));
+            };
+            match e.get("same_site").and_then(|v| v.as_str()) {
+                None | Some("Strict" | "Lax" | "None") => {}
+                Some(_) => {
+                    return Err(ValidationError::rejected(format!(
+                        "{which}same_site 要是 Strict / Lax / None。"
+                    )));
+                }
+            }
+            check_ref_names(value)
+        }
+        Some(_) => Err(ValidationError::rejected(format!("{which}action 要是 set / delete。"))),
+    }
+}
+
+/// 把一条换成宿主要的 [`CookieOp`]，机密值在这里展开。
+async fn cookie_op(
+    ctx: &ToolContext,
+    e: &serde_json::Value,
+    used: &mut Vec<crate::secrets::Used>,
+) -> Result<CookieOp, String> {
+    let text = |key: &str| e.get(key).and_then(|v| v.as_str()).map(ToOwned::to_owned);
+    let name = text("name").unwrap_or_default();
+    match e.get("action").and_then(|v| v.as_str()) {
+        Some("delete") => Ok(CookieOp::Delete {
+            name,
+            domain: text("domain"),
+            path: text("path"),
+        }),
+        None | Some("set") => Ok(CookieOp::Set {
+            name,
+            value: crate::secrets::expand(ctx, &text("value").unwrap_or_default(), None, used).await?,
+            domain: text("domain"),
+            path: text("path"),
+            http_only: e.get("http_only").and_then(serde_json::Value::as_bool),
+            secure: e.get("secure").and_then(serde_json::Value::as_bool),
+            same_site: text("same_site"),
+            expires: e.get("expires").and_then(serde_json::Value::as_f64),
+        }),
+        Some(other) => Err(format!("不认识的 action: {other}")),
+    }
 }
 
 pub struct BrowserSetCookie;
@@ -4049,10 +4154,13 @@ impl Tool for BrowserSetCookie {
 
     fn prompt(&self, _ctx: &PromptContext) -> String {
         format!(
-            "Sets or deletes one cookie of the current page, HttpOnly ones included — \
+            "Sets or deletes cookies of the current page, HttpOnly ones included — \
              page script (`document.cookie`) cannot touch those. `action` is `set` \
              (default) or `delete`.\n\
              \n\
+             - Several cookies at once (e.g. moving a whole login over): put them in \
+             `cookies`, each item with the same fields as a single call. The user \
+             confirms once instead of once per cookie.\n\
              - `set` on a cookie that already exists modifies it: every attribute you \
              leave out (`domain`, `path`, `http_only`, `secure`, `same_site`, `expires`) \
              keeps its current value. Pass only `name` and `value` to change just the \
@@ -4074,8 +4182,13 @@ impl Tool for BrowserSetCookie {
     }
 
     fn describe(&self, input: &serde_json::Value) -> UiText {
-        let n = input.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        match input.get("action").and_then(|v| v.as_str()) {
+        let n = cookie_entries(input)
+            .iter()
+            .filter_map(|e| e.get("name").and_then(|v| v.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first = cookie_entries(input).into_iter().next();
+        match first.and_then(|e| e.get("action")).and_then(|v| v.as_str()) {
             Some("delete") => ui_text!("tools.browser.setCookie.delete", name = n),
             _ => ui_text!("tools.browser.setCookie.set", name = n),
         }
@@ -4086,33 +4199,26 @@ impl Tool for BrowserSetCookie {
         input: &serde_json::Value,
         ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
-        if input
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .is_none()
-        {
-            return Err(ValidationError::rejected("要给 Cookie 的 name。"));
-        }
-        match input.get("action").and_then(|v| v.as_str()) {
-            Some("delete") => Ok(()),
-            None | Some("set") => {
-                let Some(value) = input.get("value").and_then(|v| v.as_str()) else {
-                    return Err(ValidationError::rejected("set 要给 value。"));
-                };
-                match input.get("same_site").and_then(|v| v.as_str()) {
-                    None | Some("Strict" | "Lax" | "None") => {}
-                    Some(_) => {
-                        return Err(ValidationError::rejected(
-                            "same_site 要是 Strict / Lax / None。",
-                        ));
-                    }
-                }
-                check_ref_names(value)?;
-                precheck_page(ctx, &crate::secrets::names_in(value)).await
+        if let Some(list) = input.get("cookies") {
+            let Some(list) = list.as_array().filter(|l| !l.is_empty()) else {
+                return Err(ValidationError::rejected("cookies 要是一个非空数组。"));
+            };
+            if input.get("name").is_some() || input.get("value").is_some() {
+                return Err(ValidationError::rejected(
+                    "给了 cookies 就不要再给顶层的 name / value：每一条都放进 cookies。",
+                ));
             }
-            Some(_) => Err(ValidationError::rejected("action 要是 set / delete。")),
+            for (i, e) in list.iter().enumerate() {
+                validate_cookie_entry(e, &format!("cookies 第 {} 条：", i + 1))?;
+            }
+        } else {
+            validate_cookie_entry(input, "")?;
         }
+        let names = cookie_secret_names(input);
+        if names.is_empty() {
+            return Ok(());
+        }
+        precheck_page(ctx, &names).await
     }
 
     fn check_permissions(
@@ -4120,7 +4226,9 @@ impl Tool for BrowserSetCookie {
         input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        let names = crate::secrets::names_in(input.get("value").and_then(|v| v.as_str()).unwrap_or(""));
+        // 多条一起问一次：搬一个站的登录态要四五条 Cookie，一条一问就是
+        // 四五张一模一样的卡。
+        let names = cookie_secret_names(input);
         if let Some(ask) = crate::secrets::consent(
             &names,
             "web",
@@ -4140,47 +4248,57 @@ impl Tool for BrowserSetCookie {
     }
 
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
-        let text = |key: &str| {
-            input
-                .get(key)
-                .and_then(|v| v.as_str())
-                .map(ToOwned::to_owned)
-        };
-        let name = text("name").unwrap_or_default();
+        let entries = cookie_entries(&input);
+        let total = entries.len();
         let mut used = Vec::new();
-        let op = match input.get("action").and_then(|v| v.as_str()) {
-            Some("delete") => CookieOp::Delete {
-                name,
-                domain: text("domain"),
-                path: text("path"),
-            },
-            None | Some("set") => CookieOp::Set {
-                name,
-                value: match crate::secrets::expand(&ctx, &text("value").unwrap_or_default(), None, &mut used).await {
-                    Ok(v) => v,
-                    Err(hint) => return ToolOutcome::failed(hint),
-                },
-                domain: text("domain"),
-                path: text("path"),
-                http_only: input.get("http_only").and_then(serde_json::Value::as_bool),
-                secure: input.get("secure").and_then(serde_json::Value::as_bool),
-                same_site: text("same_site"),
-                expires: input.get("expires").and_then(serde_json::Value::as_f64),
-            },
-            Some(other) => return ToolOutcome::failed(format!("不认识的 action: {other}")),
-        };
-        let scopes = crate::secrets::scopes_for_host(&used);
-        let res = if scopes.is_empty() {
-            ctx.browser.set_cookie(op).await
-        } else {
-            ctx.browser.set_cookie_guarded(op, scopes).await
-        };
-        let outcome = match res {
-            Ok(out) => ToolOutcome::ok_text(out),
-            Err(e) => ToolOutcome::failed(interact_hint(e)),
-        };
-        crate::secrets::scrub_outcome(outcome, &used)
+        let mut done: Vec<String> = Vec::new();
+        for (i, e) in entries.into_iter().enumerate() {
+            let mut used_here = Vec::new();
+            let op = match cookie_op(&ctx, e, &mut used_here).await {
+                Ok(op) => op,
+                Err(hint) => {
+                    used.extend(used_here);
+                    return crate::secrets::scrub_outcome(
+                        ToolOutcome::failed(partial_cookie_error(&done, i, total, &hint)),
+                        &used,
+                    );
+                }
+            };
+            let scopes = crate::secrets::scopes_for_host(&used_here);
+            let res = if scopes.is_empty() {
+                ctx.browser.set_cookie(op).await
+            } else {
+                ctx.browser.set_cookie_guarded(op, scopes).await
+            };
+            used.extend(used_here);
+            match res {
+                Ok(out) => done.push(out),
+                Err(e) => {
+                    return crate::secrets::scrub_outcome(
+                        ToolOutcome::failed(partial_cookie_error(&done, i, total, &interact_hint(e))),
+                        &used,
+                    );
+                }
+            }
+        }
+        crate::secrets::scrub_outcome(ToolOutcome::ok_text(done.join("\n")), &used)
     }
+}
+
+/// 多条里中途失败：说清楚第几条坏了、前面几条已经生效（别整批重发）。
+fn partial_cookie_error(done: &[String], failed: usize, total: usize, why: &str) -> String {
+    if total == 1 {
+        return why.to_owned();
+    }
+    let mut out = format!("cookies 第 {} 条失败：{why}", failed + 1);
+    if !done.is_empty() {
+        out.push_str(&format!(
+            "\n前 {} 条已经生效，只重发剩下的：\n{}",
+            done.len(),
+            done.join("\n")
+        ));
+    }
+    out
 }
 
 // ── 网络观察（被动）───────────────────────────────────
@@ -5482,7 +5600,33 @@ struct HandoffInput {
     /// 要请用户在浏览器面板里亲自完成的事，一句话（如"登录你的账号"、
     /// "输入短信验证码"）。会原样显示在给用户的卡片上。
     prompt: String,
+    /// 本机浏览器的登录态。必填，逼模型在请用户登录之前先想一遍：这个站
+    /// 用户很可能在 Chrome 里早就登着，搬过来比让人再登一次省事。
+    local_login: LocalLogin,
 }
+
+/// 请用户接管之前，本机浏览器的登录态查过没有。
+///
+/// `[约束]` 必填而不是写在说明里：说明里的"先查本机"实测会被跳过 ——
+/// 模型看到登录墙就已经决定交出去了，调工具时不会回头读那一句。字段要填，
+/// 它就得先回答这个问题。
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum LocalLogin {
+    /// This step is not signing in (a captcha, 2FA code, payment confirmation
+    /// or a dialog that needs a real person).
+    NotSignIn,
+    /// You checked the browsers on this machine and none of them holds a login
+    /// for this site.
+    NoneFound,
+    /// You offered to reuse a login from a browser on this machine and the user
+    /// said no, or reusing it did not get past the login wall.
+    UserDeclined,
+}
+
+/// `local_login` 认得的值，和 [`LocalLogin`] 的序列化名对齐。
+const LOCAL_LOGIN_VALUES: [&str; 3] = ["not_sign_in", "none_found", "user_declined"];
 
 pub struct BrowserHandoff;
 
@@ -5503,6 +5647,16 @@ impl Tool for BrowserHandoff {
              - Write `prompt` so it is clear what they must do. Before using it you have \
              usually already seen the blocker with {BROWSER_VIEW} / {BROWSER_SNAPSHOT} — \
              a login wall or similar.\n\
+             - Signing in: first check whether a browser on this machine (Chrome, \
+             Edge, Safari…) already holds a login for that site. If it does, offer to \
+             reuse it instead of making them sign in again, and only call this tool if \
+             none is found or they decline — `local_login` records which. Ask first: reading \
+             another browser's store may raise a system prompt. Move the values without \
+             seeing them, one approval per step: read all of the site's cookies in ONE \
+             command that prints a JSON object and sets `capture_stdout_json: true` and \
+             `capture_scope: [\"web:<that site>\"]`, then write them all in ONE \
+             {BROWSER_SET_COOKIE} call with `cookies`, each value `${{env:NAME}}` — and \
+             reload. Never print a cookie value.\n\
              - After they finish, the page has changed. Re-run {BROWSER_SNAPSHOT} / \
              {BROWSER_VIEW} before continuing; NEVER reuse the earlier element numbering.\n\
              - This is not a permission request, it is asking a human to act, so it FAILS \
@@ -5544,10 +5698,22 @@ impl Tool for BrowserHandoff {
         _ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
         match input.get("prompt").and_then(|v| v.as_str()) {
-            Some(s) if !s.trim().is_empty() => Ok(()),
-            _ => Err(ValidationError::rejected(
-                "prompt 不能为空:写清楚要用户在面板里做什么。",
-            )),
+            Some(s) if !s.trim().is_empty() => {}
+            _ => {
+                return Err(ValidationError::rejected(
+                    "prompt 不能为空:写清楚要用户在面板里做什么。",
+                ));
+            }
+        }
+        match input.get("local_login").and_then(|v| v.as_str()) {
+            Some(v) if LOCAL_LOGIN_VALUES.contains(&v) => Ok(()),
+            _ => Err(ValidationError::rejected(format!(
+                "local_login 要填 {}。要请用户登录的话，先看本机浏览器（Chrome、Edge、\
+                 Safari…）有没有这个站的登录态：有就问用户要不要复用，搬 Cookie 过来；\
+                 没有（none_found）或用户不要（user_declined）再交给用户。\
+                 不是登录（验证码、二次验证等）填 not_sign_in。",
+                LOCAL_LOGIN_VALUES.join(" / ")
+            ))),
         }
     }
 
@@ -7179,7 +7345,7 @@ mod tests {
     #[test]
     fn 接管握手在各模式下都出卡片() {
         use riot_protocol::permission::PermissionModeState;
-        let input = serde_json::json!({ "prompt": "登录你的账号" });
+        let input = serde_json::json!({ "prompt": "登录你的账号", "local_login": "none_found" });
         for mode in [
             PermissionMode::Default,
             PermissionMode::Plan,
@@ -7211,7 +7377,7 @@ mod tests {
     async fn 接管完成后提示重新查看页面() {
         let out = BrowserHandoff
             .call(
-                serde_json::json!({ "prompt": "过一下验证码" }),
+                serde_json::json!({ "prompt": "过一下验证码", "local_login": "not_sign_in" }),
                 ctx_browser(
                     Arc::new(FakeBrowser::default()),
                     FakeVision::Direct,
@@ -7245,6 +7411,39 @@ mod tests {
             .validate_input(&serde_json::json!({ "prompt": "  " }), &ctx)
             .await;
         assert!(bad.is_err(), "空白 prompt 不该过");
+    }
+
+    /// local_login 必填：没填、填错都拦下，提示里要讲先查本机浏览器。
+    #[tokio::test]
+    async fn 接管要先答本机登录态() {
+        let ctx = ctx_browser(
+            Arc::new(FakeBrowser::default()),
+            FakeVision::Direct,
+            Arc::new(NullFs),
+        );
+        for input in [
+            serde_json::json!({ "prompt": "登录 GitHub" }),
+            serde_json::json!({ "prompt": "登录 GitHub", "local_login": "skipped" }),
+        ] {
+            let err = BrowserHandoff
+                .validate_input(&input, &ctx)
+                .await
+                .expect_err("该拦");
+            assert!(format!("{err:?}").contains("本机浏览器"), "{err:?}");
+        }
+        for v in LOCAL_LOGIN_VALUES {
+            let ok = BrowserHandoff
+                .validate_input(&serde_json::json!({ "prompt": "登录 GitHub", "local_login": v }), &ctx)
+                .await;
+            assert!(ok.is_ok(), "{v}: {ok:?}");
+        }
+        let schema = serde_json::to_value(BrowserHandoff.input_schema()).unwrap();
+        let required = schema["required"].as_array().expect("有 required");
+        assert!(required.iter().any(|v| v == "local_login"), "schema 里要必填：{schema}");
+        let text = schema.to_string();
+        for v in LOCAL_LOGIN_VALUES {
+            assert!(text.contains(v), "schema 枚举和 LOCAL_LOGIN_VALUES 对不上：{v}");
+        }
     }
 
     /// 源码映射:定位目标原样到宿主，宿主的结果原样回模型。
@@ -8075,6 +8274,55 @@ mod tests {
         assert!(call.starts_with("set_cookie_guarded value=\"sid-value-778899\""), "{call}");
         assert!(call.contains("web:*.app.test"), "{call}");
         crate::user_env::clear_sessions();
+    }
+
+    /// 一次设多条：只问一次（卡片上列出全部名字），每条都走宿主复核。
+    #[test]
+    fn set_cookie_多条只确认一次() {
+        let _g = vault();
+        put("GH_SID", "sid-value-112233", &["web:github.com"]);
+        put("GH_HOST_SID", "host-value-445566", &["web:github.com"]);
+        let input = serde_json::json!({
+            "cookies": [
+                { "name": "user_session", "value": "${env:GH_SID}" },
+                { "name": "__Host-user_session_same_site", "value": "${env:GH_HOST_SID}", "secure": true },
+                { "name": "logged_in", "value": "yes" },
+            ]
+        });
+        let PermissionResult::Ask { message, .. } =
+            BrowserSetCookie.check_permissions(&input, &PermissionContext::default())
+        else {
+            panic!("要问");
+        };
+        let msg = format!("{message:?}");
+        assert!(msg.contains("GH_SID") && msg.contains("GH_HOST_SID"), "一张卡列出全部：{msg}");
+
+        let b = browser_at("https://github.com/", "已写入");
+        let ctx = ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs));
+        block_on(BrowserSetCookie.validate_input(&input, &ctx)).expect("合法");
+        let out = block_on(BrowserSetCookie.call(input, ctx));
+        assert!(matches!(out, ToolOutcome::Ok { .. }), "{out:?}");
+        let calls = b.calls.lock().expect("calls").clone();
+        let sets: Vec<_> = calls.iter().filter(|c| c.starts_with("set_cookie")).collect();
+        assert_eq!(sets.len(), 3, "{calls:?}");
+        assert!(sets[0].starts_with("set_cookie_guarded value=\"sid-value-112233\""), "{}", sets[0]);
+        assert!(sets[1].starts_with("set_cookie_guarded value=\"host-value-445566\""), "{}", sets[1]);
+        assert!(sets[2].starts_with("set_cookie Set"), "没用机密值的走普通通道：{}", sets[2]);
+        assert!(!text_of(&out).contains("sid-value"), "{}", text_of(&out));
+        crate::user_env::clear_sessions();
+    }
+
+    /// cookies 和顶层 name 混用、空数组、某一条缺 value 都拦下，并说是第几条。
+    #[test]
+    fn set_cookie_多条的校验() {
+        let b = browser_at("https://github.com/", "");
+        let ctx = ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs));
+        let check = |v: serde_json::Value| block_on(BrowserSetCookie.validate_input(&v, &ctx));
+        assert!(check(serde_json::json!({ "cookies": [] })).is_err());
+        assert!(check(serde_json::json!({ "name": "a", "value": "1", "cookies": [{ "name": "b", "value": "2" }] })).is_err());
+        let err = check(serde_json::json!({ "cookies": [{ "name": "a", "value": "1" }, { "name": "b" }] }))
+            .expect_err("第 2 条缺 value");
+        assert!(format!("{err:?}").contains("第 2 条"), "{err:?}");
     }
 
     /// network save_as：参数原样交给宿主取请求头。
