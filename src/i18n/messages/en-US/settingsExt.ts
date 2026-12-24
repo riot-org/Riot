@@ -69,6 +69,7 @@ export default {
   "settings.skills.projectDir": "Project skills folder",
   "settings.skills.dirPattern": "{dir}/<name>/SKILL.md",
   "settings.skills.found": "Discovered skills",
+  "settings.skills.cut": "Description too long. The model only sees the first 250 characters, not this part: “{cut}”. Move trigger words to the front.",
   "settings.skills.empty.title": "No skills yet",
   "settings.skills.empty.hint": "Create a folder in one of the directories above and put a SKILL.md like this inside:",
   "settings.skills.example":

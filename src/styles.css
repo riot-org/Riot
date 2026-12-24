@@ -9701,6 +9701,13 @@ button.pl-hit:hover:not(:disabled) {
   font-size: 12px;
 }
 
+.ext-item-warn {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--warn-soft);
+  overflow-wrap: anywhere;
+}
+
 .ext-item-detail {
   font-size: 12px;
   line-height: 1.6;

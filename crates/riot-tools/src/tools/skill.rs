@@ -21,7 +21,7 @@ use riot_protocol::ui_text;
 
 /// 技能卡片定义在协议层：发现技能的 `riot-config` 和这个工具都要用它，
 /// 而 `riot-config` 不该为一个数据结构去依赖整个工具库。
-pub use riot_protocol::tool::SkillCard;
+pub use riot_protocol::tool::{SKILL_DESC_MAX, SkillCard};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct Input {
@@ -60,8 +60,8 @@ impl Tool for SkillTool {
         );
         for s in &self.skills {
             // 描述截断进清单：这里的预算是每轮都付的，一个啰嗦的描述
-            // 会永久占用上下文（AGENT_DESIGN 给的硬顶是 250 字符）。
-            let desc: String = s.description.chars().take(250).collect();
+            // 会永久占用上下文（AGENT_DESIGN 给的硬顶）。
+            let desc: String = s.description.chars().take(SKILL_DESC_MAX).collect();
             p.push_str(&format!("- {}: {desc}\n", s.name));
         }
         p.push_str("\n正文只在加载时进入上下文，所以不要凭名字猜内容 —— 觉得相关就加载。");

@@ -2013,6 +2013,8 @@ export interface SkillInfo {
   source: "builtin" | "plugin" | "global" | "project";
   /** `source === "plugin"` 时是插件 id。 */
   plugin?: string;
+  /** 描述里超出清单上限、模型看不到的那段。没超就没有。 */
+  cut?: string;
   /** 解析失败的原因。没有 = 可用。 */
   error?: UiErrorPayload | null;
 }

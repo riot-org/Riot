@@ -105,6 +105,7 @@ export function SkillsPane({ status, activeRoot }: { status: ConfigStatus; activ
               <ExtItem
                 name={s.name}
                 desc={s.description}
+                warn={s.cut ? t("settings.skills.cut", { cut: s.cut }) : undefined}
                 error={s.error ? renderUiError(s.error) : undefined}
               />
             )}

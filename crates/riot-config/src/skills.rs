@@ -79,6 +79,15 @@ const BUILTIN_SKILLS: &[(&str, &str)] = &[
         "extend-riot",
         include_str!("../builtin/skills/extend-riot/SKILL.md"),
     ),
+    // 正文后半截和每个应用目录里的 AGENTS.md 是同一份（见 [`app_guide`]）。
+    (
+        APP_SKILL,
+        concat!(
+            include_str!("../builtin/skills/riot-app/SKILL.md"),
+            "\n",
+            include_str!("../builtin/app-guide.md")
+        ),
+    ),
     (
         "add-mcp",
         include_str!("../builtin/skills/add-mcp/SKILL.md"),
@@ -105,6 +114,19 @@ const BUILTIN_SKILLS: &[(&str, &str)] = &[
         include_str!("../builtin/skills/address-comments/SKILL.md"),
     ),
 ];
+
+/// 讲怎么写 Riot 应用的内置技能。
+const APP_SKILL: &str = "riot-app";
+
+/// Riot 应用的约定（目录、清单、权限、服务端、界面接口），给模型看的。
+///
+/// 两处用同一份：宿主写进每个应用的 `AGENTS.md`，内置技能 `riot-app` 接在自己
+/// 的正文后面。只有前者的话，用户在普通对话里说「写个 Riot 应用」时应用目录
+/// 还不存在，模型没有任何地方能读到这些 —— 真出过，它是靠翻本机恰好有的
+/// Riot 源码做出来的。
+pub fn app_guide(data_dir: &str) -> String {
+    include_str!("../builtin/app-guide.md").replace("<DATA_DIR>", data_dir)
+}
 
 /// 发现结果：能用的进工具，有问题的报给设置页。
 #[derive(Default)]
@@ -161,6 +183,10 @@ pub struct SkillInfo {
     /// `source == "plugin"` 时是插件 id。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    /// 描述里模型看不到的那段（超出清单上限被截掉的）。触发词落在这里，模型就
+    /// 想不起用它，而设置页显示的是全文、看不出问题 —— 所以要单独说。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
     /// 解析失败的原因（词典键 + 细节）。None = 这个技能可用。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<UiError>,
@@ -301,7 +327,10 @@ fn scan_builtin(out: &mut Discovered) {
         // 内置技能没有目录：它不在文件系统上，也就不可能有同目录的数据文件。
         // 因此 `${SKILL_DIR}` 对它没有意义（有用例守着这一点）。
         match parse_skill(raw, name, Path::new("")) {
-            Ok((card, slash_only)) => {
+            Ok((mut card, slash_only)) => {
+                if *name == APP_SKILL {
+                    card.body = fill_config_dir(&card.body, &global_dir());
+                }
                 if out.cards.iter().any(|c| c.name == card.name) {
                     tracing::debug!(name = %card.name, "用户写了同名技能，内置的那份让位");
                 } else {
@@ -318,6 +347,16 @@ fn scan_builtin(out: &mut Discovered) {
             }),
         }
     }
+}
+
+/// 把 `<配置目录>` 换成这台机器上的真实路径。
+///
+/// `[取舍]` 只对 [`APP_SKILL`] 做。那个技能要模型往配置目录里**写**东西，只给
+/// 推断规则（设没设 XDG、各平台在哪）时实测会猜错：机器上两处都有 `riot/`，它
+/// 挑了看着更像的那个。别的技能里 `<配置目录>` 是在讲布局，留着占位更清楚。
+fn fill_config_dir(body: &str, skills_dir: &Path) -> String {
+    let dir = skills_dir.parent().unwrap_or(Path::new("."));
+    body.replace("<配置目录>", &dir.display().to_string())
 }
 
 /// 解析一个 SKILL.md。返回 `(卡片, 是否只给用户调)`。
@@ -369,6 +408,12 @@ fn parse_skill(raw: &str, fallback_name: &str, dir: &Path) -> Result<(SkillCard,
     ))
 }
 
+/// 描述超出清单上限的那段，没超是 None。
+fn cut_part(description: &str) -> Option<String> {
+    let rest: String = description.chars().skip(riot_protocol::tool::SKILL_DESC_MAX).collect();
+    (!rest.trim().is_empty()).then_some(rest)
+}
+
 /// 设置页的技能清单：可用的和有问题的都列出来。
 pub fn list(project_root: Option<&Path>, plugins: &[crate::plugins::Loaded]) -> Vec<SkillInfo> {
     let global = global_dir();
@@ -409,6 +454,12 @@ pub fn list(project_root: Option<&Path>, plugins: &[crate::plugins::Loaded]) -> 
                 },
                 source: source.into(),
                 plugin,
+                // 只给用户 `/` 调的不进清单，描述多长都不影响。
+                cut: if d.slash_only.contains(&c.name) {
+                    None
+                } else {
+                    cut_part(&c.description)
+                },
                 error: None,
             }
         })
@@ -434,6 +485,7 @@ pub fn list(project_root: Option<&Path>, plugins: &[crate::plugins::Loaded]) -> 
             .into(),
             plugin,
             path: p.path.display().to_string(),
+            cut: None,
             error: Some(p.reason),
         }
     }));
@@ -668,7 +720,7 @@ mod tests {
         for c in &out.cards {
             // 清单进工具 prompt，单条描述硬顶 250 字符（见 skill.rs）。
             assert!(
-                c.description.chars().count() <= 250,
+                c.description.chars().count() <= riot_protocol::tool::SKILL_DESC_MAX,
                 "内置技能「{}」的 description 有 {} 字，会被截断",
                 c.name,
                 c.description.chars().count()
@@ -684,6 +736,32 @@ mod tests {
         // 「扩展 Riot」那个正是在讲解这个占位符，文本里出现它是对的。
         // 真正要守的是"没有目录时不做替换"，那是 skill.rs 的职责，
         // 用例在 `riot-tools` 那边（搜 `没有目录的技能不替换占位符`）。
+    }
+
+    /// 普通对话里新建应用时，应用目录和它的 AGENTS.md 都还不存在，模型只有
+    /// 这个技能可读：约定正文必须整份带着，不能只剩一句"去看 AGENTS.md"。
+    #[test]
+    fn 描述超长时给出被截掉的那段() {
+        let max = riot_protocol::tool::SKILL_DESC_MAX;
+        assert_eq!(cut_part(&"长".repeat(max)), None, "刚好到顶不算超");
+        assert_eq!(cut_part(&format!("{}剪一下", "长".repeat(max))).as_deref(), Some("剪一下"));
+    }
+
+    #[test]
+    fn 应用技能带着整份应用约定() {
+        let mut out = Discovered::default();
+        scan_builtin(&mut out);
+        let c = out.cards.iter().find(|c| c.name == APP_SKILL).expect("有应用技能");
+        assert!(c.body.contains(app_guide("<DATA_DIR>").trim()), "和 AGENTS.md 用同一份正文");
+        for must in ["index.html", "riot.fetch", "`cover`", "16:9", "2 MB", "信任并打开"] {
+            assert!(c.body.contains(must), "应用技能里少了 {must}");
+        }
+        let apps = global_dir().with_file_name("apps");
+        assert!(c.body.contains(&apps.display().to_string()), "要直接给出应用目录的真实路径");
+        assert!(!c.body.contains("<配置目录>"), "不能留着让模型自己推断");
+
+        let g = app_guide("/data/app-1");
+        assert!(g.contains("`/data/app-1/logs/server.log`") && !g.contains("<DATA_DIR>"), "数据目录要填成真实路径");
     }
 
     /// 用户写的同名技能要盖掉内置的。
@@ -761,7 +839,7 @@ mod tests {
             // 清单进工具 prompt，单条描述硬顶 250 字符（见 skill.rs）。
             // 超了会被截断，模型就是在残句上做"要不要加载"的判断。
             assert!(
-                c.description.chars().count() <= 250,
+                c.description.chars().count() <= riot_protocol::tool::SKILL_DESC_MAX,
                 "技能「{}」的 description 有 {} 字，会被截断",
                 c.name,
                 c.description.chars().count()

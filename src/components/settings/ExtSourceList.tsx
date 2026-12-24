@@ -99,6 +99,7 @@ export function ExtItem({
   tags,
   desc,
   detail,
+  warn,
   error,
   mono,
 }: {
@@ -107,6 +108,8 @@ export function ExtItem({
   desc?: string;
   /** 展开后才显示的补充说明。 */
   detail?: ReactNode;
+  /** 能用但有毛病：不用展开就看得见。 */
+  warn?: string | undefined;
   /** 有就是坏的一项：标红，原因直接摊开。 */
   error?: ReactNode;
   /** 描述用等宽字（hooks 的命令行）。 */
@@ -148,6 +151,7 @@ export function ExtItem({
             {desc}
           </span>
         ) : null}
+        {warn ? <span className="ext-item-warn">{warn}</span> : null}
         {open && detail ? <span className="ext-item-detail">{detail}</span> : null}
       </span>
     </button>

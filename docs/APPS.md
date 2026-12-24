@@ -51,6 +51,10 @@ riot/                          Riot 的数据目录（config.json 旁边）
   符号链接、`.git`、凭证一律不解），也不带任何人的信任和开关：导进来的应用是
   **待确认**的，不能运行，先过确认页。
 
+- 给 agent 的约定只有一份正文：`crates/riot-config/builtin/app-guide.md`。宿主把它
+  写进每个应用的 `AGENTS.md`；内置技能 `riot-app` 也带着它，用户在普通对话里说
+  「做个 Riot 应用」、应用目录还不存在时靠的是技能。改接口、改清单字段只改这一处。
+
 详见 `src-tauri/src/apps.rs` 模块头。
 
 ---

@@ -662,6 +662,17 @@ fn load_consent(root: &Path) -> Consent {
     out
 }
 
+/// 启动时就把信任记录定下来（没有就建，旧版就过渡）。
+///
+/// `[约束]` 要赶在任何 agent 开工之前。过渡会把**此刻盘上**的应用当成升级前就有的、
+/// 记成已信任；拖到第一次读记录才做的话，全新安装的机器上 agent 写出的头一个应用
+/// 会混进这一批，后台服务命令也不经确认页就能跑。
+pub fn settle_consent(root: &Path) {
+    locked(&consent_path(root), || {
+        load_consent(root);
+    });
+}
+
 /// 最早的应用把同意过的域名写在自己的 `app.json` 里。只在还没有记录文件时
 /// 信它这一次，之后 `app.json` 里写什么都不算数。
 fn legacy_from_manifests(root: &Path) -> BTreeMap<String, LegacyConsent> {
@@ -1163,6 +1174,9 @@ fn finish_new(root: &Path, id: &str, dir: &Path, origin: &str) -> Result<AppInfo
 ///
 /// 用英文：和系统提示同一种语言，模型照着写代码时最不容易走样。
 ///
+/// 目录约定、权限、服务端、界面接口这些正文和内置技能 `riot-app` 是同一份
+/// （`riot_config::skills::app_guide`），这里只加这个应用自己的几句。
+///
 /// `data_dir` 是这个应用的运行时数据目录（绝对路径）。写进来没关系：
 /// AGENTS.md 永远不进版本、不随应用分享。
 fn guide(meta: &Meta, data_dir: &Path) -> String {
@@ -1188,7 +1202,7 @@ after that the name and description are the user's.\n",
         "import" => "\nWhere it came from: imported from an exported app package.\n".to_owned(),
         other => format!("\nWhere it came from: {other}\n"),
     };
-    let data_dir = data_dir.display();
+    let reference = riot_config::skills::app_guide(&data_dir.display().to_string());
     format!(
         "# This directory is a Riot app\n\
 \n\
@@ -1196,123 +1210,7 @@ A tool the user keeps and reopens inside Riot. `index.html` is its user interfac
 fragment (or a full document) that Riot runs in its sandboxed widget frame. The user sees it \
 live next to this conversation and on the Apps page.\n\
 {origin_line}\n\
-## What belongs to the app\n\
-\n\
-Everything in this directory is the app: it is versioned (Riot saves a version at the end of \
-every turn) and goes with the app when the user exports or shares it. An app can have more than \
-`index.html` — server code, `package.json`, scripts, tests, docs.\n\
-\n\
-- Use a `.gitignore` here for build output and dependencies. `node_modules/`, `.venv/` and the \
-like are ignored by default.\n\
-- Never put API keys, tokens, passwords or the user's personal data in the app's files. \
-Secrets go in a `.env` file (or another credentials file): Riot never versions or shares those, \
-whatever `.gitignore` says. Commit a `.env.example` listing the variable names instead.\n\
-- Runtime data does NOT go in this directory. Anything the app writes while running — \
-databases, uploads, caches, logs — goes in its data directory, which stays on this machine:\n\
-  `{data_dir}`\n\
-  (`riot-storage.json` there belongs to `riot.storage`; leave it alone.)\n\
-- Riot manages `AGENTS.md` and `.git/`. The name and description in `app.json` belong to the \
-user, who renames the app and restores versions on the Apps page: leave them alone unless a \
-\"Name it\" section below says otherwise. In `app.json` you set `permissions`, `cover` and \
-`server` (below).\n\
-- `cover`: a relative path to an image in this directory, shown on the app's card.\n\
-{naming}\n\
-## Permissions\n\
-\n\
-Declare what the app needs in `app.json` under `permissions`, each with a short `reason`. The \
-user is not asked item by item: on this machine what you declare takes effect as soon as you \
-write it, and at the end of the turn Riot shows the user every permission you added or removed, \
-with your `reason`. So declare only what the app really uses, and say honestly what it is for. \
-The user can switch any item off; the app then gets an error for it, so fail gracefully.\n\
-\n\
-```json\n\
-\"permissions\": {{\n\
-  \"network\": {{ \"domains\": [\"api.example.com\"], \"reason\": \"fetch quotes\" }},\n\
-  \"ai\": {{ \"reason\": \"write the daily summary\" }},\n\
-  \"notifications\": {{ \"reason\": \"price alerts\" }},\n\
-  \"files\": {{ \"reason\": \"import holdings from a CSV\" }},\n\
-  \"menubar\": {{ \"reason\": \"show the latest price\" }},\n\
-  \"background\": {{ \"resident\": true, \"reason\": \"watch prices while the app is closed\" }}\n\
-}}\n\
-```\n\
-\n\
-- `network`: every domain the interface fetches with `riot.fetch`. A domain that isn't listed \
-here is refused outright, so add it before you use it.\n\
-- `ai`: the interface calls a model through `riot.ai.complete`.\n\
-- `notifications`: the interface shows system notifications with `riot.notify`.\n\
-- `files`: the interface opens the system file dialog with `riot.files.open` / `riot.files.save`.\n\
-- `menubar`: the app shows a short text in the system menu bar (the tray on Windows).\n\
-- `background` with `resident: true`: the server (below) starts when Riot starts and is \
-restarted if it exits, without the user opening the app. Only for apps that must keep working \
-while closed (alerts, tickers); it needs a `server`. The interface never runs in the background.\n\
-- An API that needs a permission you didn't declare rejects with an error saying so. Nothing \
-else is wired up yet: other permission kinds can be declared but have no effect.\n\
-- The server needs no permission entry: declaring `server` is the request.\n\
-\n\
-## A server (optional)\n\
-\n\
-If the app needs a backend, declare it in `app.json`: `\"server\": {{ \"command\": [\"node\", \
-\"server.js\"] }}` (an argv array, run in this directory, no shell). Riot starts it when the app \
-opens and restarts it after every turn. It runs in a sandbox that can write only the data \
-directory and temp.\n\
-\n\
-- Listen on `127.0.0.1` at the port in the `PORT` environment variable. `RIOT_APP_DATA` holds \
-the data directory.\n\
-- The interface calls it through relative URLs starting with `_server/`: `fetch(\"_server/api/items\")` \
-reaches `/api/items` on the server. Any method, JSON bodies welcome.\n\
-- Its output goes to `{data_dir}/logs/server.log` — read it when something fails.\n\
-- Install dependencies yourself (`npm install` here); `node_modules/` is not versioned.\n\
-- The server can call Riot: the `RIOT_API_URL` environment variable is a private local URL. POST \
-JSON below it (the same permissions as the interface apply; errors come back as \
-`{{ \"error\", \"message\" }}` with a 4xx/5xx status):\n\
-  - `/notify` `{{ \"title\", \"body\" }}` — a system notification (`notifications`).\n\
-  - `/menubar` `{{ \"title\", \"tooltip\" }}` — set the menu bar item; `\"title\": null` removes it (`menubar`).\n\
-  - `/ai/complete` `{{ \"system\", \"messages\": [{{ \"role\", \"content\" }}], \"maxTokens\" }}` → \
-`{{ \"text\" }}` (`ai`).\n\
-  Example: `fetch(process.env.RIOT_API_URL + \"/menubar\", {{ method: \"POST\", headers: \
-{{ \"content-type\": \"application/json\" }}, body: JSON.stringify({{ title: \"1800.5\" }}) }})`. The URL \
-changes every time the server starts; read it from the environment, never store it.\n\
-\n\
-## The interface (`index.html`)\n\
-\n\
-- Edit it in place. The preview beside the conversation reloads by itself after each edit.\n\
-- To show the app to the user, write a fenced block with the language `app` whose only line \
-is this directory; the conversation runs the app right there. NEVER open `index.html` in a \
-browser or through file:// — outside Riot it has no theme and no `riot.*` APIs, so it renders \
-wrong.\n\
-- Split it into files if you like: relative paths (`./app.js`, `css/main.css`, `img/logo.png`, \
-ES modules) resolve to files in this directory. Use relative paths, never ones starting with `/`. \
-External scripts may load from cdn.jsdelivr.net, cdnjs.cloudflare.com or unpkg.com; nothing else.\n\
-- Style with Riot's theme variables so it follows light and dark: var(--text), var(--text-dim), \
-var(--text-faint), var(--border), var(--accent), var(--bg), var(--bg-card), var(--ok), \
-var(--danger).\n\
-- The app fills a resizable panel: lay it out to the available width and height.\n\
-- fetch() is blocked. For data use `await riot.fetch(url)` (GET only, public http(s), no \
-cookies; only domains declared under `permissions.network`) → `{{ ok, status, json(), text() }}`. Poll every \
-few seconds at most and keep showing the last good value when a call fails.\n\
-- Remember things across opens with `await riot.storage.get(key)`, `riot.storage.set(key, \
-value)`, `riot.storage.remove(key)`, `riot.storage.all()` — JSON values, about 1 MB in total.\n\
-- `riot.sendPrompt(text)` (on a button click) sends text to Riot as the user's next message.\n\
-- `await riot.ai.complete(prompt)` asks a model and resolves to its answer as a string (needs the \
-`ai` permission). Also takes `{{ system, messages: [{{ role: \"user\" | \"assistant\", content }}], \
-maxTokens }}`. Riot makes the call with the user's own provider — the app never sees a key, so \
-NEVER ask the user for an API key or call a model API yourself. The model gets no tools. Riot \
-puts no cap on how often or how much the app calls it, and every call costs the user money: call \
-it when the user asks for something, not in a loop or on a short timer, and cache answers in \
-`riot.storage`.\n\
-- `await riot.notify(title, body)` shows a system notification (needs `notifications`). At most \
-one every few seconds; the title is prefixed with the app's name.\n\
-- `await riot.files.open({{ accept: [\".csv\"], multiple: false, as: \"text\" }})` opens the system \
-file dialog and resolves to `{{ name, size, text }}` (or `base64` with `as: \"base64\"`; an array \
-with `multiple: true`; `null` if the user cancels). `await riot.files.save({{ name: \"report.csv\", \
-text }})` (or `base64`) opens the save dialog and resolves to `true`, `false` if cancelled. Both \
-need the `files` permission and only work from a click handler. The app never learns a path: it \
-gets the content of what the user picked, nothing else. Up to 20 MB per file.\n\
-- `await riot.menubar.set({{ title, tooltip }})` puts a short text (about 24 characters) in the \
-system menu bar; `riot.menubar.clear()` removes it (needs `menubar`; macOS and Windows desktop \
-only — on Windows the text shows in the tray icon's tooltip). Clicking it brings the user back to \
-this app. An item set by the interface disappears when the interface closes; to keep one while \
-the app is closed, set it from a resident server through `RIOT_API_URL`.\n"
+{reference}{naming}"
     )
 }
 
@@ -2705,6 +2603,20 @@ mod tests {
     }
 
     #[test]
+    fn 启动后才写进来的应用是待确认() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("apps");
+        fs::create_dir_all(&root).expect("建根");
+        settle_consent(&root);
+        let dir = root.join("app-x");
+        fs::create_dir_all(&dir).expect("建");
+        fs::write(dir.join("app.json"), r#"{"name":"x","permissions":{"server":{"command":"node s.js"}}}"#)
+            .expect("清单");
+        fs::write(dir.join("index.html"), "<p>x</p>").expect("入口");
+        assert!(!consent_of(&root, "app-x").trusted, "没过确认页就不能算信任");
+    }
+
+    #[test]
     fn 新建_列出_读取() {
         let r = root();
         let a = create(r.path(), " 看盘 ", "自选股", "<p>hi</p>", vec!["Qt.GTimg.cn".into(), "qt.gtimg.cn".into()], "widget")
@@ -2716,6 +2628,8 @@ mod tests {
         let guide = fs::read_to_string(Path::new(&a.dir).join(GUIDE)).expect("说明");
         assert!(guide.contains("riot.storage") && guide.contains("saved from a widget"), "{guide}");
         assert!(guide.contains("language `app`") && guide.contains("file://"), "要说怎么在对话里展示、别用浏览器开");
+        assert!(guide.contains("16:9") && guide.contains("2 MB"), "封面规格要写明：不合格的图是静默不显示的");
+        assert!(guide.contains(&data_dir(r.path(), &a.id).display().to_string()) && !guide.contains("<DATA_DIR>"));
         // 老应用的说明过时了：打开时换成新的。
         fs::write(Path::new(&a.dir).join(GUIDE), "old").expect("写");
         get(r.path(), &a.id).expect("读");

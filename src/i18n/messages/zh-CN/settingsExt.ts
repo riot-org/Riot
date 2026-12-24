@@ -67,6 +67,7 @@ export default {
   "settings.skills.projectDir": "项目技能目录",
   "settings.skills.dirPattern": "{dir}/<名字>/SKILL.md",
   "settings.skills.found": "已发现的技能",
+  "settings.skills.cut": "描述太长，模型只看得到前 250 字，看不到这段：「{cut}」。把触发词挪到前面。",
   "settings.skills.empty.title": "还没有技能",
   "settings.skills.empty.hint": "在上面的目录里建一个文件夹，放进这样一个 SKILL.md：",
   "settings.skills.example":

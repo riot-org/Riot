@@ -583,6 +583,10 @@ mod tests {
     }
 }
 
+/// 技能描述进清单时最多留几个字符。清单每轮都付费，啰嗦的描述会永久占用上下文。
+/// 截断的那处和设置页的超长提示共用，免得两边说法不一。
+pub const SKILL_DESC_MAX: usize = 250;
+
 /// 一个可用的技能（Skill 工具的清单项）。
 ///
 /// 放在协议层是因为两边都要：`riot-config` 从磁盘发现技能、产出它，
@@ -590,7 +594,8 @@ mod tests {
 #[derive(Debug, Clone)]
 pub struct SkillCard {
     pub name: String,
-    /// 一句话描述：什么时候该用它。进清单，是模型选择的唯一依据。
+    /// 一句话描述：什么时候该用它。进清单，是模型选择的唯一依据；清单里只留
+    /// 前 [`SKILL_DESC_MAX`] 个字符。
     pub description: String,
     /// SKILL.md 所在目录。正文里的相对路径以它为基准。
     pub dir: PathBuf,

@@ -2749,6 +2749,18 @@ fn init_process_logging_to(stderr: bool) {
     if let Err(e) = std::fs::create_dir_all(skills::global_dir()) {
         tracing::warn!(error = %e, "cannot create global skills dir; the settings 'open folder' button will be a no-op");
     }
+
+    // 应用的两个根也先建好。沙箱的可写表只收**已经存在**的目录
+    // （`riot_runtime::sandbox::app_roots`）：一个应用都没有时，agent 在命令里
+    // 建第一个应用目录会被拦下来，要用户放行一次。
+    // 豁免理由：同上。
+    #[allow(clippy::disallowed_methods)]
+    for name in ["apps", "app-data"] {
+        if let Err(e) = std::fs::create_dir_all(skills::global_dir().with_file_name(name)) {
+            tracing::warn!(error = %e, name, "cannot create the apps dir; the first app will need a sandbox exemption");
+        }
+    }
+    apps::settle_consent(&skills::global_dir().with_file_name("apps"));
 }
 
 /// `riot-server exec` 的后台部分：只要内核事件桥和 MCP。

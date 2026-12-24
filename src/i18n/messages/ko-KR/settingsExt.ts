@@ -66,6 +66,7 @@ export default {
   "settings.skills.projectDir": "프로젝트 Skills 폴더",
   "settings.skills.dirPattern": "{dir}/<이름>/SKILL.md",
   "settings.skills.found": "발견된 Skills",
+  "settings.skills.cut": "설명이 너무 깁니다. 모델은 앞 250자만 볼 수 있고 이 부분은 보지 못합니다: “{cut}”. 트리거 단어를 앞으로 옮기세요.",
   "settings.skills.empty.title": "아직 Skills가 없습니다",
   "settings.skills.empty.hint": "위 폴더에 하위 폴더를 만들고 다음과 같은 SKILL.md를 넣으세요:",
   "settings.skills.example":

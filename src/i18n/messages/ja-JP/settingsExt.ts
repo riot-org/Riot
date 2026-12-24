@@ -66,6 +66,7 @@ export default {
   "settings.skills.projectDir": "プロジェクト Skills フォルダ",
   "settings.skills.dirPattern": "{dir}/<名前>/SKILL.md",
   "settings.skills.found": "検出された Skills",
+  "settings.skills.cut": "説明が長すぎます。モデルに見えるのは先頭 250 文字だけで、この部分は見えません：「{cut}」。呼び出しのきっかけになる語を前に移してください。",
   "settings.skills.empty.title": "Skills はまだありません",
   "settings.skills.empty.hint": "上のフォルダ内にフォルダを作り、次のような SKILL.md を置いてください：",
   "settings.skills.example":
