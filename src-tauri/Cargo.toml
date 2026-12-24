@@ -89,7 +89,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["signal"] }
-tokio-util.workspace = true
+# io：网页版把媒体文件流式写进响应（见 src/remote/server.rs）。
+tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 portable-pty = "0.9.0"

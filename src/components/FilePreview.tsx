@@ -7,6 +7,8 @@
 //! 渲染交给 @file-viewer —— 全部在 webview 本地解析（Worker / WASM 自托管），
 //! 文件不出机器。字节由宿主的 `read_file_bytes` 命令读进来：不开 Tauri 的
 //! asset protocol，webview 依旧只有"经命令授权"这一条文件访问路径。
+//! 音视频例外：不整份读进来，由播放器按范围边播边读（见 bridge 的 mediaUrl），
+//! 地址同样要经命令领。
 //!
 //! 样式走宿主接管（styleIsolation: none）：viewer 渲染在普通 DOM 里，
 //! styles.css 可以压它的任何内置样式 —— 深浅皮的硬编码、边距、残留
@@ -18,7 +20,7 @@
 
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 
-import { openPath, readFileBytes, revealInFinder } from "../bridge";
+import { mediaUrl, openPath, readFileBytes, revealInFinder } from "../bridge";
 import { requestLineJump } from "../lib/editorJump";
 import { useTimedFlag } from "../hooks/useTimedFlag";
 import { type Locale, useT } from "../i18n";
@@ -627,7 +629,10 @@ function PreviewBody({
 }) {
   const { t, locale } = useT();
   const ext = extOf(path);
+  const isMedia = !!(VIDEO_MIME[ext] || AUDIO_MIME[ext]);
   const [buf, setBuf] = useState<ArrayBuffer | null>(null);
+  /** 音视频的播放地址。文件没变时重新领到的是同一个，播放不会被打断。 */
+  const [mediaSrc, setMediaSrc] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   /** 错误态"系统应用打开"的失败提示。 */
   const [openErr, flashOpenErr] = useTimedFlag(false, 2000);
@@ -675,6 +680,19 @@ function PreviewBody({
       setErr(null);
     }
     reqRev.current = rev;
+    if (isMedia) {
+      mediaUrl(path).then(
+        (url) => {
+          if (reqRev.current !== rev) return;
+          setErr(null);
+          setMediaSrc(url);
+        },
+        (e: unknown) => {
+          if (reqRev.current === rev) setErr(String(e));
+        },
+      );
+      return;
+    }
     readFileBytes(path).then(
       (b) => {
         if (reqRev.current !== rev) return;
@@ -687,7 +705,7 @@ function PreviewBody({
         if (reqRev.current === rev) setErr(String(e));
       },
     );
-  }, [path, visible, rev]);
+  }, [path, visible, rev, isMedia]);
 
   // 文档里的**本地相对链接**（md 互链、file: 链接）按当前文件所在目录
   // 解析成真实路径，开成新预览标签 —— 文档之间就能接着点。React 的
@@ -725,6 +743,8 @@ function PreviewBody({
             {t("common.openInSystemApp")}
           </button>
         </div>
+      ) : mediaSrc ? (
+        <MediaView src={mediaSrc} path={path} visible={visible} />
       ) : buf ? (
         SOURCE_PREVIEW_EXTS.has(ext) ? (
           // md / svg：默认源码（能改能存），头部按钮切到渲染预览。编辑器
@@ -749,8 +769,6 @@ function PreviewBody({
           </>
         ) : IMAGE_EXTS.has(ext) ? (
           <ImageView buf={buf} path={path} />
-        ) : VIDEO_MIME[ext] || AUDIO_MIME[ext] ? (
-          <MediaView buf={buf} path={path} visible={visible} />
         ) : CODE_EXTS.has(extOf(path)) ? (
           // 代码走 CodeView：CodeMirror 编辑器，能改能存，配色和聊天代码块同一套。
           <CodeView key={path} buf={buf} name={basename(path)} path={path} />
@@ -820,21 +838,11 @@ function ImageView({ buf, path }: { buf: ArrayBuffer; path: string }) {
 /**
  * 编辑区里放音视频（VS Code 同款）。视频用原生控件、居中适应区域；音频用
  * 聊天同款播放条。切去别的标签时暂停 —— 标签藏着（display:none）还在响，
- * 用户找不到哪儿在出声。字节和别的预览一样走 read_file_bytes，受宿主的
- * 预览大小上限约束，超了由外层的错误态给"用系统应用打开"。
+ * 用户找不到哪儿在出声。边播边读，不受预览大小上限约束。
  */
-function MediaView({ buf, path, visible }: { buf: ArrayBuffer; path: string; visible: boolean }) {
-  const ext = extOf(path);
-  const video = VIDEO_MIME[ext];
-  const mime = video ?? AUDIO_MIME[ext] ?? "application/octet-stream";
-  const [src, setSrc] = useState<string | null>(null);
+function MediaView({ src, path, visible }: { src: string; path: string; visible: boolean }) {
+  const video = !!VIDEO_MIME[extOf(path)];
   const wrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const url = URL.createObjectURL(new Blob([buf], { type: mime }));
-    setSrc(url);
-    return () => URL.revokeObjectURL(url);
-  }, [buf, mime]);
 
   useEffect(() => {
     if (visible) return;
@@ -846,9 +854,7 @@ function MediaView({ buf, path, visible }: { buf: ArrayBuffer; path: string; vis
   return (
     <div ref={wrapRef} className={video ? "preview-media preview-media-video" : "preview-media"}>
       {video ? (
-        src ? (
-          <video src={src} controls preload="metadata" playsInline title={path} />
-        ) : null
+        <video src={src} controls preload="metadata" playsInline title={path} />
       ) : (
         <div className="preview-media-audio" title={path}>
           <span className="preview-media-name">{basename(path)}</span>

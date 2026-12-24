@@ -331,12 +331,16 @@ export function Chat({
 
   // 正在流的正文 / 思考不作为 prop 传给 Transcript，放进这个 store 由叶子
   // 订阅（见 lib/liveText）。提交前推进去：订阅的叶子在同一帧里同步重画。
+  //
+  // 藏在后台的会话不推：没人看，却照样每帧解析 Markdown，几个会话一起生成
+  // 时前台跟着卡。字一个不少地在 session 里攒着，切回来那次提交一次补上。
   const [live] = useState(() =>
     createLiveTextStore({ text: session.streaming, thinking: session.thinking }),
   );
   useLayoutEffect(() => {
+    if (!visible) return;
     live.set({ text: session.streaming, thinking: session.thinking });
-  }, [live, session.streaming, session.thinking]);
+  }, [live, visible, session.streaming, session.thinking]);
 
   // 计划 = 对话里最近一次 CreatePlan 调用（见 lib/plan）。右侧抽屉的面板、
   // 标签上的标题、输入框的「构建」键都从这一份派生。

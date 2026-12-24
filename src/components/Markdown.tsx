@@ -1,5 +1,9 @@
 import {
+  Children,
+  cloneElement,
   createContext,
+  Fragment,
+  isValidElement,
   memo,
   startTransition,
   useContext,
@@ -14,12 +18,21 @@ import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkCjkFriendlyGfmStrikethrough from "remark-cjk-friendly-gfm-strikethrough";
 
-import { type AppInfo, appCreate, openInBrowser, readFileBytes, revealInFinder } from "../bridge";
+import { type AppInfo, appCreate, mediaUrl, openInBrowser, readFileBytes, revealInFinder } from "../bridge";
 import { useTimedFlag } from "../hooks/useTimedFlag";
 import { t, useT } from "../i18n";
 import { openSession, sessionIdFromHref } from "../lib/sessionLink";
 import { AGENT_LINK_SCHEME, openSubagent } from "../lib/subagentLink";
-import { splitListRuns, splitMarkdownBlocks } from "../lib/mdBlocks";
+import {
+  parseFence,
+  splitListRuns,
+  splitMarkdown,
+  splitParagraph,
+  splitTable,
+  type FenceBlock,
+  type TableParts,
+} from "../lib/mdBlocks";
+import { advanceCuts, type CodeNode, highlightNodes, newCuts } from "../lib/liveCode";
 import { mayHaveMath, useMathPlugins } from "../lib/mathPlugins";
 import { normalizeMath } from "../lib/mathText";
 import { findBareLocalUrls, isLocalDevUrl, localUrlOfCode } from "../lib/localUrl";
@@ -470,9 +483,7 @@ export const Markdown = memo(function Markdown({
       {animated ? (
         // key 用下标：块只会在末尾长出来，前面的块下标不变、实例不换，
         // DOM 原地复用，淡入不会重播。
-        splitMarkdownBlocks(text).map((block, i) => (
-          <MdBlock key={i} text={block} breaks={breaks} />
-        ))
+        <LiveBlocks text={text} breaks={breaks} />
       ) : (
         <MdChunk text={text} breaks={breaks} />
       )}
@@ -508,19 +519,54 @@ export const REMARK_PLUGINS = [
   remarkRelinkPaths,
 ];
 const REMARK_PLUGINS_BREAKS = [...REMARK_PLUGINS, remarkSoftBreaks];
+/**
+ * 高亮器全局只建一个。rehypeHighlight 每次调用都把三十多种语言重新注册
+ * 一遍，而 react-markdown 每渲染一段就调一次 —— 解析一句短话，大半时间花
+ * 在注册上。它返回的变换函数不带状态，可以一直复用。
+ */
+const highlightTree = rehypeHighlight({ detect: false });
+const rehypeSharedHighlight = () => highlightTree;
 const REHYPE_PLUGINS: NonNullable<Parameters<typeof ReactMarkdown>[0]["rehypePlugins"]> = [
-  [rehypeHighlight, { ignoreMissing: true, detect: false }],
+  rehypeSharedHighlight,
 ];
 const MD_COMPONENTS = { pre: CodeBlock, a: MdLink, img: MdImage, table: MdTable };
 
+type HastRoot = { children: { type: string; tagName?: string; children?: unknown[] }[] };
+
 /** 列表切成几截渲染时，每一截都是片段：只要里面的 `<li>`，外壳由 MdBlock 画。 */
 function rehypeUnwrapList() {
-  return (tree: { children: { type: string; tagName?: string; children?: unknown[] }[] }) => {
+  return (tree: HastRoot) => {
     tree.children = tree.children.flatMap((n) =>
       n.type === "element" && (n.tagName === "ul" || n.tagName === "ol")
         ? ((n.children ?? []) as typeof tree.children)
         : [n],
     );
+  };
+}
+
+/** 段落的一截：去掉外面的 `<p>`。 */
+function rehypeUnwrapParagraph() {
+  return (tree: HastRoot) => {
+    // 引用定义留下的换行丢掉；别的节点原样留着，不该有，但不能悄悄吞掉内容。
+    tree.children = tree.children.flatMap((n) => {
+      if (n.tagName === "p") return (n.children ?? []) as HastRoot["children"];
+      return n.type === "text" ? [] : [n];
+    });
+  };
+}
+
+/** 表格的一截：只留表头，或者只留表体的行。 */
+function rehypeTablePart(part: "thead" | "rows") {
+  return (tree: HastRoot) => {
+    const kids = tree.children
+      .filter((n) => n.tagName === "table")
+      .flatMap((n) => (n.children ?? []) as HastRoot["children"]);
+    tree.children =
+      part === "thead"
+        ? kids.filter((n) => n.tagName === "thead")
+        : kids
+            .filter((n) => n.tagName === "tbody")
+            .flatMap((n) => ((n.children ?? []) as HastRoot["children"]).filter((r) => r.tagName === "tr"));
   };
 }
 
@@ -531,23 +577,172 @@ function remarkLooseList() {
   };
 }
 
-/** 正在流的一个顶层块。列表再按项切开，只重 parse 正在长的那一项。 */
-const MdBlock = memo(function MdBlock({ text, breaks }: { text: string; breaks: boolean }) {
+/** 正在流的正文：按顶层块切开。引用定义补给里面有 `[` 的块。 */
+function LiveBlocks({ text, breaks }: { text: string; breaks: boolean }) {
+  const { blocks, defs } = splitMarkdown(text);
+  return blocks.map((block, i) => (
+    <MdBlock key={i} text={block} breaks={breaks} defs={block.includes("[") ? defs : ""} />
+  ));
+}
+
+/** 这几种围栏不是普通代码（图、组件、应用、公式），交给完整解析。 */
+const SPECIAL_FENCE = new Set(["mermaid", "widget", "app", "svg", "html", "math"]);
+
+/**
+ * 正在流的一个顶层块。块本身也会很长：代码、表格、列表、没有空行的长段落
+ * 各自再切，只重画正在长的那一小截。切不开的整块 parse。
+ */
+const MdBlock = memo(function MdBlock({
+  text,
+  breaks,
+  defs,
+}: {
+  text: string;
+  breaks: boolean;
+  /** 全文的引用定义（见 splitMarkdown）。 */
+  defs: string;
+}) {
+  const fence = parseFence(text);
+  if (fence && !SPECIAL_FENCE.has(fence.lang.toLowerCase())) return <LiveCode fence={fence} />;
+  const table = splitTable(text);
+  if (table) return <LiveTable parts={table} defs={defs} />;
   const runs = splitListRuns(text);
-  if (!runs) return <MdChunk text={text} breaks={breaks} />;
-  return runs.map((run, i) => {
-    if (run.kind === "text") return <MdChunk key={i} text={run.text} breaks={breaks} />;
-    const Tag = run.ordered ? "ol" : "ul";
-    const item = run.segs.length > 1 ? "loose" : "auto";
+  if (runs) {
+    return runs.map((run, i) => {
+      if (run.kind === "text") return <MdChunk key={i} text={run.text} breaks={breaks} defs={defs} />;
+      const Tag = run.ordered ? "ol" : "ul";
+      return (
+        <Tag key={i} {...(run.ordered && run.start !== 1 ? { start: run.start } : {})}>
+          {run.segs.map((seg, j) => (
+            <MdChunk key={j} text={seg} breaks={breaks} defs={defs} item={run.loose ? "loose" : "auto"} />
+          ))}
+        </Tag>
+      );
+    });
+  }
+  // 公式能跨行，而且要先整段改写（见 normalizeMath），不按行切。
+  const lines = mayHaveMath(text) ? null : splitParagraph(text);
+  if (lines && breaks) {
+    // 思考：每个换行都真断行，一截就是完整的几行，各自成块看起来一模一样。
+    // 不用 `<br>` 连成一整段：WebKit 会每帧给整段重新排版，十几万字的思考
+    // 光排版就掉到 30 帧。
     return (
-      <Tag key={i} {...(run.ordered && run.start !== 1 ? { start: run.start } : {})}>
-        {run.segs.map((seg, j) => (
-          <MdChunk key={j} text={seg} breaks={breaks} item={item} />
+      <p>
+        {lines.map((line, i) => (
+          <span key={i} data-lines="" style={LINES_STYLE}>
+            <MdChunk text={line} breaks defs={defs} item="inline" />
+          </span>
         ))}
-      </Tag>
+      </p>
     );
-  });
+  }
+  if (lines) {
+    return (
+      <p>
+        {lines.map((line, i) => (
+          <Fragment key={i}>
+            {i > 0 ? "\n" : null}
+            <MdChunk text={line} breaks={false} defs={defs} item="inline" />
+          </Fragment>
+        ))}
+      </p>
+    );
+  }
+  return <MdChunk text={text} breaks={breaks} defs={defs} />;
 });
+
+const LINES_STYLE: React.CSSProperties = { display: "block" };
+
+/** 正在流的代码块。外壳和落定后是同一个 CodeBlock，里面的代码增量高亮。 */
+function LiveCode({ fence }: { fence: FenceBlock }) {
+  const { lang, code, closed } = fence;
+  // 切到哪了要跨渲染留着。算法只看入参，StrictMode 重复渲染结果一样。
+  const cuts = useRef(newCuts(lang));
+  cuts.current = advanceCuts(cuts.current, lang, code);
+  const { frozen, length } = cuts.current;
+  // 和 mdast 转出来的一样：非空的代码末尾带一个换行。
+  const tail = code ? `${code.slice(length)}\n` : "";
+  const parts = tail ? [...frozen, tail] : frozen;
+  return (
+    <CodeBlock>
+      <code
+        {...(lang ? { className: `hljs language-${lang}` } : {})}
+        {...(closed ? {} : { "data-open": "" })}
+      >
+        {parts.map((part, i) => (
+          <CodePart key={i} lang={lang}>
+            {part}
+          </CodePart>
+        ))}
+      </code>
+    </CodeBlock>
+  );
+}
+
+/** 一截代码。文字放在 children 上：复制、运行都从那里抠原文（见 extractText）。 */
+const CodePart = memo(function CodePart({ lang, children }: { lang: string; children: string }) {
+  return codeNodes(highlightNodes(children, lang));
+});
+
+function codeNodes(nodes: CodeNode[]): React.ReactNode[] {
+  return nodes.map((n, i) =>
+    typeof n === "string" ? n : (
+      <span key={i} className={n.cls}>
+        {codeNodes(n.kids)}
+      </span>
+    ),
+  );
+}
+
+/**
+ * 正在流的表格。每截行各自解析成 `<tr>` 元素再拼回一张表 —— MdTable 要直接
+ * 看见行元素才能排序和导出，所以这里存元素，不能包成组件。
+ */
+function LiveTable({ parts, defs }: { parts: TableParts; defs: string }) {
+  const math = useMathPlugins(mayHaveMath(parts.head) || parts.groups.some(mayHaveMath));
+  const cache = useRef<{ key: unknown[]; rows: Map<string, React.ReactElement[]> }>({ key: [], rows: new Map() });
+  const key = [parts.head, defs, math];
+  // 只留这一次用到的：正在长的那截每帧都是新文字，不清会一直攒。
+  const old = cache.current.key.every((k, i) => k === key[i]) ? cache.current.rows : null;
+  const rows = new Map<string, React.ReactElement[]>();
+  const parse = (body: string, part: "thead" | "rows") => {
+    const id = `${part}\n${body}`;
+    const hit = rows.get(id) ?? old?.get(id) ?? parseTablePart(`${parts.head}\n${body}`, part, defs, math);
+    rows.set(id, hit);
+    return hit;
+  };
+  const thead = parse("", "thead");
+  const all = parts.groups.flatMap((g) => parse(g, "rows"));
+  cache.current = { key, rows };
+  return (
+    <MdTable>
+      {thead}
+      {all.length ? <tbody>{all.map((row, i) => cloneElement(row, { key: i }))}</tbody> : null}
+    </MdTable>
+  );
+}
+
+function parseTablePart(
+  text: string,
+  part: "thead" | "rows",
+  defs: string,
+  math: ReturnType<typeof useMathPlugins>,
+): React.ReactElement[] {
+  // ReactMarkdown 是没有 hooks 的纯函数，直接调用拿到元素。
+  const out = ReactMarkdown({
+    remarkPlugins: [...REMARK_PLUGINS, ...(math ? math.remark : [])],
+    rehypePlugins: [...(math ? math.rehype : []), ...REHYPE_PLUGINS, [rehypeTablePart, part]],
+    urlTransform: keepFileUrls,
+    components: MD_COMPONENTS,
+    children: withDefs(math ? normalizeMath(text) : text, defs),
+  }) as React.ReactElement<{ children?: React.ReactNode }>;
+  return Children.toArray(out.props.children).filter(isValidElement);
+}
+
+/** 引用定义放在前面：放后面的话，没闭合的围栏会把它吞成代码。 */
+function withDefs(text: string, defs: string): string {
+  return defs && text.includes("[") ? `${defs}\n\n${text}` : text;
+}
 
 /**
  * 一段 Markdown 的解析结果，不带外层容器。react-markdown 渲染出来的是
@@ -558,11 +753,16 @@ const MdChunk = memo(function MdChunk({
   text,
   breaks,
   item,
+  defs = "",
 }: {
   text: string;
   breaks: boolean;
-  /** 这段是列表的一截，只渲染出 `<li>`。`loose`：所在的列表是松散的。 */
-  item?: "auto" | "loose";
+  /**
+   * 这段是更大一块的一截，不画外壳。`auto` / `loose`：列表的一截，只渲染出
+   * `<li>`（`loose` = 所在的列表是松散的）；`inline`：段落的一截，不带 `<p>`。
+   */
+  item?: "auto" | "loose" | "inline";
+  defs?: string;
 }) {
   // 公式：这段里有记号才去要 KaTeX（按需加载，见 lib/mathPlugins）。插件
   // 还没到时先按原文显示，不提前改写 —— 改写后的 `$$x$$` 原样露出来更难看。
@@ -579,7 +779,7 @@ const MdChunk = memo(function MdChunk({
       rehype: [
         ...(math ? math.rehype : []),
         ...REHYPE_PLUGINS,
-        ...(item ? [rehypeUnwrapList] : []),
+        ...(item === "inline" ? [rehypeUnwrapParagraph] : item ? [rehypeUnwrapList] : []),
       ],
     }),
     [math, remarkPlugins, item],
@@ -591,7 +791,7 @@ const MdChunk = memo(function MdChunk({
       urlTransform={keepFileUrls}
       components={MD_COMPONENTS}
     >
-      {math ? normalizeMath(text) : text}
+      {withDefs(math ? normalizeMath(text) : text, defs)}
     </ReactMarkdown>
   );
 });
@@ -711,7 +911,7 @@ function MdLink({
   if (!plain && target.kind === "file") {
     const audio = audioMimeOf(target.value);
     if (audio) {
-      return <LocalAudio key={target.value} path={target.value} mime={audio} alt={label} />;
+      return <LocalAudio key={target.value} path={target.value} alt={label} />;
     }
   }
 
@@ -953,12 +1153,12 @@ function MdImage({
   // 音频同理：一条带文件名的播放条。
   const audio = audioMimeOf(target.value);
   if (audio) {
-    return <LocalAudio key={target.value} path={target.value} mime={audio} alt={label} />;
+    return <LocalAudio key={target.value} path={target.value} alt={label} />;
   }
   // 视频同一种写法，就地给播放器（照 Claude：做完的视频直接在对话里看）。
   const video = videoMimeOf(target.value);
   if (video) {
-    return <LocalVideo key={target.value} path={target.value} mime={video} alt={label} />;
+    return <LocalVideo key={target.value} path={target.value} alt={label} />;
   }
   // 不是界面认得的图片类型（模型把 pdf / docx 写成了图片引用）就按
   // 文件链接给，点开走预览，好过一张永远加载不出来的图。
@@ -974,10 +1174,10 @@ function MdImage({
 }
 
 /**
- * 刚读进来的本地媒体 blob，按「路径 + 类型」短暂共享。
+ * 刚读进来的本地图片 blob，按「路径 + 类型」短暂共享。
  *
  * 正在流的那条回答落定时，整条从流式区换成历史行 —— 两个不同的 React
- * 实例。不共享的话，图片 / 视频在那一刻重新读盘：先闪回文件名占位、
+ * 实例。不共享的话，图片在那一刻重新读盘：先闪回文件名占位、
  * 高度塌下去，再撑回原图，对话流跟着跳一下。
  *
  * `[约束]` 只在读完后的很短一段时间里共享，过期就重读。模型常常改完
@@ -988,8 +1188,6 @@ const BLOB_FRESH_MS = 3_000;
 const freshBlobs = new Map<string, { url: string; at: number }>();
 /** blob URL 的持有数。归零后延迟回收：换实例时旧的先卸、新的后挂。 */
 const blobRefs = new Map<string, { n: number; timer: number }>();
-/** 视频封面按 blob URL 记：同一份字节挑一次就够。随 blob 回收一起清。 */
-const posterCache = new Map<string, Poster | null>();
 
 function freshBlob(key: string): string | null {
   const hit = freshBlobs.get(key);
@@ -1013,7 +1211,6 @@ function releaseBlob(url: string) {
   r.timer = window.setTimeout(() => {
     if (r.n > 0) return;
     blobRefs.delete(url);
-    posterCache.delete(url);
     for (const [k, v] of freshBlobs) if (v.url === url) freshBlobs.delete(k);
     URL.revokeObjectURL(url);
   }, BLOB_FRESH_MS);
@@ -1053,6 +1250,51 @@ function useFileBlob(path: string, mime: string): { src: string | null; failed: 
   }, [key, path, mime]);
 
   return { src, failed };
+}
+
+/** 刚领到的播放地址，用处和 freshBlobs 一样：流式那条落定换实例时不闪回占位。 */
+const freshMedia = new Map<string, { url: string; at: number }>();
+
+/**
+ * 本地音视频 → 播放地址（见 bridge 的 mediaUrl）。领不到时 `failed`。
+ * 每次挂载都重新领：文件没变是同一个地址，变了拿到新的。
+ */
+function useMediaSrc(path: string): { src: string | null; failed: boolean } {
+  const [src, setSrc] = useState<string | null>(() => {
+    const hit = freshMedia.get(path);
+    return hit && Date.now() - hit.at < BLOB_FRESH_MS ? hit.url : null;
+  });
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let stale = false;
+    mediaUrl(path).then(
+      (url) => {
+        freshMedia.set(path, { url, at: Date.now() });
+        if (!stale) setSrc(url);
+      },
+      () => {
+        if (!stale) setFailed(true);
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  }, [path]);
+
+  return { src, failed };
+}
+
+/** 视频封面按播放地址记：文件没变就不用重挑。封面是 data URL，只留最近这些。 */
+const POSTER_KEEP = 24;
+const posterCache = new Map<string, Poster | null>();
+
+function keepPoster(src: string, poster: Poster | null) {
+  posterCache.set(src, poster);
+  for (const k of posterCache.keys()) {
+    if (posterCache.size <= POSTER_KEEP) break;
+    posterCache.delete(k);
+  }
 }
 
 /** 磁盘上的一张图：读进来贴出，点击全屏放大（和工具卡片里的截图同一个查看器）。 */
@@ -1108,18 +1350,14 @@ function LocalImage({
 }
 
 /**
- * 磁盘上的一段视频：读进来交给原生播放器。
- *
- * 和图片一样走 readFileBytes → blob：网页版（远程访问）里也是同一条路，
- * 不依赖桌面才有的 asset 协议。代价是整段读进内存，受宿主的预览上限
- * （32 MB）约束 —— 超了就退成文件链接，点开交给系统播放器。演示片、
- * 录屏这类短视频一般在这个量级以内。
+ * 磁盘上的一段视频：交给原生播放器，边播边读（见 useMediaSrc），多大都行。
+ * 桌面和网页版同一条路。读不到时退成文件链接。
  */
-function LocalVideo({ path, mime, alt }: { path: string; mime: string; alt: string }) {
+function LocalVideo({ path, alt }: { path: string; alt: string }) {
   const { t } = useT();
-  const { src, failed } = useFileBlob(path, mime);
+  const { src, failed } = useMediaSrc(path);
   // undefined = 还在挑封面；null = 挑不出来，用播放器默认的第一帧。
-  // 同一份 blob 挑过的封面直接拿（见 posterCache）。
+  // 同一个地址挑过的封面直接拿（见 posterCache）。
   const [poster, setPoster] = useState<Poster | null | undefined>(() =>
     src ? posterCache.get(src) : undefined,
   );
@@ -1134,7 +1372,7 @@ function LocalVideo({ path, mime, alt }: { path: string; mime: string; alt: stri
     }
     let stale = false;
     void posterOf(src).then((p) => {
-      posterCache.set(src, p ?? null);
+      keepPoster(src, p ?? null);
       if (!stale) setPoster(p ?? null);
     });
     return () => {
@@ -1229,6 +1467,8 @@ function VideoPlayer({
         <video
           ref={videoRef}
           className="md-video"
+          // 暂停截图要画进 canvas，见 posterOf。写在 src 前面：React 按顺序设。
+          crossOrigin="anonymous"
           src={src}
           preload="metadata"
           playsInline
@@ -1359,12 +1599,11 @@ function videoBoxStyle(p: Poster): React.CSSProperties {
 /**
  * 磁盘上的一段音频：文件名 + 原生播放条。
  *
- * 读法和视频一样（readFileBytes → blob，网页版也通），受同一个 32 MB 预览
- * 上限；读不到退回文件链接（`plain`，不再绕回这里），点开交给系统播放器。
+ * 读法和视频一样边播边读；读不到退回文件链接（`plain`，不再绕回这里），点开交给系统播放器。
  */
-function LocalAudio({ path, mime, alt }: { path: string; mime: string; alt: string }) {
+function LocalAudio({ path, alt }: { path: string; alt: string }) {
   const { t } = useT();
-  const { src, failed } = useFileBlob(path, mime);
+  const { src, failed } = useMediaSrc(path);
   const name = alt || basename(path);
 
   if (failed) {
@@ -1403,6 +1642,8 @@ type Poster = { src: string; w: number; h: number };
 async function posterOf(src: string): Promise<Poster | undefined> {
   const v = document.createElement("video");
   v.muted = true;
+  // 桌面的播放地址和界面不同源：不声明就画不进 canvas。要在 src 之前设。
+  v.crossOrigin = "anonymous";
   v.preload = "auto";
   v.src = src;
   const once = (ev: string) =>

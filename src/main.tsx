@@ -5,6 +5,7 @@ import { App } from "./App";
 import { applyBackdrop, backdropHint } from "./backdrop";
 import { host } from "./bridge";
 import { RemoteGate } from "./components/RemoteGate";
+import { isCovered } from "./lib/covered";
 // 主题模块加载即生效（挂 data-theme、对齐宿主外观），不等 React 渲染。
 // 组件各自也会 import 它，这里显式引一次是把"启动时一定执行"写明。
 import "./theme";
@@ -147,6 +148,13 @@ function installMacOverlayScrollbar() {
       thumb.classList.remove("show");
       return;
     }
+    const r = el.getBoundingClientRect();
+    // 滑块画在最顶层。设置页、弹窗铺在对话上时，对话还在跟着流式输出往下滚
+    // —— 不拦的话滑块会穿到上面那一页，还把那一页自己的滑块抢走。
+    if (isCovered(el, r)) {
+      if (watched === el) hideNow();
+      return;
+    }
     if (watched !== el) {
       if (watched) ro.unobserve(watched);
       watched = el;
@@ -154,7 +162,6 @@ function installMacOverlayScrollbar() {
       baseH = -1;
       ro.observe(el);
     }
-    const r = el.getBoundingClientRect();
     const pad = 3;
     // 自制拉伸角在右下 16px，滑块别压上去（设置里的提示词和任务详情共用）。
     const grip = el.closest(".ta-resize") ? 16 : 0;

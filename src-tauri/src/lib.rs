@@ -27,6 +27,7 @@ pub mod fence;
 pub use riot_config::{config, hooks, skills, slash};
 mod file_search;
 mod image_file;
+pub mod media;
 mod toolchain;
 mod askpass;
 mod gui_env;
@@ -2286,7 +2287,8 @@ async fn read_image(state: State<'_, AppState>, path: String) -> HostResult<imag
 /// 预览是在 webview 里渲染的：整块字节先在宿主进程里攒一份 Vec、过一次
 /// IPC、再在 JS 侧解析成 DOM / canvas —— 同一份内容同时占着宿主和 webview
 /// 两份内存。上限定在这里是为了不让"点开一个大文件"变成低内存机器上的
-/// OOM。超限让用户走系统应用打开，那条路是流式的。
+/// OOM。超限让用户走系统应用打开，那条路是流式的。音视频不走这里，它们
+/// 边播边读、没有上限（见 [`media`]）。
 const MAX_PREVIEW_FILE: u64 = 32 * 1024 * 1024;
 
 /// 读一个文件的原始字节，给应用内预览（Office / PDF / 图片等）用。
@@ -2314,6 +2316,13 @@ async fn read_file_bytes(state: State<'_, AppState>, path: String) -> HostResult
         .await
         .map_err(|e| ui_error!("host.file.readFailed"; e))?;
     Ok(ipc::Response::new(bytes))
+}
+
+/// 音视频边播边读的地址里那枚票（见 [`media`]）。前端拼成
+/// `riot-media://localhost/<票>`，网页版是 `/__riot_media/<票>`。
+#[host_command]
+async fn media_ticket(state: State<'_, AppState>, path: String) -> HostResult<String> {
+    Ok(state.media().issue(&state, &path).await?)
 }
 
 /// 内容的 SHA-256（小写十六进制）。保存时拿它判断"磁盘上的还是不是
@@ -2996,6 +3005,13 @@ pub fn run() {
             let state = ctx.app_handle().state::<AppState>().inner().clone();
             tauri::async_runtime::spawn(async move {
                 responder.respond(widget_frame::serve(&state, req).await);
+            });
+        })
+        // 音视频边播边读（见 media）。
+        .register_asynchronous_uri_scheme_protocol("riot-media", |ctx, req, responder| {
+            let state = ctx.app_handle().state::<AppState>().inner().clone();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(media::serve(&state, req).await);
             });
         })
         .manage(state)

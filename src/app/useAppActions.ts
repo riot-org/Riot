@@ -25,6 +25,7 @@ import type { ConfirmRequest } from "../components/ConfirmDialog";
 import { EMPTY_WORKBENCH, tabId, type WorkbenchState, type WorkbenchTab } from "../components/Workbench";
 import { useT } from "../i18n";
 import { bindApp, boundApp } from "../lib/appBindings";
+import { inheritEffort } from "../lib/inheritEffort";
 import {
   emitOpenApp,
   type OpenAppView,
@@ -81,6 +82,9 @@ export function useAppActions({
   noteError: (title: string, e: unknown) => void;
 }) {
   const { t } = useT();
+  // 只在建会话那一刻读，不进 editApp 的依赖：会话对象每有动静就换新的。
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
   /**
    * 修改应用：在用户选的对话里改（和定时任务的「运行在」同一套：某个项目
    * 的新会话，或一个现有会话）。工作台挂上这个应用的实时预览，边说边看；
@@ -109,6 +113,7 @@ export function useAppActions({
               // 会话已经建好了，模型停在创建时的全局默认上。
             }
           }
+          info = await inheritEffort(info, activeSessionRef.current);
           setSessions((prev) => [...prev, info]);
           sid = info.id;
         } catch (e) {

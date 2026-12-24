@@ -50,6 +50,7 @@ import type { SettingsTab } from "./Settings";
 export function EnvSide({
   open,
   present,
+  swap,
   session,
   run,
   repo,
@@ -61,6 +62,8 @@ export function EnvSide({
   open: boolean;
   /** 还在画面上（含收起动画）。动画播完再卸载内部 EnvPanel。 */
   present: boolean;
+  /** 正在和工作台抽屉换场：只淡入淡出，不横滑。 */
+  swap: boolean;
   session: SessionInfo | null;
   /** 后台任务、排队插话（Chat 上报，见 useRunStates）。还没上报过是 undefined。 */
   run: RunState | undefined;
@@ -82,6 +85,7 @@ export function EnvSide({
       <aside
         className="env-side"
         data-open={open ? "" : undefined}
+        data-swap={swap ? "" : undefined}
         aria-label={t("app.topbar.env")}
         aria-hidden={!open}
       >

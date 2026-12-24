@@ -23,6 +23,7 @@ import { transcriptView } from "../components/Transcript";
 import type { WorkbenchState } from "../components/Workbench";
 import { forgetSession } from "../hooks/useSession";
 import { useT } from "../i18n";
+import { inheritEffort } from "../lib/inheritEffort";
 import type { PlanState } from "../lib/plan";
 import { revealInFileManagerLabel } from "../lib/platform";
 import { isMissingProjectError } from "../lib/sessionList";
@@ -37,6 +38,7 @@ import { basename } from "../pathDisplay";
  */
 export function useSessionActions({
   sessions,
+  active,
   sessionsRef,
   setSessions,
   applySessions,
@@ -63,6 +65,7 @@ export function useSessionActions({
   noteError,
 }: {
   sessions: SessionInfo[];
+  active: string | null;
   sessionsRef: MutableRefObject<SessionInfo[]>;
   setSessions: Dispatch<SetStateAction<SessionInfo[]>>;
   applySessions: (next: SessionInfo[]) => void;
@@ -195,7 +198,8 @@ export function useSessionActions({
     if (!dir) return;
     try {
       const root = await addProject(dir);
-      const info = await createSession(root);
+      const prevSession = sessionsRef.current.find((s) => s.id === active);
+      const info = await inheritEffort(await createSession(root), prevSession);
       const closed = root === oldRoot ? [] : await removeProject(oldRoot);
       const dropped = new Set(closed);
       for (const id of dropped) {

@@ -455,6 +455,8 @@ struct Inner {
     bg_windows: Mutex<HashMap<String, BgWindow>>,
     /// 应用运行时：界面地址的令牌、服务端进程（见 app_host）。
     app_host: crate::app_host::AppHost,
+    /// 音视频地址的票（见 media）。
+    media: crate::media::Tickets,
     /// 要不要请模型起名：会话的标题（[`AppState::spawn_title_suggestion`]）、
     /// 应用每一版的名字（[`AppState::name_app_versions`]）。`riot exec` 不要：
     /// 一次性运行，没有侧栏也没有版本页，名字没人看，那些请求白花。
@@ -533,6 +535,7 @@ impl Inner {
             bg_tasks: Mutex::default(),
             bg_windows: Mutex::default(),
             app_host: crate::app_host::AppHost::default(),
+            media: crate::media::Tickets::default(),
             name_sessions: interactive,
             naming_apps: std::sync::Mutex::default(),
             naming_failed: Mutex::default(),
@@ -2115,6 +2118,11 @@ impl AppState {
 
     pub(crate) fn env_alerts(&self) -> &crate::env_probe::AlertSeen {
         &self.0.env_alerts
+    }
+
+    /// 音视频地址的票，见 media。
+    pub fn media(&self) -> &crate::media::Tickets {
+        &self.0.media
     }
 
     /// 应用运行时（界面地址的令牌、服务端进程），见 app_host。

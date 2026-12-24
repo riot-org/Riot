@@ -1101,6 +1101,22 @@ export function readFileBytes(path: string): Promise<ArrayBuffer> {
 }
 
 /**
+ * 一个音视频文件的播放地址。播放器自己按范围读（宿主 media.rs），不整份
+ * 进内存，所以没有大小上限，点开就能播、能拖。文件没变时地址不变。
+ *
+ * 不在预览围栏里、不存在、不是音视频时 reject。
+ */
+export async function mediaUrl(path: string): Promise<string> {
+  const ticket = await invoke<string>("media_ticket", { path });
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    return /Win/i.test(navigator.userAgent)
+      ? `http://riot-media.localhost/${ticket}`
+      : `riot-media://localhost/${ticket}`;
+  }
+  return `${location.origin}/__riot_media/${ticket}`;
+}
+
+/**
  * 预览编辑器的保存。`base` 是打开（或上次保存）时那份内容的 SHA-256
  * （见 lib/sha256）；磁盘上已经不是那一版时宿主拒绝写入，抛
  * `host.file.changedOnDisk` —— 调用方让用户选载入磁盘版本还是覆盖。

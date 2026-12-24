@@ -93,6 +93,21 @@ export function lastAssistantIndex(blocks: Block[]): number {
   return -1;
 }
 
+/**
+ * 每条回答估过的高度。工具参数流式到达时每帧都重新分轮、重估所有轮，而
+ * 估一条要把正文逐字扫一遍 —— 不记住的话，开销随整个对话的字数涨。条目
+ * 变了会换新对象，所以按对象记就够，不用比文字。
+ */
+const answerHeights = new WeakMap<object, { width: number; height: number }>();
+
+function answerHeight(item: { text: string }, widthPx: number): number {
+  const hit = answerHeights.get(item);
+  if (hit?.width === widthPx) return hit.height;
+  const height = markdownHeight(item.text, widthPx);
+  answerHeights.set(item, { width: widthPx, height });
+  return height;
+}
+
 function blockHeight(b: Block, widthPx: number, withActions: boolean): number {
   if (b.kind === "fold") return 26;
   const it = b.item;
@@ -108,7 +123,7 @@ function blockHeight(b: Block, widthPx: number, withActions: boolean): number {
     }
     case "assistant":
       // 正文 + 底下一行操作栏（时间、复制……），只有一轮的最后一条有。
-      return markdownHeight(it.text, widthPx) + (withActions ? 28 : 0);
+      return answerHeight(it, widthPx) + (withActions ? 28 : 0);
     case "tool":
       // 卡片默认收着，只剩摘要行。
       return 24;

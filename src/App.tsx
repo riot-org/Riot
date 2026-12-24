@@ -110,7 +110,7 @@ import {
   SchedulesPage,
 } from "./components/SchedulesPage";
 import { Sidebar } from "./components/Sidebar";
-import { SlidePanel, slidesSettled, usePresence } from "./components/SlidePanel";
+import { PANEL_SETTLE_MS, SlidePanel, slidesSettled, usePresence } from "./components/SlidePanel";
 import { Welcome } from "./components/Welcome";
 import { type PermissionPick } from "./components/Composer";
 import { asDirRef, basename, looksAbsPath, relativeTo } from "./pathDisplay";
@@ -143,6 +143,8 @@ import { useAppShortcuts } from "./app/useAppShortcuts";
 import { useWorkbench, useWorkbenchSessionSwitch } from "./app/useWorkbench";
 import { WorkbenchDrawer } from "./app/WorkbenchDrawer";
 import { useDiskRev } from "./app/useDiskRev";
+import { notifyDiskChanged } from "./lib/diskChanged";
+import { inheritEffort } from "./lib/inheritEffort";
 import { useKeptChats } from "./app/useKeptChats";
 import { useLinkGuard } from "./app/useLinkGuard";
 import { useMissingRoots } from "./app/useMissingRoots";
@@ -594,9 +596,19 @@ export function App() {
    *  环境按钮则放弃自动恢复，尊重显式操作。 */
   const [prevWbOpen, setPrevWbOpen] = useState(wb.open);
   const [envRestoreAfterDrawer, setEnvRestoreAfterDrawer] = useState(false);
+  /** 环境栏正在和工作台抽屉换场：这段时间它只淡入淡出、不横滑（见 styles.css
+   *  的 `.env-side[data-swap]`）。让位期间一直留着（恢复时才有
+   *  透明的起点可淡入），恢复后停稳了、或用户手动开关时清掉，手动仍走横滑。 */
+  const [envSwap, setEnvSwap] = useState(false);
+  useEffect(() => {
+    if (!envSwap || !envShown) return;
+    const timer = window.setTimeout(() => setEnvSwap(false), PANEL_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [envSwap, envShown]);
   if (wb.open !== prevWbOpen) {
     setPrevWbOpen(wb.open);
     if (wb.open) {
+      if (envShown) setEnvSwap(true);
       setEnvBlankFor(null);
       if (envOpen) {
         setEnvRestoreAfterDrawer(true);
@@ -604,10 +616,12 @@ export function App() {
       }
     } else if (envRestoreAfterDrawer) {
       setEnvRestoreAfterDrawer(false);
+      setEnvSwap(true);
       setEnvOpen(true);
     }
   }
   const toggleEnv = () => {
+    setEnvSwap(false);
     if (envBlank) {
       setEnvBlankFor(envShown ? null : activeSession.id);
       return;
@@ -626,7 +640,10 @@ export function App() {
     if (envShown) setEnvOpen(true);
     else if (!fits) setEnvOpen(false);
     else if (wb.open) setEnvRestoreAfterDrawer(true);
-    else setEnvOpen(true);
+    else {
+      setEnvSwap(false);
+      setEnvOpen(true);
+    }
     setEnvBlankFor(null);
   };
   const openEnvOnStartRef = useRef(openEnvOnStart);
@@ -1073,8 +1090,8 @@ export function App() {
   const newSession = useCallback(async (root: string) => {
     try {
       let info = await createSession(root);
-      // 开新会话跟当前正在看的那份模型走，而不是全局默认。否则刚在 A
-      // 里换成便宜模型，点「新会话」又跳回设置页那个贵的。
+      // 开新会话跟当前正在看的那份模型和思考力度走，而不是全局默认。否则
+      // 刚在 A 里换成便宜模型，点「新会话」又跳回设置页那个贵的。
       const src = sessionsRef.current.find((s) => s.id === active);
       if (src && (src.provider || src.model)) {
         const provider = src.provider;
@@ -1088,6 +1105,7 @@ export function App() {
           }
         }
       }
+      info = await inheritEffort(info, src);
       setMissing((prev) => {
         if (!prev.has(root)) return prev;
         const next = new Set(prev);
@@ -1347,6 +1365,7 @@ export function App() {
     projectMenu,
   } = useSessionActions({
     sessions,
+    active,
     sessionsRef,
     setSessions,
     applySessions,
@@ -1760,7 +1779,8 @@ export function App() {
                         : {})}
                       {...(jump?.sessionId === s.id ? { jumpTo: jump, onJumped: clearJump } : {})}
                       onTurnEnd={() => setChangesRev((n) => n + 1)}
-                      onFilesChanged={() => setChangesRev((n) => n + 1)}
+                      // 一轮里连着改很多文件时并成每秒一次重读（见 useDiskRev）。
+                      onFilesChanged={notifyDiskChanged}
                       onBusy={(b) => patchSession(s.id, { busy: b })}
                       onPlanChange={onPlanChange}
                       onRunChange={onRunChange}
@@ -1790,6 +1810,7 @@ export function App() {
           <EnvSide
             open={envVisible}
             present={envPresent}
+            swap={envSwap}
             session={activeSession}
             run={activeSession ? runs[activeSession.id] : undefined}
             repo={repoStatus}

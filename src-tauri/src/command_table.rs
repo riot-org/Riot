@@ -145,6 +145,7 @@ command_table! {
         term_busy,
         read_image,
         read_file_bytes,
+        media_ticket,
         write_file_text,
         get_config,
         set_config,

@@ -17,8 +17,11 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
  *  内容会在收起动画播完之前就被卸掉，看到的是空壳在滑。 */
 const SLIDE_MS = 500;
 
+/** 面板开合动画肯定已经播完的时刻（多留一点余量）。 */
+export const PANEL_SETTLE_MS = SLIDE_MS + 40;
+
 /** open 翻 false 后再撑一拍（给退出动画留时间）。 */
-export function usePresence(open: boolean, ms: number = SLIDE_MS + 40): boolean {
+export function usePresence(open: boolean, ms: number = PANEL_SETTLE_MS): boolean {
   const [present, setPresent] = useState(open);
   useEffect(() => {
     if (open) {

@@ -2,7 +2,7 @@ import { micromark } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { describe, expect, it } from "vitest";
 
-import { splitListRuns, splitMarkdownBlocks } from "./mdBlocks";
+import { inlineClosed, parseFence, splitListRuns, splitMarkdown, splitMarkdownBlocks, splitParagraph, splitTable } from "./mdBlocks";
 
 const html = (md: string) =>
   micromark(md, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
@@ -27,7 +27,8 @@ describe("splitMarkdownBlocks", () => {
       const text = md.slice(0, n);
       const parts = splitMarkdownBlocks(text);
       expect(parts.join("\n")).toBe(text);
-      const joined = parts.map(html).join("\n").replace(/\n+/g, "\n").trim();
+      const { defs } = splitMarkdown(text);
+      const joined = parts.map((p) => html(defs ? `${defs}\n\n${p}` : p)).join("\n").replace(/\n+/g, "\n").trim();
       expect(joined, `prefix ${JSON.stringify(text)}`).toBe(html(text));
     }
   });
@@ -38,15 +39,23 @@ describe("splitMarkdownBlocks", () => {
     expect(splitMarkdownBlocks("- x\n\nafter")).toEqual(["- x\n", "after"]);
   });
 
-  it("does not split when reference definitions are present", () => {
-    expect(splitMarkdownBlocks("[a][1]\n\n[1]: http://x")).toHaveLength(1);
+  it("splits around reference definitions and hands them back separately", () => {
+    expect(splitMarkdown("[a][1]\n\n[1]: http://x")).toEqual({
+      blocks: ["[a][1]\n", "[1]: http://x"],
+      defs: "[1]: http://x",
+    });
+  });
+
+  it("keeps splitting when HTML tags only appear inside code", () => {
+    expect(splitMarkdownBlocks("说到 `<script>`\n\nb\n\nc")).toHaveLength(3);
+    expect(splitMarkdownBlocks("```\n<!-- x\n```\n\nb\n\nc")).toHaveLength(3);
   });
 });
 
 describe("splitListRuns", () => {
   it("cuts a loose list per blank-separated item so earlier items stay memoized", () => {
     expect(splitListRuns("3. a\n\n   more\n\n4. b\n5. c")).toEqual([
-      { kind: "list", ordered: true, start: 3, segs: ["3. a\n\n   more\n", "4. b\n5. c"] },
+      { kind: "list", ordered: true, start: 3, segs: ["3. a\n\n   more\n", "4. b", "5. c"], loose: true },
     ]);
   });
 
@@ -57,5 +66,29 @@ describe("splitListRuns", () => {
   it("returns null for anything that does not start with a list", () => {
     expect(splitListRuns("para\n- a")).toBeNull();
     expect(splitListRuns("- - -")).toBeNull();
+  });
+});
+
+describe("long single blocks", () => {
+  const many = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i));
+
+  it("cuts tables into row groups", () => {
+    const t = splitTable(["| a | b |", "|---|---|", ...many(45, (i) => `| ${i} | x |`)].join("\n"));
+    expect(t?.groups.map((g) => g.split("\n").length)).toEqual([20, 20, 5]);
+    expect(splitTable("| a |\n|---|---|\n| 1 |")).toBeNull();
+  });
+
+  it("cuts long paragraphs only where inline marks are balanced", () => {
+    expect(splitParagraph(many(30, (i) => `第${i}句`).join("\n"))?.length).toBeGreaterThan(2);
+    expect(splitParagraph(["**开", ...many(30, (i) => `第${i}句`)].join("\n"))).toHaveLength(1);
+    expect(inlineClosed("a **b** `c*` [d](e)")).toBe(true);
+    expect(inlineClosed("a **b")).toBe(false);
+    expect(inlineClosed("a `b")).toBe(false);
+  });
+
+  it("reads plain fences", () => {
+    expect(parseFence("```js\na\n```")).toEqual({ lang: "js", code: "a", closed: true });
+    expect(parseFence("```js\na\n")).toEqual({ lang: "js", code: "a", closed: false });
+    expect(parseFence("```12:14:src/a.rs\na")).toBeNull();
   });
 });

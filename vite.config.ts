@@ -92,6 +92,11 @@ export default defineConfig({
         // Origin == Host / RIOT_REMOTE_ALLOWED_ORIGINS 做来源校验。
         changeOrigin: false,
       },
+      // 音视频边播边读（宿主 media）。
+      "/__riot_media/": {
+        target: `http://127.0.0.1:${process.env.RIOT_REMOTE_PORT ?? "7823"}`,
+        changeOrigin: false,
+      },
       // 应用界面的文件和服务端转发（宿主 app_host）。沙箱页本身仍由上面的
       // 插件端出，只有 /app/ 下面的转过去。
       "/__riot_widget/app/": {

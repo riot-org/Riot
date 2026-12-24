@@ -13334,6 +13334,7 @@ button.ctx-cat-line:focus-visible {
    - 悬浮态：在右上角轻淡入/缩放弹出（opacity + translateY/scale）；
    - 展开中切换停靠 ↔ 悬浮：沿同一条面板曲线平滑变形。 */
 .env-side {
+  --env-fade: var(--dur-2) var(--ease-out);
   position: absolute;
   top: 0;
   right: 0;
@@ -13367,7 +13368,7 @@ button.ctx-cat-line:focus-visible {
     background var(--dur-panel) var(--ease-panel),
     box-shadow var(--dur-panel) var(--ease-panel),
     transform var(--dur-panel) var(--ease-panel),
-    opacity var(--dur-2) var(--ease-out),
+    opacity var(--env-fade),
     visibility 0s linear var(--dur-panel);
 }
 
@@ -13386,7 +13387,7 @@ button.ctx-cat-line:focus-visible {
     background var(--dur-panel) var(--ease-panel),
     box-shadow var(--dur-panel) var(--ease-panel),
     transform var(--dur-panel) var(--ease-panel),
-    opacity var(--dur-2) var(--ease-out),
+    opacity var(--env-fade),
     visibility 0s linear 0s;
 }
 
@@ -13415,7 +13416,7 @@ button.ctx-cat-line:focus-visible {
     background var(--dur-panel) var(--ease-panel),
     box-shadow var(--dur-panel) var(--ease-panel),
     transform var(--dur-2) var(--ease-out),
-    opacity var(--dur-2) var(--ease-out),
+    opacity var(--env-fade),
     visibility 0s linear var(--dur-2);
 }
 
@@ -13435,8 +13436,24 @@ button.ctx-cat-line:focus-visible {
     background var(--dur-panel) var(--ease-panel),
     box-shadow var(--dur-panel) var(--ease-panel),
     transform var(--dur-2) var(--ease-out),
-    opacity var(--dur-2) var(--ease-out),
+    opacity var(--env-fade),
     visibility 0s linear 0s;
+}
+
+/* 和工作台抽屉换场（抽屉打开收起环境栏、关上再恢复）。
+   抽屉往左推、环境栏往右滑，两段位移方向相反：抽屉宽度接近 300px 时
+   正好抵消，环境栏像停在原地被抽屉边缘一路切字。所以换场时让抽屉独占
+   位移：环境栏马上淡掉；回来时等抽屉基本让开再淡入。
+   位置仍跟着占位槽走（左缘贴着对话列右缘），中间只露出同色底。
+   用变量改时长，不另写 transition，拖动 / 切页摘过渡的规则才照旧管用。 */
+.env-side[data-swap] {
+  --env-fade: var(--dur-1) var(--ease-out);
+  opacity: 0;
+}
+
+.env-side[data-swap][data-open] {
+  --env-fade: var(--dur-2) var(--ease-out) 0.2s;
+  opacity: 1;
 }
 
 /* 「环境」的内容：会话跑在什么环境里。一行一项，图标 + 值，能点的

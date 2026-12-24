@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-media-ticket"
+description = "Enables the media_ticket command without any pre-configured scope."
+commands.allow = ["media_ticket"]
+
+[[permission]]
+identifier = "deny-media-ticket"
+description = "Denies the media_ticket command without any pre-configured scope."
+commands.deny = ["media_ticket"]

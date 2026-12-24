@@ -17,11 +17,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{Request, State};
+use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get};
+use tokio::io::AsyncReadExt as _;
 use tokio::sync::watch;
+use tokio_util::io::ReaderStream;
 
 use super::{HostCtx, Remote, Shared, conn};
 
@@ -54,6 +56,7 @@ pub fn router(
     Router::new()
         .route("/ws", get(ws_upgrade))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/__riot_media/{ticket}", get(media))
         // `any`：应用界面经 `/__riot_widget/…/_server/` 发给服务端的不只 GET。
         // 别的路径不看方法，照常回静态资源。
         .fallback(any(static_asset))
@@ -140,6 +143,22 @@ async fn widget_frame(ctx: &Ctx, req: Request) -> Response {
     }
     b.body(Body::from(res.body))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// 音视频边播边读（见 [`crate::media`]）。和应用界面一样不验远程令牌 ——
+/// `<video>` 带不上 —— 门是地址里那枚票，只发给验过身份的连接。
+async fn media(State(ctx): State<Ctx>, UrlPath(ticket): UrlPath<String>, req: Request) -> Response {
+    let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok());
+    let reply = crate::media::respond(&ctx.host.state, req.method().as_str(), &ticket, range, None).await;
+    let mut b = Response::builder().status(reply.status);
+    for (k, v) in &reply.headers {
+        b = b.header(*k, v.as_str());
+    }
+    let body = match reply.body {
+        Some((file, count)) => Body::from_stream(ReaderStream::with_capacity(file.take(count), 64 * 1024)),
+        None => Body::empty(),
+    };
+    b.body(body).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// 静态资源：从 [`super::Assets`] 取，找不到的路径回 index.html

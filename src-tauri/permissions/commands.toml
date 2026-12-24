@@ -129,6 +129,7 @@ permissions = [
   "allow-term-busy",
   "allow-read-image",
   "allow-read-file-bytes",
+  "allow-media-ticket",
   "allow-write-file-text",
   "allow-get-config",
   "allow-set-config",
