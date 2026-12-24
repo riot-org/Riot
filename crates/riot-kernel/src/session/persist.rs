@@ -66,6 +66,14 @@ impl Session {
                 }
                 self.restore_baselines(&parts.archived, &parts.live);
                 self.restore_tasks(&parts.archived, &parts.live).await;
+                // 上个进程加载过的延迟工具：历史说"已加载"，请求里就得有。
+                // 归档那段也算 —— 压缩不会让加载过的工具失效。
+                self.discovered_tools
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend(riot_tools::tools::tool_search::loaded_in_history(
+                        parts.archived.iter().chain(&parts.live),
+                    ));
                 // 分叉出来、还停在分叉点：历史的最后一条正是来源记下的那条。
                 // 分叉后说过话就不提了 —— 那一轮已经带着提醒进了历史。
                 if let Some(o) = parts.forked_from.as_ref().filter(|o| {

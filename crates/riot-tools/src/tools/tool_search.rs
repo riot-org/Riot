@@ -35,6 +35,7 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use serde::Deserialize;
 
+use riot_protocol::message::{AssistantContent, Message, ToolResultContent, UserContent};
 use riot_protocol::text::UiText;
 use riot_protocol::tool::{PromptContext, Tool, ToolContext, ToolOutcome, UiPayload};
 use riot_protocol::ui_text;
@@ -88,6 +89,58 @@ struct Entry {
     search_description: String,
 }
 
+/// 从历史里认出已经加载过的工具：直接调用过的，和 ToolSearch 取回过定义的。
+///
+/// "已发现"集合只在内存里，进程重启就空了，而历史里那句"已加载，可以直接调用"
+/// 还在。不找回来的话模型信了历史、请求里却没有这个工具 —— 真实发生过：它一心要
+/// 调 `BrowserNavigate`，发出去的却是 `Bash`，空转了十八步才想起再查一次。
+///
+/// 结果里可能混进常驻工具的名字，无害：只有池里的工具才看这份集合。同组成员
+/// 不在这里补，见 [`DeferredPool::new`]。
+pub fn loaded_in_history<'a>(messages: impl IntoIterator<Item = &'a Message>) -> HashSet<String> {
+    let mut loaded = HashSet::new();
+    let mut searches = HashSet::new();
+    for m in messages {
+        match m {
+            Message::Assistant { content, .. } => {
+                for c in content {
+                    if let AssistantContent::ToolUse { id, name, .. } = c {
+                        if name == crate::tools::names::TOOL_SEARCH {
+                            searches.insert(id);
+                        }
+                        loaded.insert(name.clone());
+                    }
+                }
+            }
+            Message::User { content, .. } => {
+                for c in content {
+                    if let UserContent::ToolResult {
+                        tool_use_id,
+                        content: ToolResultContent::Text { text },
+                        is_error: false,
+                    } = c
+                        && searches.contains(tool_use_id)
+                    {
+                        loaded.extend(names_in_result(text));
+                    }
+                }
+            }
+            Message::System { .. } => {}
+        }
+    }
+    loaded
+}
+
+/// [`ToolSearch::render_matches`] 的反函数：结果文本里给了定义的那些名字。
+fn names_in_result(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines()
+        .skip_while(|l| *l != "<functions>")
+        .skip(1)
+        .take_while(|l| *l != "</functions>")
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter_map(|v| v.get("name")?.as_str().map(ToOwned::to_owned))
+}
+
 /// 本轮的延迟工具池 + 会话级的"已发现"集合。
 ///
 /// 池每轮重建（工具集可能变了）；`discovered` 由会话持有、跨轮共享 ——
@@ -110,6 +163,9 @@ pub struct DeferredPool {
 
 impl DeferredPool {
     /// 从工具集里挑出延迟候选建池。`discovered` 是会话级集合。
+    ///
+    /// 集合里有某组的任何一个成员，就把全组补齐：从历史找回来的只有用过的那几个
+    /// （见 [`loaded_in_history`]），而组是整组进出的。
     pub fn new(
         tools: &[Arc<dyn Tool>],
         ctx: &PromptContext,
@@ -134,11 +190,20 @@ impl DeferredPool {
                 schema_json,
             });
         }
-        Self {
+        let pool = Self {
             entries,
             resident,
             discovered,
-        }
+        };
+        let known: Vec<String> = pool
+            .discovered
+            .read()
+            .expect("discovered 锁不该中毒")
+            .iter()
+            .cloned()
+            .collect();
+        pool.discover_group_mates(&known.iter().map(String::as_str).collect::<Vec<_>>());
+        pool
     }
 
     /// 延迟候选的总体积。低于阈值就别启用 —— 省的不如多跳一次的贵。
@@ -677,6 +742,68 @@ mod tests {
         assert!(text.contains("GitHub"), "要有描述");
         assert!(text.contains("properties"), "要有参数 schema：{text}");
         assert!(!p.is_hidden("mcp__gh__create_issue"), "取回后不再隐藏");
+    }
+
+    /// 重启后从历史找回：取回过定义但没用过的、直接用过的都算；
+    /// 别的工具输出里长得像定义的不算数。成组的补齐全组。
+    #[tokio::test]
+    async fn 历史里加载过的工具能找回来() {
+        use riot_protocol::id::MessageId;
+        use riot_protocol::message::MessageMeta;
+
+        let tools = [
+            tool("mcp__a__x", "da"),
+            tool("mcp__b__y", "db"),
+            tool("mcp__c__z", "dc"),
+            tool("BrowserNavigate", "nav"),
+            tool("BrowserClick", "click"),
+        ];
+        let ts = ToolSearch::new(pool(&tools));
+        let result = |out: ToolOutcome| match out {
+            ToolOutcome::Ok { model_content, .. } => model_content,
+            other => panic!("该成功：{other:?}"),
+        };
+        let found = result(ts.call(serde_json::json!({ "query": "select:mcp__a__x" }), ctx()).await);
+        let fake = result(ts.call(serde_json::json!({ "query": "select:mcp__b__y" }), ctx()).await);
+
+        let call = |id: &str, name: &str| AssistantContent::ToolUse {
+            id: ToolUseId::from_raw(id),
+            name: name.into(),
+            input: serde_json::json!({}),
+        };
+        let answer = |id: &str, content| UserContent::ToolResult {
+            tool_use_id: ToolUseId::from_raw(id),
+            content,
+            is_error: false,
+        };
+        let history = [
+            Message::Assistant {
+                id: MessageId::from_raw("a"),
+                content: vec![
+                    call("1", "ToolSearch"),
+                    call("2", "Read"),
+                    call("3", "BrowserNavigate"),
+                ],
+                usage: None,
+                meta: MessageMeta::default(),
+            },
+            Message::User {
+                id: MessageId::from_raw("u"),
+                content: vec![answer("1", found), answer("2", fake)],
+                meta: MessageMeta::default(),
+            },
+        ];
+
+        let p = DeferredPool::new(
+            &tools,
+            &prompt_ctx(),
+            Arc::new(RwLock::new(loaded_in_history(&history))),
+        );
+        assert!(!p.is_hidden("mcp__a__x"), "取回过定义，没用过也算");
+        assert!(!p.is_hidden("BrowserNavigate"), "用过的算");
+        assert!(!p.is_hidden("BrowserClick"), "同组的一起回来");
+        assert!(p.is_hidden("mcp__b__y"), "别的工具读出来的同款文本不算");
+        assert!(p.is_hidden("mcp__c__z"), "没碰过的照旧藏着");
     }
 
     #[tokio::test]

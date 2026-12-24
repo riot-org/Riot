@@ -3170,6 +3170,92 @@ async fn 重启后子agent的会话照样能看_老会话从历史重建() {
     assert_eq!(saved[0].title, "找程序入口");
 }
 
+/// 上个进程用过浏览器，重启后第一次请求就带着整组浏览器工具；没碰过的会话
+/// 照旧延迟。
+///
+/// `[约束]` 历史里写着"已加载"而请求里没有时，模型不会自己想到再查一次：
+/// 它会拿 Bash 顶替，一直空转（见 `tool_search::loaded_in_history`）。
+#[tokio::test]
+async fn 重启后加载过的工具还在请求里() {
+    use riot_protocol::id::ToolUseId;
+    use riot_protocol::message::{AssistantContent, ToolResultContent};
+    use riot_protocol::provider::ProviderEvent;
+
+    async fn first_request_tools(used_browser: bool) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let store = Arc::new(riot_store::Transcripts::new(dir.path()));
+        let id = SessionId::from_raw("s1");
+        let meta = || riot_store::TranscriptMeta {
+            id: id.clone(),
+            root: dir.path().to_path_buf(),
+            created_at_ms: 0,
+        };
+        // 上个进程。
+        let log = store.open(meta());
+        log.append(&hist_user("m1", "看下这个页面"));
+        if used_browser {
+            log.append(&Message::Assistant {
+                id: MessageId::from_raw("a1"),
+                content: vec![AssistantContent::ToolUse {
+                    id: ToolUseId::from_raw("tu1"),
+                    name: "BrowserNavigate".into(),
+                    input: serde_json::json!({ "url": "http://localhost:1/" }),
+                }],
+                usage: None,
+                meta: MessageMeta::default(),
+            });
+            log.append(&Message::User {
+                id: MessageId::from_raw("r1"),
+                content: vec![UserContent::ToolResult {
+                    tool_use_id: ToolUseId::from_raw("tu1"),
+                    content: ToolResultContent::text("已打开"),
+                    is_error: false,
+                }],
+                meta: MessageMeta::default(),
+            });
+        }
+        log.append(&hist_assistant("a2", "看完了"));
+        log.flush().await;
+
+        // 新进程。
+        let s = Arc::new(Session::new(
+            id.clone(),
+            dir.path().to_path_buf(),
+            Some(SessionPersist {
+                store: Arc::clone(&store),
+                log: store.open(meta()),
+                artifacts_root: dir.path().join("artifacts"),
+            }),
+        ));
+        let scripted = Arc::new(riot_core::testing::ScriptedProvider::new(vec![vec![
+            ProviderEvent::Message(hist_assistant("a3", "好")),
+        ]]));
+        assert!(
+            s.test_provider
+                .set(Arc::clone(&scripted) as Arc<dyn Provider>)
+                .is_ok()
+        );
+        let input = TurnInput {
+            text: "再截一张图".into(),
+            ..Default::default()
+        };
+        s.run_turn(input, test_model(), test_caps(), test_sink(), test_limits())
+            .await
+            .expect("这一轮要跑完");
+        let reqs = scripted.requests();
+        reqs[0].tools.iter().map(|t| t.name.clone()).collect()
+    }
+
+    let has = |tools: &[String], name: &str| tools.iter().any(|t| t == name);
+    let tools = first_request_tools(true).await;
+    assert!(has(&tools, "BrowserNavigate"), "用过的要在：{tools:?}");
+    assert!(has(&tools, "BrowserScreenshot"), "同组的也要在：{tools:?}");
+
+    let tools = first_request_tools(false).await;
+    assert!(has(&tools, "ToolSearch"), "延迟机制得是开着的：{tools:?}");
+    assert!(!has(&tools, "BrowserNavigate"), "没用过的照旧延迟：{tools:?}");
+}
+
 /// 编辑后重发：截到那条提问（含）、换掉它的字、附件原位保留；
 /// 重启重放出来和内存一致。只认用户提问，改回复走「编辑」那条路。
 #[tokio::test]

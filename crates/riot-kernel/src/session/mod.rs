@@ -596,8 +596,8 @@ pub struct Session {
     ///
     /// 会话级而不是轮级：模型这一轮用 ToolSearch 加载过的工具，下一轮
     /// 不该要求它再加载一遍 —— 每轮的池共享这一份集合。
-    /// 刻意**不持久化**：重启后模型再多跳一次 ToolSearch 就能找回，
-    /// 而持久化它得在 transcript 里扫标记，脆得不值。
+    /// 不单独落盘，水合时从历史里认回来（`tool_search::loaded_in_history`）。
+    /// 不能指望模型重启后自己再查一次：历史里写着"已加载"，它会信。
     discovered_tools: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     /// 历史只从磁盘加载一次。用 OnceCell 而不是 bool：两个入口
     /// （切回会话拉历史、发消息开轮）可能并发首次触发，加载必须恰好一次，
