@@ -4045,14 +4045,14 @@ dependencies = [
 
 [[package]]
 name = "riot-cli"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "riot-config"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "pretty_assertions",
  "riot-permissions",
@@ -4070,7 +4070,7 @@ dependencies = [
 
 [[package]]
 name = "riot-core"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4092,7 +4092,7 @@ dependencies = [
 
 [[package]]
 name = "riot-host"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4153,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "riot-host-macros"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "riot-kernel"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-trait",
  "futures",
@@ -4195,7 +4195,7 @@ dependencies = [
 
 [[package]]
 name = "riot-lsp"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-trait",
  "process-wrap",
@@ -4213,7 +4213,7 @@ dependencies = [
 
 [[package]]
 name = "riot-mcp"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4236,7 +4236,7 @@ dependencies = [
 
 [[package]]
 name = "riot-permissions"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-trait",
  "pretty_assertions",
@@ -4252,7 +4252,7 @@ dependencies = [
 
 [[package]]
 name = "riot-protocol"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -4268,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "riot-providers"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4289,7 +4289,7 @@ dependencies = [
 
 [[package]]
 name = "riot-runtime"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-trait",
  "libc",
@@ -4311,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "riot-store"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "riot-protocol",
  "serde",
@@ -4324,7 +4324,7 @@ dependencies = [
 
 [[package]]
 name = "riot-tools"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-stream",
  "async-trait",
