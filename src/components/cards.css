@@ -199,9 +199,12 @@
   color: var(--btn-main-text);
 }
 
+/* hover 要重申字色：全局 button.primary:hover 比 .cc-btn.primary 特异性高，
+   会把字换成往极色推的强调色 —— 深色下就是白底白字。危险那颗同理。 */
 .cc-btn.primary:hover:not(:disabled) {
   border-color: var(--btn-main-hover);
   background: var(--btn-main-hover);
+  color: var(--btn-main-text);
 }
 
 .cc-btn.primary.danger {
@@ -213,6 +216,7 @@
 .cc-btn.primary.danger:hover:not(:disabled) {
   border-color: var(--btn-danger-hover);
   background: var(--btn-danger-hover);
+  color: var(--on-accent);
 }
 
 /* 弱按钮没有边框，字要和卡片左边缘对齐，所以把内边距往外让。 */

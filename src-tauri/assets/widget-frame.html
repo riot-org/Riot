@@ -46,11 +46,13 @@
   p { margin: 0 0 .7em; }
   code, pre, kbd { font-family: "Riot Mono", Menlo, ui-monospace, monospace; font-size: 12.5px; }
   button, input, select, textarea { font: inherit; color: inherit; }
-  button {
+  /* 用 :where() 把默认按钮压成 0 优先级。直接写 button:hover 会高过组件自己的
+     .btn { background: 蓝; color: #fff }，鼠标一放上去底就换成浅灰，白字看不见。 */
+  :where(button) {
     padding: 5px 12px; border-radius: 8px; cursor: pointer;
     border: 1px solid var(--border-strong); background: var(--bg-card);
   }
-  button:hover { background: var(--bg-hover); }
+  :where(button:hover) { background: var(--bg-hover); }
   input, select, textarea {
     padding: 5px 8px; border-radius: 8px;
     border: 1px solid var(--border-strong); background: var(--bg);

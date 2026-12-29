@@ -5996,6 +5996,12 @@ body.file-dragging.file-drop-hot * {
   opacity: 0;
 }
 
+/* 底色要在 hover 里重申：它压在图片上，两套主题都是黑底白叉。全局
+   button:hover 会把底换成 --bg-hover，浅色下就是白底白叉。 */
+.attachment-remove:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.8);
+}
+
 .attachment:hover .attachment-remove {
   opacity: 1;
 }
