@@ -307,7 +307,7 @@
 | `crates/riot-tools/tests/with_agent_loop.rs` | 406 | 轻读 |
 
 **审查要点**
-- `pentest.rs`:这是敏感能力,启用条件、权限门槛、能力范围逐行确认
+- `pentest.rs`:这是敏感能力,能力范围与响应分析准确度逐行确认
 - `ask.rs`:问人请求的超时与默认答案(超时后默认拒绝还是放行?)
 - `skill.rs`:skill 文件的加载路径是否限定;skill 内容作为 prompt 注入的边界
 - 每个工具的 JSON schema 与实际参数解析一致(模型看到的和代码做的一致)

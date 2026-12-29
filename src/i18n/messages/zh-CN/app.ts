@@ -203,8 +203,6 @@ export default {
   "app.win.terminalNeedSession": "先打开一个会话再用终端",
   "app.win.terminalRunning": "{count} 个服务在终端里跑着",
   "app.win.drawer": "侧边面板",
-  "app.scopeBadge.title": "{count} 个站点授权了侵入性渗透操作 —— 点击查看和撤销",
-  "app.scopeBadge.label": "渗透授权 {count} 个站点",
   "app.resizer.title": "拖动调整大小，双击恢复默认",
 
   "app.welcome.tagline": "打开一个项目目录，开始对话。",

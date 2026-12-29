@@ -735,12 +735,19 @@ impl riot_protocol::browser::BrowserAccess for FakeBrowser {
         headers: serde_json::Value,
         body: Option<String>,
         full: bool,
+        opts: riot_protocol::browser::ReplayOptions,
     ) -> Result<String, riot_protocol::browser::InteractError> {
         self.replay_headers
             .lock()
             .expect("replay_headers poisoned")
             .push(headers);
-        self.interaction(format!("replay {method} {url} body={} full={full}", body.is_some()))
+        self.interaction(format!(
+            "replay {method} {url} body={} full={full} via={:?} follow={} insecure={}",
+            body.is_some(),
+            opts.via,
+            opts.follow_redirects,
+            opts.insecure
+        ))
     }
     async fn intercept(
         &self,

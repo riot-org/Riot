@@ -28,7 +28,7 @@
 //! 每次调用后关掉的话，下一次又要付启动成本，而且页面状态（登录、滚动
 //! 位置、SPA 的路由）全丢 —— 模型改完一次样式再截图会发现自己回到了首页。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
@@ -37,7 +37,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use riot_protocol::browser::{
     Action, BLANK_PAGE, BrowserAccess, BrowserUnavailable, Command, CookieOp, InteractError,
-    InterceptOp, MarkedView, Nav, NetQuery, TabId, Target, WaitCondition,
+    InterceptOp, MarkedView, Nav, NetQuery, ReplayOptions, TabId, Target, WaitCondition,
 };
 use riot_protocol::secret::{CapturedSecret, Secret, SecretSource};
 use serde_json::Value;
@@ -428,6 +428,8 @@ pub struct HostBrowser {
 struct InterceptRule {
     needle: String,
     action: InterceptAction,
+    /// 最近一次没能应用的原因（浏览器拒了我们的改法）。`list` 时报给模型。
+    failure: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[derive(Clone)]
@@ -436,6 +438,12 @@ enum InterceptAction {
     Block,
     /// 伪造响应:给定状态码和响应体。
     Fulfill { status: u32, body: String },
+    /// 改请求:设置/覆盖头、删除头、整段替换请求体，然后放行。
+    Modify {
+        set_headers: BTreeMap<String, String>,
+        remove_headers: Vec<String>,
+        body: Option<String>,
+    },
 }
 
 impl HostBrowser {
@@ -2164,9 +2172,20 @@ impl BrowserAccess for HostBrowser {
             }
             NetQuery::Audit => {
                 let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
-                let url = ops::url_of(Tab { browser: &b, id }).await;
-                Ok(super::netlog::audit(&events, &url))
+                let tab = Tab { browser: &b, id };
+                let url = ops::url_of(tab).await;
+                let cookies = tab
+                    .cdp(
+                        "Network.getCookies",
+                        serde_json::json!({ "urls": [url] }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r["cookies"].as_array().cloned())
+                    .unwrap_or_default();
+                Ok(super::netlog::audit(&events, &url, &cookies))
             }
+            NetQuery::Endpoints => Ok(super::netlog::endpoints(&events)),
             NetQuery::Har => Ok(super::netlog::har(&events)),
         }
     }
@@ -2178,6 +2197,7 @@ impl BrowserAccess for HostBrowser {
         headers: serde_json::Value,
         body: Option<String>,
         full: bool,
+        opts: ReplayOptions,
     ) -> Result<String, InteractError> {
         let (b, id) = self.active().await.map_err(InteractError::Unavailable)?;
         ops::replay(
@@ -2187,6 +2207,7 @@ impl BrowserAccess for HostBrowser {
             &headers,
             body.as_deref(),
             full,
+            &opts,
         )
         .await
         .map_err(eval_err)
@@ -2207,8 +2228,33 @@ impl BrowserAccess for HostBrowser {
                     let what = match &r.action {
                         InterceptAction::Block => "阻断".to_owned(),
                         InterceptAction::Fulfill { status, .. } => format!("伪造响应 {status}"),
+                        InterceptAction::Modify {
+                            set_headers,
+                            remove_headers,
+                            body,
+                        } => {
+                            let mut parts = Vec::new();
+                            if !set_headers.is_empty() {
+                                parts.push(format!(
+                                    "设置头 {}",
+                                    set_headers.keys().cloned().collect::<Vec<_>>().join(",")
+                                ));
+                            }
+                            if !remove_headers.is_empty() {
+                                parts.push(format!("删除头 {}", remove_headers.join(",")));
+                            }
+                            if body.is_some() {
+                                parts.push("替换请求体".to_owned());
+                            }
+                            format!("改请求（{}）", parts.join("；"))
+                        }
                     };
                     out.push_str(&format!("- URL 含 `{}` → {what}\n", r.needle));
+                    if let Some(why) = r.failure.lock().ok().and_then(|f| f.clone()) {
+                        out.push_str(&format!(
+                            "  ⚠ 这条规则没能应用，匹配的请求被掐断了，没有发给服务器：{why}\n"
+                        ));
+                    }
                 }
                 Ok(out)
             }
@@ -2228,6 +2274,7 @@ impl BrowserAccess for HostBrowser {
                     InterceptRule {
                         needle: url_pattern.clone(),
                         action: InterceptAction::Block,
+                        failure: Arc::default(),
                     },
                 )
                 .await?;
@@ -2244,11 +2291,51 @@ impl BrowserAccess for HostBrowser {
                     InterceptRule {
                         needle: url_pattern.clone(),
                         action: InterceptAction::Fulfill { status, body },
+                        failure: Arc::default(),
                     },
                 )
                 .await?;
                 Ok(format!(
                     "已加规则:对 URL 含 `{url_pattern}` 的请求伪造 {status} 响应。"
+                ))
+            }
+            InterceptOp::Modify {
+                url_pattern,
+                set_headers,
+                remove_headers,
+                body,
+            } => {
+                let mut parts: Vec<String> = Vec::new();
+                if !set_headers.is_empty() {
+                    parts.push(format!(
+                        "设置 {} 个头（{}）",
+                        set_headers.len(),
+                        set_headers.keys().cloned().collect::<Vec<_>>().join(",")
+                    ));
+                }
+                if !remove_headers.is_empty() {
+                    parts.push(format!("删除 {} 个头（{}）", remove_headers.len(), remove_headers.join(",")));
+                }
+                if body.is_some() {
+                    parts.push("替换请求体".to_owned());
+                }
+                self.add_rule(
+                    id,
+                    tab,
+                    InterceptRule {
+                        needle: url_pattern.clone(),
+                        action: InterceptAction::Modify {
+                            set_headers,
+                            remove_headers,
+                            body,
+                        },
+                        failure: Arc::default(),
+                    },
+                )
+                .await?;
+                Ok(format!(
+                    "已加规则:修改 URL 含 `{url_pattern}` 的请求（{}）。",
+                    parts.join("；")
                 ))
             }
         }
@@ -2844,8 +2931,11 @@ pub fn panel_navigable(url: &str) -> bool {
 /// 处理一个被 Fetch 暂停的请求:匹配规则就拦/伪造，否则放行。
 ///
 /// `[约束]` 每条路径最后都要给 CDP 一个确定的答复（fail / fulfill /
-/// continue）。任何一条漏掉，那个请求就永远挂着，页面随之卡死。用
-/// `cdp_no_wait` 是因为这些答复没有有用的返回值，而且要快。
+/// continue）。任何一条漏掉，那个请求就永远挂着，页面随之卡死。
+///
+/// 掐断和原样放行没有可拒的参数，用 `cdp_no_wait` 发完就走。伪造和改包的
+/// 参数来自规则，浏览器可能不收（不许改的头、不认识的状态码）—— 不收就等于
+/// 没答复，所以要看回音，见 [`answer_paused`]。
 async fn handle_request_paused(
     browser: &Arc<Browser>,
     intercept: &Arc<Mutex<HashMap<TabId, Vec<InterceptRule>>>>,
@@ -2863,10 +2953,13 @@ async fn handle_request_paused(
         guard
             .get(&tab)
             .and_then(|rules| rules.iter().find(|r| url.contains(&r.needle)).cloned())
-            .map(|r| r.action)
+    };
+    let (action, failure) = match matched {
+        Some(r) => (Some(r.action), r.failure),
+        None => (None, Arc::default()),
     };
 
-    match matched {
+    match action {
         Some(InterceptAction::Block) => {
             let _ = browser.cdp_no_wait(
                 tab,
@@ -2877,15 +2970,54 @@ async fn handle_request_paused(
         Some(InterceptAction::Fulfill { status, body }) => {
             use base64::Engine as _;
             let b64 = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
-            let _ = browser.cdp_no_wait(
+            // 状态短语要自己给：Chromium 只认得标准状态码，299、520 这类不给
+            // 短语就直接拒掉。
+            let phrase = u16::try_from(status)
+                .ok()
+                .and_then(|s| reqwest::StatusCode::from_u16(s).ok())
+                .and_then(|s| s.canonical_reason())
+                .unwrap_or("Unknown");
+            answer_paused(
+                browser,
                 tab,
+                request_id,
                 "Fetch.fulfillRequest",
                 serde_json::json!({
                     "requestId": request_id,
                     "responseCode": status,
+                    "responsePhrase": phrase,
                     "body": b64,
                 }),
+                failure,
             );
+        }
+        Some(InterceptAction::Modify {
+            set_headers,
+            remove_headers,
+            body,
+        }) => {
+            let empty = serde_json::Map::new();
+            let original = params["request"]["headers"]
+                .as_object()
+                .unwrap_or(&empty);
+            let send_headers =
+                !original.is_empty() || !set_headers.is_empty() || !remove_headers.is_empty();
+            let mut req = serde_json::json!({ "requestId": request_id });
+            if send_headers {
+                req["headers"] = serde_json::Value::Array(modify_request_headers(
+                    original,
+                    &set_headers,
+                    &remove_headers,
+                    body.is_some(),
+                ));
+            }
+            if let Some(b) = body {
+                use base64::Engine as _;
+                req["postData"] = serde_json::Value::String(
+                    base64::engine::general_purpose::STANDARD.encode(b.as_bytes()),
+                );
+            }
+            answer_paused(browser, tab, request_id, "Fetch.continueRequest", req, failure);
         }
         // 不匹配任何规则:原样放行。绝不把它漏在 paused。
         None => {
@@ -2896,6 +3028,84 @@ async fn handle_request_paused(
             );
         }
     }
+}
+
+/// 答复一个 paused 请求并看回音：浏览器不收就把请求掐断，原因记到规则上。
+///
+/// 掐断而不是原样放行：放行的话页面看起来一切正常，而模型以为改动已经生效 ——
+/// "删掉鉴权头照样 200"会被当成漏洞报上去。掐断在页面上是一个看得见的网络错误。
+///
+/// `[约束]` 单开任务去等。这里跑在事件循环上，等一条回音就会耽误后面所有
+/// 标签页的事件。
+fn answer_paused(
+    browser: &Arc<Browser>,
+    tab: TabId,
+    request_id: &str,
+    method: &'static str,
+    params: serde_json::Value,
+    failure: Arc<std::sync::Mutex<Option<String>>>,
+) {
+    let browser = Arc::clone(browser);
+    let request_id = request_id.to_owned();
+    tokio::spawn(async move {
+        let Err(e) = browser.cdp(tab, method, params).await else {
+            return;
+        };
+        let why = match e {
+            // 等答复期间页面走了、或规则被清空，请求已经不在了，不是规则的错。
+            super::BrowserError::Cdp { message, .. } if message.contains("InterceptionId") => return,
+            super::BrowserError::Cdp { message, .. } => message,
+            other => other.to_string(),
+        };
+        tracing::warn!(method, %why, "拦截规则没能应用，掐断这个请求");
+        if let Ok(mut f) = failure.lock() {
+            *f = Some(why);
+        }
+        let _ = browser.cdp_no_wait(
+            tab,
+            "Fetch.failRequest",
+            serde_json::json!({ "requestId": request_id, "errorReason": "Failed" }),
+        );
+    });
+}
+
+/// 按 Modify 规则合并 `Fetch.requestPaused` 里的请求头（增删改，不分大小写）。
+///
+/// 输出是 CDP `Fetch.continueRequest` 要的 `[{name, value}]` 数组。
+/// 改请求体时顺手去掉旧的 Content-Length，交给浏览器按新 body 重算。
+fn modify_request_headers(
+    original: &serde_json::Map<String, serde_json::Value>,
+    set_headers: &BTreeMap<String, String>,
+    remove_headers: &[String],
+    body_changed: bool,
+) -> Vec<serde_json::Value> {
+    let removed: Vec<String> = remove_headers
+        .iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for (k, v) in original {
+        let lk = k.to_ascii_lowercase();
+        if removed.contains(&lk) || (body_changed && lk == "content-length") {
+            continue;
+        }
+        headers.push((k.clone(), v.as_str().unwrap_or_default().to_owned()));
+    }
+    for (k, v) in set_headers {
+        if let Some(slot) = headers
+            .iter_mut()
+            .find(|(hk, _)| hk.eq_ignore_ascii_case(k))
+        {
+            slot.0 = k.clone();
+            slot.1 = v.clone();
+        } else {
+            headers.push((k.clone(), v.clone()));
+        }
+    }
+    headers
+        .into_iter()
+        .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+        .collect()
 }
 
 fn is_browser_bundle(path: &std::path::Path) -> bool {
@@ -3276,5 +3486,35 @@ mod tests {
             .expect_err("第二个值不许去 app.test");
         assert!(matches!(&err, InteractError::Target(m) if m.contains("app.test")), "{err:?}");
         assert!(check_scopes(&[s(&["web:app.test"])], "").is_err(), "不是网页的不许");
+    }
+
+    #[test]
+    fn 改包合并请求头并去掉旧长度() {
+        let orig = json!({
+            "Accept": "application/json",
+            "X-Old": "1",
+            "Content-Length": "12",
+        });
+        let orig = orig.as_object().expect("对象");
+        let set: BTreeMap<String, String> = BTreeMap::from([
+            ("x-old".to_owned(), "2".to_owned()),
+            ("X-New".to_owned(), "yes".to_owned()),
+        ]);
+        let out = modify_request_headers(orig, &set, &["accept".to_owned()], true);
+        let pairs: Vec<(String, String)> = out
+            .iter()
+            .map(|h| {
+                (
+                    h["name"].as_str().unwrap_or_default().to_owned(),
+                    h["value"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+        assert!(!pairs.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")));
+        assert!(!pairs
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-length")));
+        assert!(pairs.contains(&("x-old".to_owned(), "2".to_owned())));
+        assert!(pairs.contains(&("X-New".to_owned(), "yes".to_owned())));
     }
 }

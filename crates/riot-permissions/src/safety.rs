@@ -356,9 +356,6 @@ pub fn describe(kind: SafetyKind, path: &Path) -> UiText {
         SafetyKind::Credentials => ui_text!("tools.safety.credentials", path = p),
         SafetyKind::CommandInjection => ui_text!("tools.safety.commandInjection", path = p),
         SafetyKind::UnparseableCommand => ui_text!("tools.safety.unparseableCommand", path = p),
-        // scope 不走文件路径的 safety::check，这一分支只为穷尽匹配存在;
-        // 真正的 scope 提示由渗透工具自己拼（带目标域名）。
-        SafetyKind::OutOfScope => ui_text!("tools.safety.outOfScope", path = p),
         // 出沙箱同样不走文件路径,真正的提示由 Bash 自己拼（带整条命令）。
         SafetyKind::SandboxEscape => ui_text!("tools.safety.sandboxEscape", path = p),
     }

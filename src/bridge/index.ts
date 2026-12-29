@@ -2675,16 +2675,6 @@ export function browserPickClear(sessionId: string): Promise<void> {
   return invoke("browser_pick_clear", { sessionId });
 }
 
-/** 本会话已授权的渗透 scope（host 列表）。给 scope 管理面板看。 */
-export function browserScopeList(sessionId: string): Promise<string[]> {
-  return invoke<string[]>("browser_scope_list", { sessionId });
-}
-
-/** 撤销一个渗透 scope 授权。之后对该目标的侵入性动作会重新要求授权。 */
-export function browserScopeRevoke(sessionId: string, host: string): Promise<void> {
-  return invoke("browser_scope_revoke", { sessionId, host });
-}
-
 /* ── 底部终端面板 ───────────────────────────── */
 
 /**

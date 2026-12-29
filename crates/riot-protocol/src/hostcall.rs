@@ -18,7 +18,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::browser::{Action, CookieOp, InterceptOp, Nav, NetQuery, TabId, Target, WaitCondition};
+use crate::browser::{
+    Action, CookieOp, InterceptOp, Nav, NetQuery, ReplayOptions, TabId, Target, WaitCondition,
+};
 use crate::secret::Secret;
 use crate::id::SessionId;
 use crate::terminal::TerminalInfo;
@@ -178,6 +180,9 @@ pub enum BrowserCall {
         /// 响应体不截断（见 `BrowserAccess::replay`）。老内核不发这个字段。
         #[serde(default)]
         full: bool,
+        /// 重放通道与选项。老内核不发这个字段，按默认（宿主 HTTP）处理。
+        #[serde(default)]
+        opts: ReplayOptions,
     },
     Intercept {
         op: InterceptOp,
@@ -321,13 +326,19 @@ mod tests {
             headers: Secret::new(serde_json::json!({ "authorization": "Bearer tok-xyz" })),
             body: Some(Secret::new("pw=hunter2".into())),
             full: false,
+            opts: ReplayOptions::default(),
         };
         let dbg = format!("{replay:?}");
         assert!(!dbg.contains("tok-xyz") && !dbg.contains("hunter2"), "{dbg}");
         let v = serde_json::to_value(&replay).expect("序列化");
         assert_eq!(v["headers"]["authorization"], "Bearer tok-xyz");
         assert_eq!(v["body"], "pw=hunter2");
-        let back: BrowserCall = serde_json::from_value(v).expect("反序列化");
+        let back: BrowserCall = serde_json::from_value(v.clone()).expect("反序列化");
         assert_eq!(back, replay);
+        // 老内核不发 opts：仍按默认（宿主 HTTP）解析。
+        let mut legacy = v;
+        legacy.as_object_mut().expect("对象").remove("opts");
+        let legacy_back: BrowserCall = serde_json::from_value(legacy).expect("老格式");
+        assert_eq!(legacy_back, replay);
     }
 }

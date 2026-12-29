@@ -256,15 +256,6 @@ export default {
   "transcript.todo.title": "任务 {done}/{total}",
   "transcript.todo.closeTitle": "隐藏清单（清单再更新时会重新出现）",
 
-  // 渗透授权范围
-  "transcript.scope.title": "渗透授权范围",
-  "transcript.scope.info":
-    "这些站点是你在权限弹窗里点过「总是允许」的侵入性渗透目标。撤销之后，模型再对它做侵入操作会重新询问。",
-  "transcript.scope.revoke": "撤销",
-  "transcript.scope.revokeTitle": "撤销对 {host} 的授权",
-  "transcript.scope.revokeFailed": "撤销 {host} 失败，授权仍然有效",
-  "transcript.scope.allRevoked": "已全部撤销",
-
   // 文件改动列表与每轮的改动卡
   "transcript.change.created": "新增",
   "transcript.change.modified": "修改",

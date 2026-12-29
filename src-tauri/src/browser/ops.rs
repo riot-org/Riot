@@ -11,9 +11,17 @@
 //! 自带上限，而且宁可截断也不放行。
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use riot_protocol::browser::{Command, CookieOp, SNAPSHOT_NAME_CHARS, SNAPSHOT_PAGE_LINES};
+use reqwest::header::{
+    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_LOCATION,
+    CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderName, HeaderValue, LOCATION, PROXY_AUTHORIZATION,
+    TRANSFER_ENCODING, USER_AGENT,
+};
+use riot_protocol::browser::{
+    Command, CookieOp, ReplayOptions, ReplayVia, SNAPSHOT_NAME_CHARS, SNAPSHOT_PAGE_LINES,
+    redirect_blocked_note,
+};
 use serde_json::{Value, json};
 
 use super::{BrowserError, Tab};
@@ -2207,12 +2215,8 @@ fn cookie_attrs_suffix(params: &Value) -> String {
     }
 }
 
-/// 在页面上下文里重放一个请求，返回整形后的结果文本。
-///
-/// `[取舍]` 走页面的 `fetch` 而不是宿主的 HTTP 客户端:页面里发请求天然带
-/// 当前会话的 cookie（`credentials: include`），这正是渗透要的"用已登录
-/// 身份重放"。代价是受同源策略约束 —— 跨源重放会撞 CORS，那时结果里的
-/// error 会说清楚。
+/// 重放入口：默认走宿主 HTTP 客户端，跳过页面 CORS 与禁止请求头限制；
+/// `via: page` 或非 http(s) 地址（`data:`、`file:` 等）仍走页面内 `fetch`。
 pub async fn replay(
     tab: Tab<'_>,
     url: &str,
@@ -2220,6 +2224,32 @@ pub async fn replay(
     headers: &Value,
     body: Option<&str>,
     full: bool,
+    opts: &ReplayOptions,
+) -> Result<String, BrowserError> {
+    let http = reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    if opts.via == ReplayVia::Host && http {
+        host_replay(tab, url, method, headers, body, full, opts).await
+    } else {
+        page_replay(tab, url, method, headers, body, full, opts.carries_secret).await
+    }
+}
+
+/// 页面上下文里重放一个请求（`via: page` 或非 http(s) 地址的兜底）。
+///
+/// 页面里发请求天然带当前会话的 cookie（`credentials: include`），但受同源
+/// 策略和浏览器禁止头限制 —— 跨源会撞 CORS，结果里的 error 会说清楚。
+///
+/// `[约束]` 带机密值（`carries_secret`）时不跟重定向。`fetch` 默认会跟，而且
+/// 跳去别的站点时照样带着请求体（对方放行 CORS 的话连自定义头也带），页面里
+/// 又没有办法先看一眼去向再决定。
+async fn page_replay(
+    tab: Tab<'_>,
+    url: &str,
+    method: &str,
+    headers: &Value,
+    body: Option<&str>,
+    full: bool,
+    carries_secret: bool,
 ) -> Result<String, BrowserError> {
     // init 对象整个用 JSON 拼，避免手工拼 JS 出引号/转义问题。
     let mut init = serde_json::Map::new();
@@ -2231,16 +2261,29 @@ pub async fn replay(
     if let Some(b) = body {
         init.insert("body".into(), Value::String(b.to_owned()));
     }
+    if carries_secret {
+        init.insert("redirect".into(), Value::String("manual".into()));
+    }
     let init_json = Value::Object(init);
+    // 两种失败的说明都写进 `error`：展示和存文件两条路拿到的是同一句。
+    let js_str = |s: &str| Value::String(s.to_owned()).to_string();
+    let redirected = js_str(
+        "请求已经发出，服务器返回了重定向。请求里带着保险箱里的值，页面通道又看不到要跳去哪里，\
+         所以没有跟随。换默认的宿主通道（via: \"host\"）能看到 3xx 和 Location。",
+    );
+    let cors_hint = js_str(
+        "\n（页面通道里跨源请求会撞 CORS；换默认的宿主通道（via: \"host\"）没有这个限制。）",
+    );
 
     let expr = format!(
         "(async () => {{ \
             try {{ \
                 const r = await fetch({}, {}); \
+                if (r.type === 'opaqueredirect') return JSON.stringify({{ error: {redirected} }}); \
                 const text = await r.text(); \
                 const h = {{}}; r.headers.forEach((v, k) => h[k] = v); \
-                return JSON.stringify({{ status: r.status, headers: h, body: text.slice(0, {cap}), truncated: text.length > {cap} }}); \
-            }} catch (e) {{ return JSON.stringify({{ error: String(e) }}); }} \
+                return JSON.stringify({{ status: r.status, headers: h, body: text.slice(0, {cap}), truncated: text.length > {cap}, url: r.url }}); \
+            }} catch (e) {{ return JSON.stringify({{ error: String(e) + {cors_hint} }}); }} \
         }})()",
         serde_json::to_string(url).unwrap_or_else(|_| "\"\"".into()),
         init_json,
@@ -2261,9 +2304,7 @@ pub async fn replay(
     let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
 
     if let Some(err) = parsed.get("error").and_then(Value::as_str) {
-        return Ok(format!(
-            "重放失败:{err}\n（跨源请求会撞 CORS —— 同源接口才能带会话重放。）"
-        ));
+        return Ok(format!("重放失败:{err}"));
     }
     let status = parsed["status"].as_i64().unwrap_or(0);
     let headers = parsed["headers"].as_object();
@@ -2283,6 +2324,349 @@ pub async fn replay(
         truncate_chars(body, MAX_EVAL_LEN)
     ));
     Ok(out)
+}
+
+/// 宿主 HTTP 重放的响应体上限（字节）。存文件用，不进上下文。
+const MAX_REPLAY_FULL_BYTES: usize = 32 * 1024 * 1024;
+/// 展示模式先读这么多字节再按字符截断。
+const MAX_REPLAY_HEAD_BYTES: usize = 256 * 1024;
+const MAX_REPLAY_REDIRECTS: usize = 5;
+const DEFAULT_REPLAY_TIMEOUT_MS: u64 = 30_000;
+const MAX_REPLAY_TIMEOUT_MS: u64 = 120_000;
+
+/// 宿主 HTTP 重放：不走页面 `fetch`，所以不受 CORS 与浏览器禁止头限制。
+///
+/// cookie 从浏览器 profile 按当前跳的 URL 取（保持已登录态）；用户显式给了
+/// Cookie 头就以用户给的为准。重定向默认不跟，保留 3xx 与 `Location`；
+/// 需要跟随时手动逐跳处理：每跳重新取 cookie；跨 origin 时用户显式给的凭证头
+/// 不带过去，带机密值的请求干脆停下（见 [`ReplayOptions::carries_secret`]）。
+async fn host_replay(
+    tab: Tab<'_>,
+    url: &str,
+    method: &str,
+    headers: &Value,
+    body: Option<&str>,
+    full: bool,
+    opts: &ReplayOptions,
+) -> Result<String, BrowserError> {
+    let started = Instant::now();
+    let mut base_headers = match header_map_from_json(headers) {
+        Ok(h) => h,
+        Err(e) => return Ok(replay_error(full, &e, 0)),
+    };
+    // Content-Length 交给 reqwest 按实际 body 计算，避免抄来的值对不上。
+    base_headers.remove(CONTENT_LENGTH);
+    let mut explicit_cookie = base_headers.get(COOKIE).cloned();
+    let has_ua = base_headers.contains_key(USER_AGENT);
+    let ua = if has_ua {
+        None
+    } else {
+        browser_user_agent(tab).await
+    };
+
+    let timeout_ms = opts
+        .timeout_ms
+        .unwrap_or(DEFAULT_REPLAY_TIMEOUT_MS)
+        .clamp(100, MAX_REPLAY_TIMEOUT_MS);
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(opts.insecure)
+        .timeout(Duration::from_millis(timeout_ms))
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(replay_error(
+                full,
+                &format!("建 HTTP 客户端失败：{e}"),
+                started.elapsed().as_millis() as u64,
+            ));
+        }
+    };
+
+    let mut current_url = match reqwest::Url::parse(url) {
+        Ok(u) => u,
+        Err(e) => return Ok(replay_error(full, &format!("URL 不合法：{e}"), 0)),
+    };
+    let mut current_method =
+        match reqwest::Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes()) {
+            Ok(m) => m,
+            Err(_) => {
+                return Ok(replay_error(
+                    full,
+                    &format!("不支持的 HTTP 方法：{method}"),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
+        };
+    let mut current_body: Option<String> = body.map(ToOwned::to_owned);
+    let mut hops: Vec<String> = Vec::new();
+    let mut blocked: Option<String> = None;
+
+    let (mut resp, final_url) = loop {
+        let mut req_headers = base_headers.clone();
+        req_headers.remove(COOKIE);
+        if let Some(c) = &explicit_cookie {
+            req_headers.insert(COOKIE, c.clone());
+        } else {
+            let jar = cookies_for_url(tab, current_url.as_str()).await;
+            if !jar.is_empty()
+                && let Ok(v) = HeaderValue::from_str(&jar.join("; "))
+            {
+                req_headers.insert(COOKIE, v);
+            }
+        }
+        if !has_ua
+            && let Some(ua) = ua.as_deref()
+            && let Ok(v) = HeaderValue::from_str(ua)
+        {
+            req_headers.insert(USER_AGENT, v);
+        }
+        let mut builder = client
+            .request(current_method.clone(), current_url.clone())
+            .headers(req_headers);
+        if let Some(b) = &current_body {
+            builder = builder.body(b.clone());
+        }
+        let resp = match builder.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok(replay_error(
+                    full,
+                    &describe_reqwest_error(&e),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
+        };
+        let status = resp.status().as_u16();
+        let location = resp
+            .headers()
+            .get(LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+        let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
+        if opts.follow_redirects && is_redirect && location.is_some() {
+            if hops.len() >= MAX_REPLAY_REDIRECTS {
+                return Ok(replay_error(
+                    full,
+                    &format!("重定向次数超过 {MAX_REPLAY_REDIRECTS} 跳"),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
+            let Ok(next_url) = current_url.join(location.as_deref().unwrap_or_default()) else {
+                // Location 解析不了：按最终响应返回。
+                break (resp, current_url);
+            };
+            let cross_origin = origin_of(&next_url) != origin_of(&current_url);
+            if cross_origin && opts.carries_secret {
+                blocked = Some(next_url.to_string());
+                break (resp, current_url);
+            }
+            hops.push(current_url.to_string());
+            if status == 303
+                || (matches!(status, 301 | 302) && current_method == reqwest::Method::POST)
+            {
+                current_method = reqwest::Method::GET;
+                current_body = None;
+                // 描述请求体的头跟着请求体一起丢。
+                for h in [
+                    CONTENT_TYPE,
+                    CONTENT_ENCODING,
+                    CONTENT_LANGUAGE,
+                    CONTENT_LOCATION,
+                    TRANSFER_ENCODING,
+                ] {
+                    base_headers.remove(h);
+                }
+            }
+            if cross_origin {
+                // 给原站的凭证不带去别的站点；下一跳的 cookie 按它自己的
+                // URL 从浏览器里取。Host 是写给原站的，留着只会对不上。
+                explicit_cookie = None;
+                for h in [AUTHORIZATION, PROXY_AUTHORIZATION, HOST] {
+                    base_headers.remove(h);
+                }
+            }
+            current_url = next_url;
+            continue;
+        }
+        break (resp, current_url);
+    };
+
+    let mut body_bytes: Vec<u8> = Vec::new();
+    let cap = if full {
+        MAX_REPLAY_FULL_BYTES
+    } else {
+        MAX_REPLAY_HEAD_BYTES
+    };
+    let mut truncated = false;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if body_bytes.len() + chunk.len() > cap {
+                    let take = cap.saturating_sub(body_bytes.len());
+                    body_bytes.extend_from_slice(&chunk[..take]);
+                    truncated = true;
+                    break;
+                }
+                body_bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                return Ok(replay_error(
+                    full,
+                    &describe_reqwest_error(&e),
+                    started.elapsed().as_millis() as u64,
+                ));
+            }
+        }
+    }
+    let status = resp.status().as_u16() as i64;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let text = String::from_utf8_lossy(&body_bytes).into_owned();
+    let mut resp_headers: Vec<(String, String)> = Vec::new();
+    for (k, v) in resp.headers() {
+        let key = k.as_str().to_ascii_lowercase();
+        let val = v.to_str().unwrap_or_default().to_owned();
+        if let Some((_, existing)) = resp_headers.iter_mut().find(|(kk, _)| *kk == key) {
+            if !existing.is_empty() {
+                existing.push_str(", ");
+            }
+            existing.push_str(&val);
+        } else {
+            resp_headers.push((key, val));
+        }
+    }
+    resp_headers.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if full {
+        let mut hm = serde_json::Map::new();
+        for (k, v) in &resp_headers {
+            hm.insert(k.clone(), Value::String(v.clone()));
+        }
+        return Ok(json!({
+            "status": status,
+            "headers": Value::Object(hm),
+            "body": text,
+            "truncated": truncated,
+            "elapsed_ms": elapsed_ms,
+            "url": final_url.as_str(),
+            "redirects": hops,
+            "redirect_blocked": blocked,
+        })
+        .to_string());
+    }
+
+    let mut out = format!("状态:{status}\n耗时:{elapsed_ms}ms\n");
+    if !hops.is_empty() {
+        out.push_str(&format!("跳转:{} -> {final_url}\n", hops.join(" -> ")));
+    }
+    if let Some(to) = &blocked {
+        out.push_str(&format!("{}\n", redirect_blocked_note(to)));
+    }
+    out.push_str("响应头:\n");
+    let lines: Vec<String> = resp_headers
+        .iter()
+        .map(|(k, v)| format!("  {k}: {v}"))
+        .collect();
+    out.push_str(&lines.join("\n"));
+    out.push_str(&format!("\n响应体:\n{}", clip_replay_body(&text, truncated)));
+    Ok(out)
+}
+
+/// 展示模式的响应体截断。`partial` = 只读了前 [`MAX_REPLAY_HEAD_BYTES`]，
+/// 这时总长度是不知道的，不能拿读到的那一段去报"共多少字"。
+fn clip_replay_body(text: &str, partial: bool) -> String {
+    if !partial {
+        return truncate_chars(text, MAX_EVAL_LEN);
+    }
+    let head: String = text.chars().take(MAX_EVAL_LEN).collect();
+    format!(
+        "{head}…（已截断，只显示前 {} 字；响应体超过 {} KB，需要全文请用 save: true。）",
+        head.chars().count(),
+        MAX_REPLAY_HEAD_BYTES / 1024
+    )
+}
+
+fn header_map_from_json(headers: &Value) -> Result<HeaderMap, String> {
+    let mut map = HeaderMap::new();
+    let Some(obj) = headers.as_object() else {
+        return Ok(map);
+    };
+    for (k, v) in obj {
+        let Some(s) = v.as_str() else {
+            return Err(format!("请求头 {k} 的值要是字符串。"));
+        };
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|_| format!("请求头名不合法：{k}"))?;
+        let val = HeaderValue::from_str(s)
+            .map_err(|_| format!("请求头 {k} 的值不合法（含换行等控制字符）。"))?;
+        map.append(name, val);
+    }
+    Ok(map)
+}
+
+/// 从浏览器 profile 取该 URL 匹配的 cookie，拼成 `a=1; b=2`。
+async fn cookies_for_url(tab: Tab<'_>, url: &str) -> Vec<String> {
+    let Ok(r) = tab
+        .cdp("Network.getCookies", json!({ "urls": [url] }))
+        .await
+    else {
+        return Vec::new();
+    };
+    r["cookies"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|c| {
+                    let name = c["name"].as_str()?;
+                    let value = c["value"].as_str()?;
+                    Some(format!("{name}={value}"))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn browser_user_agent(tab: Tab<'_>) -> Option<String> {
+    let r = tab
+        .cdp(
+            "Runtime.evaluate",
+            json!({ "expression": "navigator.userAgent", "returnByValue": true }),
+        )
+        .await
+        .ok()?;
+    r["result"]["value"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn origin_of(u: &reqwest::Url) -> (String, Option<String>, Option<u16>) {
+    (
+        u.scheme().to_owned(),
+        u.host_str().map(ToOwned::to_owned),
+        u.port_or_known_default(),
+    )
+}
+
+fn replay_error(full: bool, message: &str, elapsed_ms: u64) -> String {
+    if full {
+        json!({ "error": message, "elapsed_ms": elapsed_ms }).to_string()
+    } else {
+        format!("重放失败:{message}")
+    }
+}
+
+fn describe_reqwest_error(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "请求超时".to_owned()
+    } else if e.is_connect() {
+        format!("连接失败：{e}")
+    } else {
+        e.to_string()
+    }
 }
 
 /// 按**字符**（不是字节）截断，避免把多字节字符切成半个。
@@ -2437,6 +2821,17 @@ pub async fn install_console_hook(tab: Tab<'_>) -> Result<(), BrowserError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 只读了开头一段时不能拿那一段的长度冒充总长度。
+    #[test]
+    fn 重放响应体截断提示说实话() {
+        let big = "a".repeat(MAX_REPLAY_HEAD_BYTES);
+        let partial = clip_replay_body(&big, true);
+        assert!(partial.contains("超过 256 KB") && partial.contains("save: true"), "提示要全");
+        assert!(!partial.contains("共"), "总长度未知，不能报");
+        assert!(clip_replay_body(&big, false).contains("共 262144 字"));
+        assert_eq!(clip_replay_body("短的", false), "短的");
+    }
 
     fn set_value(name: &str, value: &str) -> CookieOp {
         CookieOp::Set {

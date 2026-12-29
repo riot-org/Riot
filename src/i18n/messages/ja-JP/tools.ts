@@ -31,9 +31,6 @@ export default {
   "tools.ask.browser.setCookie": "現在のページの Cookie を変更することを許可しますか？",
   "tools.ask.browser.handoff": "ブラウザパネルで次の操作を完了してください：{prompt}\n終わったら「許可」をクリックして続行します。",
   "tools.ask.browser.handoffAny": "ブラウザパネルで、あなた自身の操作が必要なステップを完了してください。\n終わったら「許可」をクリックして続行します。",
-  "tools.ask.pentest.host": "{host} に対してこのペネトレーション操作を実行しますか？",
-  "tools.ask.pentest.outOfScope":
-    "対象 {host} はこのセッションのペンテスト許可範囲に含まれていません。テストする権限のある対象でのみ続行してください —— {host} へのペネトレーションテストを許可しますか？",
   // AskUserQuestion の説明と結果カード。
   "tools.ask.question": "質問：{question}",
   "tools.ask.questionAny": "ユーザーに判断を求める",
@@ -50,7 +47,6 @@ export default {
   "tools.safety.credentials": "{path} は認証情報ファイルのようです。",
   "tools.safety.commandInjection": "コマンド内にインジェクションのパターンが検出されました：{path}",
   "tools.safety.unparseableCommand": "このコマンドを解析できません：{path}",
-  "tools.safety.outOfScope": "対象 {path} は許可されたペンテスト範囲に含まれていません。",
   "tools.safety.sandboxEscape": "{path} は OS サンドボックスの外で実行され、ファイルシステム境界は適用されません。",
   "tools.safety.gitExecConfig":
     "Git 設定 `{key}` を設定します。この種のキーの値は Git がコマンドとして実行します —— 設定すると、以降の git 操作で指定のプログラムが自動的に実行されます。",
@@ -216,9 +212,11 @@ export default {
   "tools.browser.network.list": "ネットワークリクエストを一覧",
   "tools.browser.network.detail": "リクエスト #{id} の詳細を見る",
   "tools.browser.network.audit": "レスポンスヘッダーのセキュリティ設定を監査",
+  "tools.browser.network.endpoints": "取得済み API エンドポイントを一覧化",
   "tools.browser.replay": "{method} {url} を再送",
   "tools.browser.intercept.block": "`{pattern}` を含むリクエストをブロック",
   "tools.browser.intercept.fulfill": "`{pattern}` のレスポンスを偽装",
+  "tools.browser.intercept.modify": "`{pattern}` を含むリクエストを改変",
   "tools.browser.intercept.list": "インターセプトルールを一覧",
   "tools.browser.intercept.clear": "インターセプトルールをクリア",
   "tools.browser.intercept.any": "インターセプト設定",

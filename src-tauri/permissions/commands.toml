@@ -119,8 +119,6 @@ permissions = [
   "allow-browser-pick",
   "allow-browser-pick-hover",
   "allow-browser-pick-clear",
-  "allow-browser-scope-list",
-  "allow-browser-scope-revoke",
   "allow-term-write",
   "allow-term-resize",
   "allow-term-close",

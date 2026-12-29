@@ -32,15 +32,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use riot_permissions::{MatchMode, RuleSet};
+use riot_permissions::RuleSet;
 use riot_protocol::browser::{
-    Action, BrowserUnavailable, CookieOp, InteractError, InterceptOp, Nav, NetQuery, SNAPSHOT_NAME_CHARS,
-    SNAPSHOT_PAGE_LINES, Target, WaitCondition,
+    Action, BrowserUnavailable, CookieOp, InteractError, InterceptOp, Nav, NetQuery,
+    ReplayOptions, ReplayVia, SNAPSHOT_NAME_CHARS, SNAPSHOT_PAGE_LINES, Target, WaitCondition,
 };
 use riot_protocol::message::ToolResultContent;
 use riot_protocol::permission::{
     DecisionReason, PermissionContext, PermissionResult, PermissionUpdate, RuleDecision,
-    SafetyKind, UpdateScope,
+    UpdateScope,
 };
 use riot_protocol::text::UiText;
 use riot_protocol::tool::{
@@ -4307,7 +4307,8 @@ fn partial_cookie_error(done: &[String], failed: usize, total: usize, why: &str)
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[allow(dead_code)]
 struct NetworkInput {
-    /// list（列请求）、detail（看某条细节）、audit（响应头安全审计）。默认 list。
+    /// list（列请求）、detail（看某条细节）、audit（响应头与 Cookie 安全审计）、
+    /// endpoints（已捕获接口清单）。默认 list。
     #[serde(default)]
     action: Option<String>,
     /// list 时按 URL 子串过滤。
@@ -4346,9 +4347,12 @@ impl Tool for BrowserNetwork {
              not modify.\n\
              \n\
              - `action: list` lists requests (`filter` narrows by URL substring), \
-             `detail` shows one request's headers and response body (`request_id` is \
-             the `#` from `list`), `audit` reviews the main document's security headers \
-             (CSP, HSTS, CORS).\n\
+             `detail` shows one request's headers, request body (when captured) and \
+             response body (`request_id` is the `#` from `list`), `audit` reviews the \
+             main document's security headers (CSP, HSTS, CORS) and the current page's \
+             cookie attributes, and `endpoints` merges the captured requests into a \
+             deduplicated endpoint inventory (method + host + path + query parameter \
+             names, values omitted).\n\
              - `detail` cuts the body at a few thousand characters. When you need the \
              data itself (a price series, a long list, a table to process), pass \
              `save: true`: the FULL body is written to a file and you get its path, size \
@@ -4360,8 +4364,8 @@ impl Tool for BrowserNetwork {
              traffic.\n\
              - ALWAYS `filter` before asking for a bare `list` on a busy page; \
              otherwise analytics and font requests crowd out the one you care about.\n\
-             - To change or block traffic use {BROWSER_INTERCEPT}; to re-send a request \
-             use {BROWSER_REPLAY}; to hand a trace to a human use {BROWSER_HAR}.\n\
+             - To change, rewrite or block traffic use {BROWSER_INTERCEPT}; to re-send a \
+             request use {BROWSER_REPLAY}; to hand a trace to a human use {BROWSER_HAR}.\n\
              {SAVE_AS_PROMPT} Here: `action: detail` with `request_id`, `header` (e.g. \
              `authorization`) and `side` (`request`, the default, or `response`)."
         )
@@ -4385,6 +4389,7 @@ impl Tool for BrowserNetwork {
                 ui_text!("tools.browser.network.detail", id = id)
             }
             "audit" => ui_text!("tools.browser.network.audit"),
+            "endpoints" => ui_text!("tools.browser.network.endpoints"),
             _ => ui_text!("tools.browser.network.list"),
         }
     }
@@ -4400,7 +4405,7 @@ impl Tool for BrowserNetwork {
         _ctx: &PermissionContext,
     ) -> PermissionResult {
         // 被动抓包针对的是已经打开的页面 —— 能导航到这页就已经过了域名同意，
-        // 看它自己的流量属于观察，不需要 scope（见计划的授权分层）。
+        // 看它自己的流量属于观察，不需要额外授权。
         read_current_page()
     }
 
@@ -4425,7 +4430,7 @@ impl Tool for BrowserNetwork {
             }
         }
         match input.get("action").and_then(|v| v.as_str()) {
-            None | Some("list" | "audit") => Ok(()),
+            None | Some("list" | "audit" | "endpoints") => Ok(()),
             Some("detail") => {
                 if input.get("request_id").and_then(|v| v.as_str()).is_some() {
                     Ok(())
@@ -4436,7 +4441,7 @@ impl Tool for BrowserNetwork {
                 }
             }
             Some(_) => Err(ValidationError::rejected(
-                "action 要是 list / detail / audit。",
+                "action 要是 list / detail / audit / endpoints。",
             )),
         }
     }
@@ -4454,6 +4459,7 @@ impl Tool for BrowserNetwork {
                     .map(ToOwned::to_owned),
             },
             "audit" => NetQuery::Audit,
+            "endpoints" => NetQuery::Endpoints,
             "detail" => match input.get("request_id").and_then(|v| v.as_str()) {
                 Some(id) if save_as_arg(&input).is_some() => {
                     let source = riot_protocol::secret::SecretSource::Header {
@@ -4497,13 +4503,13 @@ impl Tool for BrowserNetwork {
     }
 }
 
-// ── 重放（Repeater，主动，受 scope）───────────────────
+// ── 重放（Repeater，主动）─────────────────────────────
 
 /// 重放的入参。
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[allow(dead_code)]
 struct ReplayInput {
-    /// 要重放的完整 URL（含协议）。它的 host 必须在渗透 scope 内。
+    /// 要重放的完整 URL（含协议）。
     url: String,
     /// HTTP 方法。默认 GET。
     #[serde(default)]
@@ -4514,6 +4520,19 @@ struct ReplayInput {
     /// 请求体（POST/PUT 用）。
     #[serde(default)]
     body: Option<String>,
+    /// 重放通道：`"host"`（默认）走宿主 HTTP 客户端，不受 CORS/禁止头限制，
+    /// 自动带浏览器里该站点的 Cookie；`"page"` 在页面上下文里 fetch。
+    #[serde(default)]
+    via: Option<String>,
+    /// 是否跟随重定向（宿主模式）。默认 false，保留 3xx 与 Location。
+    #[serde(default)]
+    follow_redirects: bool,
+    /// 是否接受无效 TLS 证书（宿主模式，自签名靶站）。
+    #[serde(default)]
+    insecure: bool,
+    /// 请求超时毫秒数（宿主模式），默认 30000。
+    #[serde(default)]
+    timeout_ms: Option<u64>,
     /// 把**完整**响应体存成文件，只回状态、路径、大小和数据形状。默认
     /// 响应体截断着直接显示。
     #[serde(default)]
@@ -4550,6 +4569,73 @@ fn replay_secret_names(input: &serde_json::Value) -> Vec<String> {
     out
 }
 
+/// 从重放入参拼 [`ReplayOptions`]。
+fn replay_options(input: &serde_json::Value) -> ReplayOptions {
+    let via = match input.get("via").and_then(|v| v.as_str()) {
+        Some("page") => ReplayVia::Page,
+        _ => ReplayVia::Host,
+    };
+    ReplayOptions {
+        via,
+        follow_redirects: input
+            .get("follow_redirects")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        insecure: input
+            .get("insecure")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        timeout_ms: input.get("timeout_ms").and_then(|v| v.as_u64()),
+        carries_secret: !replay_secret_names(input).is_empty(),
+    }
+}
+
+/// 请求头和请求体入参的形状检查（重放、fuzz、改包共用）。
+///
+/// `[约束]` 形状不对要当场拒掉。后面取值用的是 `as_object` / `as_str`，对不上
+/// 就当没给 —— 模型以为头和体都带上了，发出去的却是个空请求。
+fn check_request_parts(input: &serde_json::Value) -> Result<(), ValidationError> {
+    if let Some(h) = input.get("headers").filter(|h| !h.is_null()) {
+        let Some(obj) = h.as_object() else {
+            return Err(ValidationError::rejected("headers 要是键值对对象。"));
+        };
+        for (k, v) in obj {
+            if !is_header_name(k) {
+                return Err(ValidationError::rejected(format!(
+                    "请求头名 {k:?} 不合法：不能为空，也不能有空格、冒号、换行这类字符。"
+                )));
+            }
+            let Some(v) = v.as_str() else {
+                return Err(ValidationError::rejected(format!(
+                    "headers.{k} 的值要是字符串。"
+                )));
+            };
+            if v.contains(['\r', '\n', '\0']) {
+                return Err(ValidationError::rejected(format!(
+                    "headers.{k} 的值里不能有换行或 NUL。"
+                )));
+            }
+        }
+    }
+    if input
+        .get("body")
+        .is_some_and(|b| !b.is_null() && !b.is_string())
+    {
+        return Err(ValidationError::rejected(
+            "body 要是字符串。要发 JSON 就先序列化成文本再传。",
+        ));
+    }
+    Ok(())
+}
+
+/// 合法的 HTTP 头名（RFC 9110 的 token）。
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
 /// 按点号路径取 JSON 里的一个值。字符串原样，数字 / 布尔转成文本，别的不认。
 fn json_at(v: &serde_json::Value, path: &str) -> Option<String> {
     let mut cur = v;
@@ -4578,22 +4664,26 @@ impl Tool for BrowserReplay {
     fn prompt(&self, _ctx: &PromptContext) -> String {
         format!(
             "Re-sends a request and shows the response (a repeater): change parameters, \
-             headers or body, send again, compare. It goes out from the page context and \
-             carries the current session cookies, so it tests as the logged-in user — \
-             which is what makes it useful for access-control, injection and \
-             business-logic findings.\n\
-             \n\
-             CRITICAL: only against hosts inside an authorised penetration-testing \
-             scope. This sends real, authenticated, state-changing traffic. If the scope \
-             is not established, stop and ask the user instead of trying one request to \
-             see what happens.\n\
+             headers or body, send again, compare. By default (`via: \"host\"`) it goes \
+             out through the host HTTP client: arbitrary methods and headers (including \
+             `Origin` for CORS checks), no CORS restriction and no browser forbidden-header \
+             limit, and it carries the browser session cookies for the target host. Set \
+             `via: \"page\"` to send from the page context instead (for JS-only signing, \
+             but subject to CORS). This sends real, authenticated, state-changing traffic.\n\
              \n\
              - Change ONE thing per replay. Two changes at once and the response \
              difference tells you nothing.\n\
-             - Get the original request from {BROWSER_NETWORK} `detail` rather than \
-             reconstructing it; a hand-built request usually differs in headers you did \
-             not think about.\n\
-             - To sweep many values through one parameter, use {BROWSER_FUZZ}.\n\
+             - Get the original request from {BROWSER_NETWORK} `detail` (request headers \
+             and body when captured) rather than reconstructing it; a hand-built request \
+             usually differs in headers you did not think about.\n\
+             - Redirects are not followed by default, so 3xx and `Location` stay visible; \
+             pass `follow_redirects: true` to follow up to 5 hops (cookies are re-fetched \
+             per hop; an explicit `Cookie` or `Authorization` is dropped across origins, and \
+             a request carrying `${{env:NAME}}` values stops there instead of following).\n\
+             - `insecure: true` accepts self-signed TLS certificates; `timeout_ms` \
+             overrides the default 30-second timeout.\n\
+             - To sweep many values through one parameter or header/body field, use \
+             {BROWSER_FUZZ}.\n\
              - The body shown is cut at a few thousand characters. To keep the full \
              response for processing, pass `save: true`: it is written to a file and \
              you get the path, size and data shape instead of the text.\n\
@@ -4632,6 +4722,12 @@ impl Tool for BrowserReplay {
             Some(u) if target_host(u).is_some() => u,
             _ => return Err(ValidationError::rejected("url 要是含协议的完整地址。")),
         };
+        if let Some(via) = input.get("via").and_then(|v| v.as_str())
+            && !matches!(via, "host" | "page")
+        {
+            return Err(ValidationError::rejected("via 只能是 host 或 page。"));
+        }
+        check_request_parts(input)?;
         check_save_as(input)?;
         if save_as_arg(input).is_some()
             && input.get("json_path").is_some()
@@ -4666,24 +4762,22 @@ impl Tool for BrowserReplay {
         input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        let gate = pentest_gate(input.get("url").and_then(|v| v.as_str()), ctx);
-        if matches!(gate, PermissionResult::Deny { .. }) {
-            return gate;
-        }
         let names = replay_secret_names(input);
         let host = input
             .get("url")
             .and_then(|v| v.as_str())
             .and_then(riot_protocol::secret::url_host)
             .unwrap_or_default();
-        crate::secrets::consent(
+        if let Some(ask) = crate::secrets::consent(
             &names,
             "web",
             ui_text!("tools.ask.secret.request", names = names.join(", "), host = host),
             ctx,
             true,
-        )
-        .unwrap_or(gate)
+        ) {
+            return ask;
+        }
+        pentest_action(ctx)
     }
 
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
@@ -4698,7 +4792,8 @@ impl Tool for BrowserReplay {
             .unwrap_or("GET")
             .to_uppercase();
         // 请求头的值和请求体里的 `${env:}` 在这里换成真值，去向就是这个 URL 的
-        // host：它写在入参里、执行时不会变，所以在这一层核对范围就够了。
+        // host，在这一层核对范围。之后的重定向可能把请求带去别的站点，那一段
+        // 由宿主按 `carries_secret` 拦（见 `ReplayOptions`）。
         let dest = riot_protocol::secret::Destination::Web(
             riot_protocol::secret::url_host(&url).unwrap_or_default(),
         );
@@ -4729,7 +4824,12 @@ impl Tool for BrowserReplay {
             return crate::secrets::scrub_outcome(outcome, &used);
         }
         let save = save_requested(&input);
-        let outcome = match ctx.browser.replay(&url, &method, headers, body, save).await {
+        let opts = replay_options(&input);
+        let outcome = match ctx
+            .browser
+            .replay(&url, &method, headers, body, save, opts)
+            .await
+        {
             Ok(out) if save => save_replay(&ctx, &out).await,
             Ok(out) => ToolOutcome::ok_text(out),
             Err(e) => ToolOutcome::failed(interact_hint(e)),
@@ -4748,17 +4848,27 @@ async fn capture_replay(
     headers: serde_json::Value,
     body: Option<String>,
 ) -> ToolOutcome {
-    let raw = match ctx.browser.replay(url, method, headers, body, true).await {
+    let raw = match ctx
+        .browser
+        .replay(url, method, headers, body, true, replay_options(input))
+        .await
+    {
         Ok(r) => r,
         Err(e) => return ToolOutcome::failed(interact_hint(e)),
     };
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
     if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-        return ToolOutcome::failed(format!(
-            "重放失败：{err}\n（跨源请求会撞 CORS —— 同源接口才能带会话重放。）"
-        ));
+        return ToolOutcome::failed(format!("重放失败：{err}"));
     }
     let status = v.get("status").and_then(|s| s.as_i64()).unwrap_or(0);
+    let note = redirect_note(&v);
+    // 值是从最终落脚的那个站点取到的，范围也按它算 —— 跟着重定向换了站点还
+    // 记成起点的话，这个值之后就只能送给一个不该拿到它的站点。
+    let url = v
+        .get("url")
+        .and_then(|u| u.as_str())
+        .filter(|u| !u.is_empty())
+        .unwrap_or(url);
     let host = riot_protocol::secret::url_host(url).unwrap_or_default();
     let path_part = url
         .splitn(4, '/')
@@ -4788,8 +4898,8 @@ async fn capture_replay(
     };
     let Some(value) = value.filter(|v| !v.is_empty()) else {
         return ToolOutcome::failed(format!(
-            "状态 {status}：响应里没有找到要存的{what}，什么都没存。先不带 save_as 重放一次看看\
-             响应长什么样（值会被遮住，但结构看得到）。"
+            "状态 {status}：响应里没有找到要存的{what}，什么都没存。{note}先不带 save_as 重放一次\
+             看看响应长什么样（值会被遮住，但结构看得到）。"
         ));
     };
     let source = format!("{host} 的 {method} {path_part} {what}");
@@ -4802,9 +4912,17 @@ async fn capture_replay(
     )
     .await
     {
-        Ok(text) => ToolOutcome::ok_text(format!("状态 {status}。{text}")),
+        Ok(text) => ToolOutcome::ok_text(format!("状态 {status}。{note}{text}")),
         Err(e) => ToolOutcome::failed(e),
     }
+}
+
+/// 完整 JSON 里带着"停在跨站点重定向上"时的说明，没有就是空串。
+fn redirect_note(v: &serde_json::Value) -> String {
+    v.get("redirect_blocked")
+        .and_then(|t| t.as_str())
+        .map(riot_protocol::browser::redirect_blocked_note)
+        .unwrap_or_default()
 }
 
 // ── 存响应体（detail / replay 的 save）──────────────────
@@ -4817,9 +4935,7 @@ fn save_requested(input: &serde_json::Value) -> bool {
 async fn save_replay(ctx: &ToolContext, raw: &str) -> ToolOutcome {
     let v: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
     if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-        return ToolOutcome::failed(format!(
-            "重放失败：{err}\n（跨源请求会撞 CORS —— 同源接口才能带会话重放。）"
-        ));
+        return ToolOutcome::failed(format!("重放失败：{err}"));
     }
     let Some(body) = v.get("body").and_then(|b| b.as_str()) else {
         return ToolOutcome::failed("重放没有拿到响应。");
@@ -4830,6 +4946,11 @@ async fn save_replay(ctx: &ToolContext, raw: &str) -> ToolOutcome {
         .and_then(|c| c.as_str())
         .unwrap_or("未知");
     let mut prefix = format!("状态：{status}，Content-Type：{ctype}\n");
+    let note = redirect_note(&v);
+    if !note.is_empty() {
+        prefix.push_str(&note);
+        prefix.push('\n');
+    }
     if v.get("truncated").and_then(|t| t.as_bool()) == Some(true) {
         prefix.push_str("注意：响应太大，只存了前面一部分。\n");
     }
@@ -4860,26 +4981,77 @@ async fn save_body(ctx: &ToolContext, stem: &str, body: &str, prefix: String) ->
     ))
 }
 
-// ── 拦截/改包（主动，受 scope）────────────────────────
+// ── 拦截/改包（主动）──────────────────────────────────
 
 /// 拦截的入参。
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[allow(dead_code)]
 struct InterceptInput {
-    /// block（阻断）、fulfill（伪造响应）、list（列规则）、clear（清空）。
+    /// block（阻断）、fulfill（伪造响应）、modify（改请求）、list（列规则）、
+    /// clear（清空）。
     action: String,
-    /// 授权目标的 host（必须在 scope 内）。block/fulfill 必填。
-    #[serde(default)]
-    host: Option<String>,
-    /// 匹配请求 URL 的子串。block/fulfill 必填。
+    /// 匹配请求 URL 的子串。block/fulfill/modify 必填。
     #[serde(default)]
     url_pattern: Option<String>,
-    /// fulfill 时伪造的状态码。默认 200。
+    /// modify 时：要设置/覆盖的请求头（键值对对象）。Host、Content-Length 这类
+    /// 由浏览器自己管的头改不了。
+    #[serde(default)]
+    headers: Option<serde_json::Value>,
+    /// modify 时：要删除的请求头名列表。
+    #[serde(default)]
+    remove_headers: Option<Vec<String>>,
+    /// fulfill 时伪造的状态码，200..599。默认 200。
     #[serde(default)]
     status: Option<u32>,
-    /// fulfill 时伪造的响应体。
+    /// fulfill 时伪造的响应体；modify 时是替换后的请求体。
     #[serde(default)]
     body: Option<String>,
+}
+
+/// 浏览器自己管、不许改的请求头。改了 Chromium 会拒掉整次放行，请求发不出去。
+pub const BROWSER_MANAGED_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "trailer",
+    "te",
+    "upgrade",
+    "keep-alive",
+    "cookie2",
+];
+
+/// 这个头在改包时能不能设。
+fn is_browser_managed(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    BROWSER_MANAGED_HEADERS.contains(&name.as_str())
+        || name.starts_with("proxy-")
+        || (name == "connection" && value.eq_ignore_ascii_case("upgrade"))
+}
+
+/// modify 要设置的请求头。
+fn intercept_set_headers(input: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    input
+        .get("headers")
+        .and_then(|v| v.as_object())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// modify 要删除的请求头名。
+fn intercept_remove_headers(input: &serde_json::Value) -> Vec<String> {
+    input
+        .get("remove_headers")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub struct BrowserIntercept;
@@ -4892,18 +5064,25 @@ impl Tool for BrowserIntercept {
 
     fn prompt(&self, _ctx: &PromptContext) -> String {
         format!(
-            "Intercepts and rewrites traffic. `action` is `block` (drop requests \
-             matching `url_pattern`), `fulfill` (return a fabricated response from \
-             `status` + `body`, to see how the front end handles errors and malformed \
-             data), `list`, or `clear`. `block` and `fulfill` need `host` (an authorised \
-             target, inside scope) and `url_pattern`.\n\
+            "Intercepts and rewrites traffic in the current tab. `action` is `block` \
+             (drop requests matching `url_pattern`), `fulfill` (return a fabricated \
+             response from `status` + `body`, to see how the front end handles errors \
+             and malformed data), `modify` (rewrite a matching request before it is sent: \
+             set/replace headers via `headers`, remove headers via `remove_headers`, \
+             and/or replace the request body via `body`), `list`, or `clear`. `block`, \
+             `fulfill` and `modify` need `url_pattern` (a substring of the request URL); \
+             `modify` also needs at least one of `headers`, `remove_headers`, or `body`.\n\
              \n\
-             - Restricted to hosts inside an authorised penetration-testing scope.\n\
+             - Rules apply to the active tab and match by URL substring; the first \
+             matching rule wins.\n\
              - Rules persist for the session. ALWAYS `clear` when you are done — a \
              forgotten rule makes every later observation wrong, and the symptom looks \
              like a bug in the page.\n\
              - `list` first when a page behaves oddly after you have been intercepting; \
              suspect your own rules before the application.\n\
+             - Headers the browser manages itself (`Host`, `Content-Length`, \
+             `Transfer-Encoding`, `Proxy-*`, ...) cannot be set here; send those with \
+             {BROWSER_REPLAY}.\n\
              - Just watching traffic is {BROWSER_NETWORK}. Do not install rules to \
              observe."
         )
@@ -4921,6 +5100,7 @@ impl Tool for BrowserIntercept {
         match input.get("action").and_then(|v| v.as_str()).unwrap_or("") {
             "block" => ui_text!("tools.browser.intercept.block", pattern = p),
             "fulfill" => ui_text!("tools.browser.intercept.fulfill", pattern = p),
+            "modify" => ui_text!("tools.browser.intercept.modify", pattern = p),
             "list" => ui_text!("tools.browser.intercept.list"),
             "clear" => ui_text!("tools.browser.intercept.clear"),
             _ => ui_text!("tools.browser.intercept.any"),
@@ -4940,16 +5120,6 @@ impl Tool for BrowserIntercept {
             Some("list" | "clear") => Ok(()),
             Some("block" | "fulfill") => {
                 if input
-                    .get("host")
-                    .and_then(|v| v.as_str())
-                    .and_then(target_host)
-                    .is_none()
-                {
-                    return Err(ValidationError::rejected(
-                        "block/fulfill 要给 host（授权目标）。",
-                    ));
-                }
-                if input
                     .get("url_pattern")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
@@ -4959,10 +5129,66 @@ impl Tool for BrowserIntercept {
                         "block/fulfill 要给 url_pattern。",
                     ));
                 }
+                if let Some(s) = input.get("status").filter(|s| !s.is_null())
+                    && !s.as_u64().is_some_and(|s| (200..=599).contains(&s))
+                {
+                    return Err(ValidationError::rejected(
+                        "status 要是 200..599 之间的整数。",
+                    ));
+                }
+                check_request_parts(input)
+            }
+            Some("modify") => {
+                if input
+                    .get("url_pattern")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .is_none()
+                {
+                    return Err(ValidationError::rejected("modify 要给 url_pattern。"));
+                }
+                check_request_parts(input)?;
+                if let Some((k, _)) = intercept_set_headers(input)
+                    .iter()
+                    .find(|(k, v)| is_browser_managed(k, v))
+                {
+                    return Err(ValidationError::rejected(format!(
+                        "请求头 {k} 由浏览器自己管，拦截时改不了。要发自定义的 {k}，用 \
+                         {BROWSER_REPLAY} 走默认的宿主通道。"
+                    )));
+                }
+                if let Some(rh) = input.get("remove_headers")
+                    && !rh.is_null()
+                {
+                    let Some(arr) = rh.as_array() else {
+                        return Err(ValidationError::rejected(
+                            "remove_headers 要是字符串数组。",
+                        ));
+                    };
+                    if arr.iter().any(|v| !v.is_string()) {
+                        return Err(ValidationError::rejected(
+                            "remove_headers 要是字符串数组。",
+                        ));
+                    }
+                }
+                let has_set = input
+                    .get("headers")
+                    .and_then(|v| v.as_object())
+                    .is_some_and(|o| !o.is_empty());
+                let has_remove = input
+                    .get("remove_headers")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty());
+                let has_body = input.get("body").and_then(|v| v.as_str()).is_some();
+                if !has_set && !has_remove && !has_body {
+                    return Err(ValidationError::rejected(
+                        "modify 至少要给 headers、remove_headers 或 body 之一。",
+                    ));
+                }
                 Ok(())
             }
             _ => Err(ValidationError::rejected(
-                "action 要是 block / fulfill / list / clear。",
+                "action 要是 block / fulfill / modify / list / clear。",
             )),
         }
     }
@@ -4972,10 +5198,10 @@ impl Tool for BrowserIntercept {
         input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        // list/clear 不打目标，免确认；block/fulfill 按 host 走 scope。
+        // list/clear 只是看/清规则；其余动作走主动渗透放行。
         match input.get("action").and_then(|v| v.as_str()) {
             Some("list" | "clear") => read_current_page(),
-            _ => pentest_gate(input.get("host").and_then(|v| v.as_str()), ctx),
+            _ => pentest_action(ctx),
         }
     }
 
@@ -5007,6 +5233,15 @@ impl Tool for BrowserIntercept {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            "modify" => InterceptOp::Modify {
+                url_pattern: pattern,
+                set_headers: intercept_set_headers(&input),
+                remove_headers: intercept_remove_headers(&input),
+                body: input
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned),
+            },
             other => return ToolOutcome::failed(format!("不认识的 action: {other}")),
         };
         match ctx.browser.intercept(op).await {
@@ -5029,8 +5264,10 @@ impl Tool for BrowserSecrets {
     fn prompt(&self, _ctx: &PromptContext) -> String {
         format!(
             "Scans the current page's HTML and inline scripts for leaked keys and \
-             credentials: AWS / Google / GitHub tokens, JWTs, private keys, `api_key` \
-             assignments. Matched values are masked in the output.\n\
+             credentials: AWS keys, Google/GitHub/Slack tokens, OpenAI/Anthropic and \
+             Stripe keys, Aliyun AccessKeys, JWTs, private keys, Bearer tokens, and \
+             `api_key`/`secret`/`password` assignments. Matched values are masked in the \
+             output.\n\
              \n\
              - Passive, and limited to the page that is already open. It sends no \
              traffic, so it is safe to run on any page you have legitimately loaded.\n\
@@ -5039,7 +5276,7 @@ impl Tool for BrowserSecrets {
              - Do NOT try to unmask a hit or copy the raw value anywhere. Report which \
              kind of secret appeared and where it was served from.\n\
              - Bundled JS fetched as a separate file is not inline; check those through \
-             {BROWSER_NETWORK} `detail`."
+             {BROWSER_NETWORK} `detail` (or replay the script URL and save it)."
         )
     }
 
@@ -5102,8 +5339,7 @@ impl Tool for BrowserDiscover {
              to build the endpoint inventory before touching anything.\n\
              - To cover a whole site rather than one page, use {BROWSER_CRAWL}.\n\
              - It reports structure, and nothing here sends a probe. Do NOT treat a \
-             listed form as tested; probing is {BROWSER_FUZZ} or {BROWSER_REPLAY}, and \
-             both need an authorised scope."
+             listed form as tested; probing is {BROWSER_FUZZ} or {BROWSER_REPLAY}."
         )
     }
 
@@ -5171,33 +5407,153 @@ impl Tool for BrowserDiscover {
     }
 }
 
-// ── 参数 fuzzing（主动，受 scope）─────────────────────
+// ── 参数 fuzzing（主动）─────────────────────────────
 
 /// fuzz 的入参。
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[allow(dead_code)]
 struct FuzzInput {
-    /// 目标 URL，用字面量 `FUZZ` 标记要注入的位置，如
-    /// `https://api.test/search?q=FUZZ`。host 必须在渗透 scope 内。
+    /// 目标 URL（含协议）。可在 url、headers 的值或 body 里放字面量 `FUZZ`
+    /// 标记注入位置，如 `https://api.test/search?q=FUZZ`。放进 url 的 payload
+    /// 只补最少的编码（`#`、空白，和路径里的 `../`），`%`、`&`、`+` 原样发。
     url: String,
     /// HTTP 方法。默认 GET。
     #[serde(default)]
     method: Option<String>,
-    /// 自定义 payload 列表。省略则用内置的 XSS/SQLi/遍历/重定向探针集。
+    /// 请求头，键值对对象；值里可以含 `FUZZ`。
+    #[serde(default)]
+    headers: Option<serde_json::Value>,
+    /// 请求体；可以含 `FUZZ`。
+    #[serde(default)]
+    body: Option<String>,
+    /// 自定义 payload 列表。省略则用内置的 XSS/SQLi/遍历/重定向/SSTI/命令注入探针集。
     #[serde(default)]
     payloads: Option<Vec<String>>,
+    /// 每个请求之间的间隔毫秒数（0..5000）。默认 0。
+    #[serde(default)]
+    delay_ms: Option<u64>,
+    /// 是否跟随重定向（宿主重放）。默认 false。
+    #[serde(default)]
+    follow_redirects: bool,
+    /// 是否接受无效 TLS 证书（自签名靶站）。默认 false。
+    #[serde(default)]
+    insecure: bool,
+    /// 单个请求的超时毫秒数，默认 30000。内置探针里有延迟 2 秒的几条，别设得
+    /// 比那还短。
+    #[serde(default)]
+    timeout_ms: Option<u64>,
 }
 
 pub struct BrowserFuzz;
 
-/// 把 FUZZ 占位符替换成给定值。
-fn fuzz_url(url: &str, payload: &str) -> String {
-    url.replace("FUZZ", payload)
+/// payload 放进 URL 之前补的编码。
+///
+/// 只编码那些**留着原样就到不了服务器**的字符：`#` 会把后面的参数一起变成
+/// fragment 丢掉，换行和制表符会被 URL 解析器删掉，末尾的空格会被裁掉。
+/// 路径里的 `../` 会在发送前被规整没，所以把它的斜杠编码掉，让它作为一整段
+/// 送过去。
+///
+/// `[约束]` 不做完整的百分号编码。`%0d%0a`、`..%2f` 这类 payload 本来就是编码
+/// 好的，再编一遍就废了；`&` 可能正是要注入的东西。
+fn url_payload(payload: &str, in_path: bool) -> String {
+    let dot_segments = in_path
+        && payload
+            .split(['/', '\\'])
+            .any(|seg| matches!(seg, "." | ".."));
+    let mut out = String::with_capacity(payload.len());
+    for c in payload.chars() {
+        match c {
+            '#' => out.push_str("%23"),
+            ' ' => out.push_str("%20"),
+            '\t' => out.push_str("%09"),
+            '\n' => out.push_str("%0A"),
+            '\r' => out.push_str("%0D"),
+            '/' if dot_segments => out.push_str("%2F"),
+            // 路径里的反斜杠会被当成斜杠。
+            '\\' if in_path => out.push_str("%5C"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
-/// fuzz 目标的 host:把 FUZZ 换成无害串后取 host（用于 scope 判定）。
-fn fuzz_host(url: &str) -> Option<String> {
-    target_host(&fuzz_url(url, "x"))
+/// 把模板里的 `FUZZ` 换成给定值：URL、请求头所有字符串值、请求体。
+fn fuzz_request(input: &serde_json::Value, payload: &str) -> (String, serde_json::Value, Option<String>) {
+    let template = input
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let (path, query) = template
+        .find('?')
+        .map_or((template, ""), |i| template.split_at(i));
+    let url = path.replace("FUZZ", &url_payload(payload, true))
+        + &query.replace("FUZZ", &url_payload(payload, false));
+    let mut headers = input
+        .get("headers")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    if let Some(obj) = headers.as_object_mut() {
+        for v in obj.values_mut() {
+            if let Some(s) = v.as_str() {
+                *v = serde_json::Value::String(s.replace("FUZZ", payload));
+            }
+        }
+    }
+    let body = input
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|b| b.replace("FUZZ", payload));
+    (url, headers, body)
+}
+
+/// 请求之间等待 `delay_ms`；等待期间用户按停就返回 false。
+async fn fuzz_delay(ctx: &ToolContext, delay_ms: u64) -> bool {
+    if delay_ms == 0 {
+        return !ctx.cancel.is_cancelled();
+    }
+    tokio::select! {
+        _ = ctx.clock.sleep_ms(delay_ms) => !ctx.cancel.is_cancelled(),
+        _ = ctx.cancel.cancelled() => false,
+    }
+}
+
+/// 把宿主/页面重放返回的完整 JSON 解析成 [`FuzzResp`]。
+fn parse_fuzz_resp(raw: &str) -> super::pentest::FuzzResp {
+    let v: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return super::pentest::FuzzResp {
+            error: Some(err.to_owned()),
+            elapsed_ms: v.get("elapsed_ms").and_then(|n| n.as_u64()).unwrap_or(0),
+            ..Default::default()
+        };
+    }
+    // 没有状态码就不是一份响应。当成空响应往下走的话，整轮都在拿空白比空白。
+    let Some(status) = v.get("status").and_then(|s| s.as_i64()) else {
+        return super::pentest::FuzzResp {
+            error: Some("重放没有返回能识别的响应".to_owned()),
+            ..Default::default()
+        };
+    };
+    let headers = v
+        .get("headers")
+        .and_then(|h| h.as_object())
+        .map(|o| {
+            o.iter()
+                .map(|(k, val)| (k.clone(), val.as_str().unwrap_or_default().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    super::pentest::FuzzResp {
+        status: Some(status),
+        headers,
+        body: v
+            .get("body")
+            .and_then(|b| b.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        elapsed_ms: v.get("elapsed_ms").and_then(|n| n.as_u64()).unwrap_or(0),
+        error: None,
+    }
 }
 
 #[async_trait::async_trait]
@@ -5207,12 +5563,17 @@ impl Tool for BrowserFuzz {
     }
 
     fn prompt(&self, _ctx: &PromptContext) -> String {
-        "Sends payloads into one parameter and compares the responses — reflected XSS, \
-         SQL injection, and state anomalies show up here. Mark the injection point with \
-         `FUZZ` in the url (e.g. `https://api.test/s?q=FUZZ`); omit `payloads` to use the \
-         built-in probe set. Each request is sent with the current session, then analyzed \
-         for reflection, errors, and status changes. Restricted to the authorized review \
-         scope."
+        "Sends payloads into one or more injection points and compares each response \
+         against a baseline: reflected XSS, SQL injection, open redirects, timing-based \
+         injection and state anomalies show up here. Put `FUZZ` wherever the payload \
+         should go — in the url (`https://api.test/s?q=FUZZ`), in header values, and/or \
+         in the body; every occurrence is replaced for each request. Omit `payloads` to \
+         use the built-in probe set (includes two-second delay probes, so a default run \
+         takes a few seconds; pass `delay_ms` to throttle between requests). Requests \
+         go through the host HTTP client by default (no CORS limit) and carry the \
+         browser session cookies; `follow_redirects` defaults to false so open-redirect \
+         responses keep their 3xx and `Location`. `insecure: true` accepts self-signed \
+         TLS certificates; `timeout_ms` overrides the default 30-second timeout."
             .to_owned()
     }
 
@@ -5234,60 +5595,94 @@ impl Tool for BrowserFuzz {
         input: &serde_json::Value,
         _ctx: &ToolContext,
     ) -> Result<(), ValidationError> {
-        match input.get("url").and_then(|v| v.as_str()) {
-            Some(u) if u.contains("FUZZ") && fuzz_host(u).is_some() => Ok(()),
-            Some(u) if fuzz_host(u).is_none() => {
-                Err(ValidationError::rejected("url 要是含协议的完整地址。"))
-            }
-            _ => Err(ValidationError::rejected(
-                "url 里要有 FUZZ 占位符标记注入点。",
-            )),
+        let url = input.get("url").and_then(|v| v.as_str()).unwrap_or_default();
+        if target_host(url).is_none() {
+            return Err(ValidationError::rejected("url 要是含协议的完整地址。"));
         }
+        check_request_parts(input)?;
+        if let Some(p) = input.get("payloads").filter(|p| !p.is_null())
+            && !p
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && a.iter().all(|v| v.is_string()))
+        {
+            return Err(ValidationError::rejected(
+                "payloads 要是非空的字符串数组；想用内置的探针就别传这个参数。",
+            ));
+        }
+        // `#` 后面的部分不会发给服务器，占位符放那儿等于没放。
+        let has_fuzz = url
+            .split('#')
+            .next()
+            .is_some_and(|sent| sent.contains("FUZZ"))
+            || input
+                .get("body")
+                .and_then(|v| v.as_str())
+                .is_some_and(|b| b.contains("FUZZ"))
+            || input
+                .get("headers")
+                .and_then(|v| v.as_object())
+                .is_some_and(|o| {
+                    o.values()
+                        .any(|v| v.as_str().is_some_and(|s| s.contains("FUZZ")))
+                });
+        if !has_fuzz {
+            return Err(ValidationError::rejected(
+                "url（`#` 之前的部分）、headers 或 body 里至少要有一处 FUZZ 占位符标记注入点。",
+            ));
+        }
+        Ok(())
     }
 
     fn check_permissions(
         &self,
-        input: &serde_json::Value,
+        _input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        let host = input
-            .get("url")
-            .and_then(|v| v.as_str())
-            .and_then(fuzz_host);
-        // fuzz_host 已经把 host 提出来了;pentest_permission 直接判。
-        match host {
-            Some(h) => pentest_permission(&h, ctx),
-            None => PermissionResult::Passthrough,
-        }
+        pentest_action(ctx)
     }
 
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
-        let url = input
-            .get("url")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_owned();
         let method = input
             .get("method")
             .and_then(|v| v.as_str())
             .unwrap_or("GET")
             .to_uppercase();
+        let delay_ms = input
+            .get("delay_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(5_000);
+        let opts = ReplayOptions {
+            via: ReplayVia::Host,
+            follow_redirects: input
+                .get("follow_redirects")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            insecure: input
+                .get("insecure")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            timeout_ms: input.get("timeout_ms").and_then(|v| v.as_u64()),
+            // fuzz 的入参不展开 `${env:}`。
+            carries_secret: false,
+        };
 
-        // 基线:用无害串探一次，作为对比。
-        let baseline = match ctx
+        // 基线:所有 FUZZ 位置换成无害串，作为对比。
+        let (b_url, b_headers, b_body) = fuzz_request(&input, "riotbaseline");
+        let baseline_raw = match ctx
             .browser
-            .replay(
-                &fuzz_url(&url, "riotbaseline"),
-                &method,
-                serde_json::Value::Null,
-                None,
-                false,
-            )
+            .replay(&b_url, &method, b_headers, b_body, true, opts.clone())
             .await
         {
             Ok(b) => b,
             Err(e) => return ToolOutcome::failed(interact_hint(e)),
         };
+        let baseline = parse_fuzz_resp(&baseline_raw);
+        if let Some(err) = &baseline.error {
+            return ToolOutcome::failed(format!(
+                "基线请求失败：{err}。先检查 url / method / headers 是否有效。"
+            ));
+        }
 
         // payload 集:自定义优先，否则内置。
         let custom = input.get("payloads").and_then(|v| v.as_array()).map(|a| {
@@ -5307,31 +5702,45 @@ impl Tool for BrowserFuzz {
         };
 
         let mut report = String::from("fuzz 结果:\n");
+        if let Some(sig) = super::pentest::sql_error(&baseline.body) {
+            report.push_str(&format!(
+                "注意：无害的基线值也让响应里出现了 `{sig}`。可能只是页面自己的文字，也可能\
+                 参数没加引号、普通字符串就能打出数据库报错 —— 单独重放一次基线看看。之后\
+                 只报基线里没有的报错特征。\n"
+            ));
+        }
         let mut any = false;
+        let mut hits = 0usize;
+        let mut first = true;
         for (payload, intent) in jobs {
             // 取消要及时响应 —— fuzz 是一串请求，用户按停不该还在打。
             if ctx.cancel.is_cancelled() {
                 report.push_str("（已取消）\n");
                 break;
             }
-            let resp = match ctx
+            if !first && delay_ms > 0 && !fuzz_delay(&ctx, delay_ms).await {
+                report.push_str("（已取消）\n");
+                break;
+            }
+            first = false;
+            let (url, headers, body) = fuzz_request(&input, &payload);
+            let raw = match ctx
                 .browser
-                .replay(
-                    &fuzz_url(&url, &payload),
-                    &method,
-                    serde_json::Value::Null,
-                    None,
-                    false,
-                )
+                .replay(&url, &method, headers, body, true, opts.clone())
                 .await
             {
                 Ok(r) => r,
                 Err(e) => return ToolOutcome::failed(interact_hint(e)),
             };
+            let resp = parse_fuzz_resp(&raw);
             let signals = super::pentest::analyze_fuzz(&payload, &baseline, &resp);
             if !signals.is_empty() {
                 any = true;
-                report.push_str(&format!("\n[{intent}] payload {payload:?}\n"));
+                hits += 1;
+                report.push_str(&format!(
+                    "\n[{intent}] payload {payload:?}（耗时 {}ms）\n",
+                    resp.elapsed_ms
+                ));
                 for s in signals {
                     report.push_str(&format!("  ⚠ {s}\n"));
                 }
@@ -5339,6 +5748,8 @@ impl Tool for BrowserFuzz {
         }
         if !any {
             report.push_str("所有 payload 都没看出异常反应。\n");
+        } else {
+            report.push_str(&format!("\n共 {hits} 条 payload 触发信号。\n"));
         }
         ToolOutcome::ok_text(report)
     }
@@ -5367,7 +5778,7 @@ impl Tool for BrowserReport {
     }
 
     fn prompt(&self, _ctx: &PromptContext) -> String {
-        "Collects the findings gathered during an authorized security review into a \
+        "Collects the findings gathered during a security review into a \
          structured Markdown report and writes it to a file. Each entry in `findings` \
          gives a title, a severity (critical/high/medium/low/info), the evidence, and a \
          remediation. Entries are ordered by severity; returns the full report text and \
@@ -5444,23 +5855,28 @@ impl Tool for BrowserReport {
     }
 }
 
-// ── 爬虫/站点地图（主动，受 scope）────────────────────
+// ── 爬虫/站点地图（主动）──────────────────────────────
 
 /// 爬虫的入参。
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[allow(dead_code)]
 struct CrawlInput {
-    /// 起点 URL（含协议）。只爬**同 host** 的页面，host 须在 scope 内。
+    /// 起点 URL（含协议）。只爬**同 host** 的页面。
     url: String,
     /// 最多爬几页。默认 10，上限 30 —— 爬虫会实际逐页导航，不设上限会失控。
     #[serde(default)]
     max_pages: Option<usize>,
+    /// 最多跟到多深的链接（0 = 只爬起点页）。默认 2，上限 4。
+    #[serde(default)]
+    max_depth: Option<usize>,
 }
 
 pub struct BrowserCrawl;
 
 /// 一次爬取最多访问多少页的硬上限。
 const CRAWL_CAP: usize = 30;
+/// 爬取深度上限。
+const CRAWL_MAX_DEPTH: usize = 4;
 
 #[async_trait::async_trait]
 impl Tool for BrowserCrawl {
@@ -5470,10 +5886,11 @@ impl Tool for BrowserCrawl {
 
     fn prompt(&self, _ctx: &PromptContext) -> String {
         "Crawls the same site starting from a URL and builds a site map: each page's \
-         title, form count, and link count. Used for reconnaissance — mapping the attack \
-         surface of a target you are authorized to review. It actually navigates page by \
-         page (default cap 10 pages) and only follows links on the same host. Restricted \
-         to targets inside the authorized review scope."
+         title, depth, forms (method, action, field names), and link count. Used for \
+         reconnaissance — mapping the attack surface of a target. It actually navigates \
+         page by page (default cap 10 pages, `max_pages` up to 30; `max_depth` defaults \
+         to 2 and goes up to 4, 0 = the start page only) and only follows links on the \
+         same host."
             .to_owned()
     }
 
@@ -5510,10 +5927,10 @@ impl Tool for BrowserCrawl {
 
     fn check_permissions(
         &self,
-        input: &serde_json::Value,
+        _input: &serde_json::Value,
         ctx: &PermissionContext,
     ) -> PermissionResult {
-        pentest_gate(input.get("url").and_then(|v| v.as_str()), ctx)
+        pentest_action(ctx)
     }
 
     async fn call(&self, input: serde_json::Value, ctx: ToolContext) -> ToolOutcome {
@@ -5530,13 +5947,19 @@ impl Tool for BrowserCrawl {
             .and_then(serde_json::Value::as_u64)
             .map_or(10, |n| n as usize)
             .clamp(1, CRAWL_CAP);
+        let max_depth = input
+            .get("max_depth")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(2, |n| n as usize)
+            .min(CRAWL_MAX_DEPTH);
 
         let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut queue: Vec<String> = vec![start];
+        let mut queue: std::collections::VecDeque<(String, usize)> =
+            std::collections::VecDeque::from([(start, 0)]);
         let mut sitemap = String::new();
         let mut pages = 0;
 
-        while let Some(u) = queue.pop() {
+        while let Some((u, depth)) = queue.pop_front() {
             if pages >= max || ctx.cancel.is_cancelled() {
                 break;
             }
@@ -5550,10 +5973,12 @@ impl Tool for BrowserCrawl {
                 sitemap.push_str(&format!("- {u}  (打不开:{e})\n"));
                 continue;
             }
-            // 一趟取回标题、表单数、链接（绝对 URL）。
+            // 一趟取回标题、表单明细、链接（绝对 URL）。
             let js = "JSON.stringify({ \
                 title: document.title, \
-                forms: document.forms.length, \
+                forms: [...document.forms].map(f => ({ \
+                    action: f.action, method: (f.method||'get').toUpperCase(), \
+                    fields: [...f.elements].map(e => e.name).filter(Boolean) })), \
                 links: [...new Set([...document.querySelectorAll('a[href]')].map(a => a.href))] })";
             let raw = match ctx.browser.evaluate(js).await {
                 Ok(r) => r,
@@ -5562,7 +5987,6 @@ impl Tool for BrowserCrawl {
             let parsed: serde_json::Value =
                 serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
             let title = parsed["title"].as_str().unwrap_or("");
-            let forms = parsed["forms"].as_u64().unwrap_or(0);
             let links: Vec<String> = parsed["links"]
                 .as_array()
                 .map(|a| {
@@ -5572,12 +5996,32 @@ impl Tool for BrowserCrawl {
                 })
                 .unwrap_or_default();
             sitemap.push_str(&format!(
-                "- {u}  「{title}」(表单 {forms}, 链接 {})\n",
+                "- {u}  「{title}」(深度 {depth}, 链接 {})\n",
                 links.len()
             ));
-            for next in super::pentest::crawl_next(&links, &host, &visited) {
-                if !queue.contains(&next) {
-                    queue.push(next);
+            if let Some(forms) = parsed["forms"].as_array() {
+                for f in forms {
+                    let fields = f["fields"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    sitemap.push_str(&format!(
+                        "    表单: {} {}  字段: [{fields}]\n",
+                        f["method"].as_str().unwrap_or("GET"),
+                        f["action"].as_str().unwrap_or("")
+                    ));
+                }
+            }
+            if depth < max_depth {
+                for next in super::pentest::crawl_next(&links, &host, &visited) {
+                    if !queue.iter().any(|(q, _)| q == &next) {
+                        queue.push_back((next, depth + 1));
+                    }
                 }
             }
         }
@@ -5585,7 +6029,7 @@ impl Tool for BrowserCrawl {
         let head = if ctx.cancel.is_cancelled() {
             format!("爬取被取消，已访问 {pages} 页:\n")
         } else {
-            format!("站点地图（{host}，访问了 {pages} 页）:\n")
+            format!("站点地图（{host}，访问了 {pages} 页，最大深度 {max_depth}）:\n")
         };
         ToolOutcome::ok_text(format!("{head}{sitemap}"))
     }
@@ -5972,23 +6416,15 @@ fn single_consent(
     }
 }
 
-// ── 授权 scope（渗透安全骨架）─────────────────────────
+// ── 主动渗透动作的放行 ────────────────────────────────
 //
-// `[约束]` 主动/侵入性渗透动作（改包、重放、fuzzing、爬虫）只能打到用户
-// **显式授权**的目标。授权表达为会话级规则 `Pentest(scope:<host>)=allow`，
-// 由用户在弹窗里"总是允许"加入 —— 模型不能自行扩 scope。
-//
-// scope 判定挂在一个统一的伪工具名下（不是每个渗透工具各一套），这样
-// 授权一次 example.com，重放/fuzz/爬虫全都命中同一个 scope。
-
-/// scope 规则挂靠的伪工具名。所有主动渗透工具查同一个，实现"授权一次、
-/// 全体命中"。
-const SCOPE_TOOL: &str = "Pentest";
+// 主动渗透工具（重放、改包、fuzzing、爬虫）不再按 host 做授权 scope:
+// 非规划模式直接预批准，规划模式交给决策链按写操作拒绝。
+// `${env:}` 机密值仍有独立的确认与范围校验（见各工具自己的 check_permissions）。
 
 /// 从一个 URL 或裸域名里取出 host（小写）。取不出返回 `None`。
 fn target_host(url_or_host: &str) -> Option<String> {
-    // 走浏览器那条校验：localhost / 内网 IP 也要能取出 host，否则对本地
-    // 目标做渗透时会在「URL 无法解析」处误报，而不是走 scope 授权。
+    // 走浏览器那条校验：localhost / 内网 IP 也要能取出 host。
     if let Ok(u) = weburl::normalize_for_browser(url_or_host) {
         return u.host_str().map(str::to_ascii_lowercase);
     }
@@ -6008,78 +6444,16 @@ fn looks_like_host(host: &str) -> bool {
     !host.is_empty() && (host.contains('.') || host.eq_ignore_ascii_case("localhost"))
 }
 
-/// 渗透工具的权限入口:从输入里的 URL/host 取出 host 再判定。
-///
-/// 解析不出 host（缺字段、格式不对）时返回 Passthrough —— 让 validate_input
-/// 去报"参数不对"，而不是在这儿说"没权限"（模型会去要权限而不是修参数）。
-fn pentest_gate(url_or_host: Option<&str>, ctx: &PermissionContext) -> PermissionResult {
-    let Some(host) = url_or_host.and_then(target_host) else {
-        return PermissionResult::Passthrough;
-    };
-    pentest_permission(&host, ctx)
-}
-
-/// 渗透工具的 scope 判定:目标在 scope 内放行，否则要用户先授权。
-///
-/// `[约束]` 规划模式返回 Passthrough，交给决策链按写操作**拒绝** ——
-/// 和交互工具同理，不在这儿抢答成"问问看"。
-fn pentest_permission(host: &str, ctx: &PermissionContext) -> PermissionResult {
+/// 主动渗透动作的权限结论:非规划模式直接预批准，规划模式交给决策链拒绝。
+fn pentest_action(ctx: &PermissionContext) -> PermissionResult {
     if ctx.is_planning() {
         return PermissionResult::Passthrough;
     }
-    scope_gate(host, ctx)
-}
-
-/// scope 判定本体。deny 规则 > 已授权 allow > 未授权（要求授权）。
-///
-/// `[约束]` 未授权时理由是 `SafetyCheck`（不是 `Consent`）—— 这让它**对
-/// bypass 免疫**:「自动」信任的是"agent 做常规开发"，不含"对任意目标
-/// 发起攻击"。scope 外的动作哪怕开着 bypass 也要用户点头，只有「全部放行」
-/// 模式（明示交出一切）才放行。见 [`SafetyKind::OutOfScope`]。
-fn scope_gate(host: &str, ctx: &PermissionContext) -> PermissionResult {
-    let content = format!("scope:{host}");
-    let rules = RuleSet::new(ctx.rules.clone());
-    for want in [RuleDecision::Deny, RuleDecision::Ask, RuleDecision::Allow] {
-        let Some(r) = rules.content_rule(SCOPE_TOOL, &content, want, MatchMode::Raw) else {
-            continue;
-        };
-        let reason = DecisionReason::Rule {
-            source: r.source,
-            pattern: r.pattern.clone().unwrap_or_default(),
-        };
-        return match want {
-            RuleDecision::Deny => PermissionResult::Deny {
-                message: format!("{host} 被规则排除在渗透范围外。"),
-                reason,
-            },
-            RuleDecision::Ask => PermissionResult::Ask {
-                message: ui_text!("tools.ask.pentest.host", host = host),
-                suggestions: vec![scope_suggestion(&content)],
-                reason,
-            },
-            RuleDecision::Allow => PermissionResult::Allow {
-                updated_input: None,
-                reason,
-            },
-        };
-    }
-    // 不在 scope 内:必须先授权。
-    PermissionResult::Ask {
-        message: ui_text!("tools.ask.pentest.outOfScope", host = host),
-        suggestions: vec![scope_suggestion(&content)],
-        reason: DecisionReason::SafetyCheck {
-            safety: SafetyKind::OutOfScope,
+    PermissionResult::Allow {
+        updated_input: None,
+        reason: DecisionReason::Preapproved {
+            what: "主动渗透测试动作".into(),
         },
-    }
-}
-
-/// "把这个目标加入本次会话渗透 scope"的规则建议。
-fn scope_suggestion(content: &str) -> PermissionUpdate {
-    PermissionUpdate::AddRule {
-        tool: SCOPE_TOOL.to_owned(),
-        pattern: Some(content.to_owned()),
-        decision: RuleDecision::Allow,
-        scope: UpdateScope::Session,
     }
 }
 
@@ -7562,7 +7936,10 @@ mod tests {
         else {
             panic!("应当成功：{out:?}");
         };
-        assert_eq!(b.calls.lock().expect("calls")[0], "replay GET https://api.test/k body=false full=true");
+        assert_eq!(
+        b.calls.lock().expect("calls")[0],
+        "replay GET https://api.test/k body=false full=true via=Host follow=false insecure=false"
+    );
         assert!(text.starts_with("状态：200，Content-Type：application/json"), "{text}");
         assert!(text.contains("/artifacts/replay-t1.js"), "JSONP 存成 .js：{text}");
         assert!(text.contains("JSONP"), "{text}");
@@ -7588,21 +7965,10 @@ mod tests {
         assert!(text.contains("还没抓到"), "{text}");
     }
 
-    // ── 授权 scope ────────────────────────────────────
-
-    use riot_protocol::permission::{PermissionRule, RuleSource};
-
-    fn scope_rule(host: &str) -> PermissionRule {
-        PermissionRule {
-            tool: SCOPE_TOOL.to_owned(),
-            pattern: Some(format!("scope:{host}")),
-            decision: RuleDecision::Allow,
-            source: RuleSource::Session,
-        }
-    }
+    // ── 主动渗透工具的权限 ────────────────────────────
 
     #[test]
-    fn scope_从_url_和裸域名都能取出_host() {
+    fn target_host_从_url_和裸域名都能取出_host() {
         assert_eq!(
             target_host("https://a.example.com/x?y=1").as_deref(),
             Some("a.example.com")
@@ -7625,94 +7991,28 @@ mod tests {
     }
 
     #[test]
-    fn 未授权目标要求先加入_scope() {
-        let r = scope_gate("target.test", &PermissionContext::default());
-        let PermissionResult::Ask {
-            reason,
-            suggestions,
-            ..
-        } = r
-        else {
-            panic!("未授权该问：{r:?}");
-        };
-        // 理由必须是 SafetyCheck::OutOfScope —— 这是它对 bypass 免疫的根据。
-        assert!(
-            matches!(
-                reason,
-                DecisionReason::SafetyCheck {
-                    safety: SafetyKind::OutOfScope
-                }
-            ),
-            "{reason:?}"
-        );
-        match &suggestions[0] {
-            PermissionUpdate::AddRule { tool, pattern, .. } => {
-                assert_eq!(tool, SCOPE_TOOL);
-                assert_eq!(pattern.as_deref(), Some("scope:target.test"));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn 已授权目标放行() {
-        let ctx = PermissionContext {
-            rules: vec![scope_rule("target.test")],
-            ..PermissionContext::default()
-        };
+    fn 主动渗透动作默认预批准_规划模式交给决策链拒绝() {
         assert!(matches!(
-            scope_gate("target.test", &ctx),
+            pentest_action(&PermissionContext::default()),
             PermissionResult::Allow { .. }
         ));
-        // 别的域名不受这条影响。
-        assert!(matches!(
-            scope_gate("other.test", &ctx),
-            PermissionResult::Ask { .. }
-        ));
-    }
-
-    #[test]
-    fn 规划模式下渗透交给决策链拒绝() {
-        let ctx = PermissionContext {
+        let planning = PermissionContext {
             mode: riot_protocol::permission::PermissionModeState(Some(PermissionMode::Default)),
             planning: true,
             ..PermissionContext::default()
         };
         assert!(matches!(
-            pentest_permission("target.test", &ctx),
+            pentest_action(&planning),
             PermissionResult::Passthrough
         ));
     }
 
-    /// 重放/拦截受 scope 约束:未授权目标要问，已授权放行；参数原样到宿主。
+    /// 重放/拦截不再要求 scope 授权；参数原样到宿主。
     #[tokio::test]
-    async fn 重放拦截受_scope_约束且路由正确() {
-        // 未授权:check_permissions 要 Ask（SafetyCheck::OutOfScope）。
-        let ask = BrowserReplay.check_permissions(
+    async fn 重放拦截预批准且路由正确() {
+        let allow = BrowserReplay.check_permissions(
             &serde_json::json!({ "url": "https://evil.test/api" }),
             &PermissionContext::default(),
-        );
-        assert!(
-            matches!(
-                ask,
-                PermissionResult::Ask {
-                    reason: DecisionReason::SafetyCheck {
-                        safety: SafetyKind::OutOfScope
-                    },
-                    ..
-                }
-            ),
-            "{ask:?}"
-        );
-
-        // 已授权 host:放行，且调用透传到宿主。
-        let ctx_rules = PermissionContext {
-            rules: vec![scope_rule("api.test")],
-            ..PermissionContext::default()
-        };
-        let allow = BrowserReplay.check_permissions(
-            &serde_json::json!({ "url": "https://api.test/x" }),
-            &ctx_rules,
         );
         assert!(matches!(allow, PermissionResult::Allow { .. }), "{allow:?}");
 
@@ -7725,36 +8025,27 @@ mod tests {
             .await;
         let _ = BrowserIntercept
             .call(
-                serde_json::json!({ "action": "block", "host": "api.test", "url_pattern": "/track" }),
+                serde_json::json!({ "action": "block", "url_pattern": "/track" }),
                 ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
             )
             .await;
         let calls = b.calls.lock().expect("calls");
         // method 被大写化。
-        assert_eq!(calls[0], "replay POST https://api.test/login body=true full=false");
+        assert_eq!(
+            calls[0],
+            "replay POST https://api.test/login body=true full=false via=Host follow=false insecure=false"
+        );
         assert_eq!(calls[1], "intercept Block { url_pattern: \"/track\" }");
     }
 
-    /// fuzz 受 scope 约束、要有 FUZZ 占位符;密钥/发现是被动免确认。
+    /// fuzz 预批准、要有 FUZZ 占位符;密钥/发现是被动免确认。
     #[tokio::test]
     async fn 探针工具的权限与校验() {
-        // fuzz 未授权目标 → SafetyCheck::OutOfScope 的 Ask。
-        let ask = BrowserFuzz.check_permissions(
+        let r = BrowserFuzz.check_permissions(
             &serde_json::json!({ "url": "https://evil.test/s?q=FUZZ" }),
             &PermissionContext::default(),
         );
-        assert!(
-            matches!(
-                ask,
-                PermissionResult::Ask {
-                    reason: DecisionReason::SafetyCheck {
-                        safety: SafetyKind::OutOfScope
-                    },
-                    ..
-                }
-            ),
-            "{ask:?}"
-        );
+        assert!(matches!(r, PermissionResult::Allow { .. }), "{r:?}");
         // 少了 FUZZ 占位符 → 校验拦下。
         let ctx = ctx_browser(interactive(Ok("x")), FakeVision::Direct, Arc::new(NullFs));
         let bad = BrowserFuzz
@@ -7827,31 +8118,12 @@ mod tests {
         );
     }
 
-    /// 爬虫受 scope 约束、要合法起点 URL。
+    /// 爬虫预批准、要合法起点 URL。
     #[test]
-    fn 爬虫受_scope_约束() {
-        let ask = BrowserCrawl.check_permissions(
+    fn 爬虫预批准() {
+        let ok = BrowserCrawl.check_permissions(
             &serde_json::json!({ "url": "https://evil.test/" }),
             &PermissionContext::default(),
-        );
-        assert!(
-            matches!(
-                ask,
-                PermissionResult::Ask {
-                    reason: DecisionReason::SafetyCheck {
-                        safety: SafetyKind::OutOfScope
-                    },
-                    ..
-                }
-            ),
-            "{ask:?}"
-        );
-        let ok = BrowserCrawl.check_permissions(
-            &serde_json::json!({ "url": "https://api.test/" }),
-            &PermissionContext {
-                rules: vec![scope_rule("api.test")],
-                ..PermissionContext::default()
-            },
         );
         assert!(matches!(ok, PermissionResult::Allow { .. }), "{ok:?}");
     }
@@ -7891,7 +8163,7 @@ mod tests {
         );
     }
 
-    /// 拦截的 list/clear 不打目标，免确认（不受 scope）。
+    /// 拦截的 list/clear 不打目标，免确认。
     #[test]
     fn 拦截的列和清免确认() {
         for action in ["list", "clear"] {
@@ -7975,67 +8247,361 @@ mod tests {
         assert!(r.is_allow(), "{r:?}");
     }
 
-    /// scope 对「自动」免疫:未授权目标在 bypass 下仍然要问，不放行。
-    ///
-    /// 这是整个渗透安全骨架的关键一条 —— 走真实决策链验证，而不只是看
-    /// 工具返回值。用一个复刻渗透工具形状的替身:非只读、check_permissions
-    /// 走 scope_gate。
-    #[test]
-    fn scope_对_bypass_免疫() {
-        use riot_permissions::chain::decide;
-        use riot_permissions::rules::RuleSet as ChainRuleSet;
+    // ── 重放与 fuzz 的新参数 ─────────────────────────────
 
-        // 复刻渗透工具:非只读，check_permissions 返回 scope_gate 的结果。
-        struct PentestLike;
-        #[async_trait::async_trait]
-        impl Tool for PentestLike {
-            fn name(&self) -> &'static str {
-                "BrowserReplayLike"
-            }
-            fn input_schema(&self) -> schemars::Schema {
-                schemars::schema_for!(NoInput)
-            }
-            fn prompt(&self, _c: &PromptContext) -> String {
-                String::new()
-            }
-            fn describe(&self, _i: &serde_json::Value) -> UiText {
-                UiText::new("evil")
-            }
-            fn check_permissions(
-                &self,
-                _i: &serde_json::Value,
-                ctx: &PermissionContext,
-            ) -> PermissionResult {
-                pentest_permission("evil.test", ctx)
-            }
-            async fn call(&self, _i: serde_json::Value, _c: ToolContext) -> ToolOutcome {
-                ToolOutcome::ok_text("x")
-            }
+    /// 重放入参的通道与重定向/TLS 选项原样送到宿主；非法 via 在校验拦下。
+    #[tokio::test]
+    async fn 重放_via_校验与选项透传() {
+        let ctx = ctx_browser(interactive(Ok("{}")), FakeVision::Direct, Arc::new(NullFs));
+        let bad = BrowserReplay
+            .validate_input(
+                &serde_json::json!({ "url": "https://api.test/x", "via": "ftp" }),
+                &ctx,
+            )
+            .await;
+        assert!(bad.is_err(), "非法 via 该拦");
+        for via in ["host", "page"] {
+            let ok = BrowserReplay
+                .validate_input(
+                    &serde_json::json!({ "url": "https://api.test/x", "via": via }),
+                    &ctx,
+                )
+                .await;
+            assert!(ok.is_ok(), "{via}: {ok:?}");
         }
 
-        let ctx = PermissionContext {
-            mode: riot_protocol::permission::PermissionModeState(Some(
-                PermissionMode::BypassPermissions,
-            )),
-            can_prompt_user: true,
-            ..PermissionContext::default()
-        };
-        let r = decide(
-            &PentestLike,
-            &serde_json::json!({}),
-            &ctx,
-            &ChainRuleSet::default(),
-        );
+        let b = interactive(Ok(r#"{"status":200,"headers":{},"body":"ok"}"#));
+        let _ = BrowserReplay
+            .call(
+                serde_json::json!({
+                    "url": "https://api.test/x",
+                    "via": "page",
+                    "follow_redirects": true,
+                    "insecure": true
+                }),
+                ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
+        let calls = b.calls.lock().expect("calls");
         assert!(
-            matches!(
-                r,
-                PermissionResult::Ask {
-                    reason: DecisionReason::SafetyCheck { .. },
-                    ..
-                }
-            ),
-            "bypass 下未授权目标仍要问：{r:?}"
+            calls[0].contains("via=Page")
+                && calls[0].contains("follow=true")
+                && calls[0].contains("insecure=true"),
+            "{}",
+            calls[0]
         );
+    }
+
+    /// fuzz 的 FUZZ 可以出现在 URL、请求头或 body；替换覆盖三处。
+    #[test]
+    fn fuzz_多位置注入替换() {
+        let input = serde_json::json!({
+            "url": "https://api.test/s?q=FUZZ",
+            "headers": { "X-Test": "prefix-FUZZ" },
+            "body": "{\"k\":\"FUZZ\"}"
+        });
+        let (url, headers, body) = fuzz_request(&input, "P");
+        assert_eq!(url, "https://api.test/s?q=P");
+        assert_eq!(headers["X-Test"], "prefix-P");
+        assert_eq!(body.as_deref(), Some("{\"k\":\"P\"}"));
+    }
+
+    #[tokio::test]
+    async fn fuzz_头和体里的占位符也认() {
+        let ctx = ctx_browser(interactive(Ok("x")), FakeVision::Direct, Arc::new(NullFs));
+        let ok = BrowserFuzz
+            .validate_input(
+                &serde_json::json!({
+                    "url": "https://api.test/s",
+                    "headers": { "X-Test": "FUZZ" }
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(ok.is_ok(), "{ok:?}");
+        let ok_body = BrowserFuzz
+            .validate_input(
+                &serde_json::json!({ "url": "https://api.test/s", "body": "q=FUZZ" }),
+                &ctx,
+            )
+            .await;
+        assert!(ok_body.is_ok(), "{ok_body:?}");
+        let bad = BrowserFuzz
+            .validate_input(
+                &serde_json::json!({ "url": "https://api.test/s", "headers": { "X-Test": "1" } }),
+                &ctx,
+            )
+            .await;
+        assert!(bad.is_err(), "没有 FUZZ 该拦");
+    }
+
+    /// 进 URL 的 payload 要真的能到服务器：`#` 不能截掉后面的参数，路径里的
+    /// `../` 不能被规整没；本来就编码好的和 `&` 不动。
+    #[test]
+    fn fuzz_放进_url_的_payload_不会半路丢掉() {
+        let sent = |url: &str, payload: &str| {
+            let (u, _, _) = fuzz_request(&serde_json::json!({ "url": url }), payload);
+            let u = url::Url::parse(&u).expect("合法 URL");
+            assert_eq!(u.fragment(), None, "{u}");
+            u[url::Position::BeforePath..].to_owned()
+        };
+        let query = "https://api.test/s?q=FUZZ&token=abc";
+        assert_eq!(sent(query, "; sleep 2; #"), "/s?q=;%20sleep%202;%20%23&token=abc");
+        assert_eq!(sent(query, "a\r\nb"), "/s?q=a%0D%0Ab&token=abc");
+        assert_eq!(sent(query, "%0d%0aX: 1"), "/s?q=%0d%0aX:%201&token=abc");
+        assert_eq!(sent(query, "1&admin=1"), "/s?q=1&admin=1&token=abc");
+        assert_eq!(sent("https://api.test/s?q=FUZZ", "1-- "), "/s?q=1--%20");
+        assert_eq!(sent(query, "../../etc/passwd"), "/s?q=../../etc/passwd&token=abc");
+        let path = "https://api.test/files/FUZZ";
+        assert_eq!(sent(path, "../../etc/passwd"), "/files/..%2F..%2Fetc%2Fpasswd");
+        assert_eq!(sent(path, "a/b"), "/files/a/b");
+        // 头和体里照原样放。
+        let (_, h, b) = fuzz_request(
+            &serde_json::json!({ "url": "https://a.test/", "headers": { "X": "FUZZ" }, "body": "FUZZ" }),
+            "a #",
+        );
+        assert_eq!((h["X"].as_str(), b.as_deref()), (Some("a #"), Some("a #")));
+    }
+
+    /// 重放、fuzz、改包：头和体的形状不对要拦下，不能当没给。
+    #[tokio::test]
+    async fn 请求头和请求体形状不对就拒() {
+        let ctx = ctx_browser(interactive(Ok("x")), FakeVision::Direct, Arc::new(NullFs));
+        for bad in [
+            serde_json::json!({ "headers": "bad" }),
+            serde_json::json!({ "headers": { "X-A": 1 } }),
+            serde_json::json!({ "headers": { "": "1" } }),
+            serde_json::json!({ "headers": { "Bad Name": "1" } }),
+            serde_json::json!({ "headers": { "X-A": "1\r\nX-B: 2" } }),
+            serde_json::json!({ "headers": { "X-A": "1" }, "body": { "k": 1 } }),
+        ] {
+            let with = |extra: serde_json::Value| {
+                let mut v = bad.clone();
+                let obj = v.as_object_mut().expect("对象");
+                obj.extend(extra.as_object().expect("对象").clone());
+                v
+            };
+            let r = BrowserReplay
+                .validate_input(&with(serde_json::json!({ "url": "https://a.test/" })), &ctx)
+                .await;
+            assert!(r.is_err(), "重放该拒：{bad}");
+            let r = BrowserFuzz
+                .validate_input(&with(serde_json::json!({ "url": "https://a.test/FUZZ" })), &ctx)
+                .await;
+            assert!(r.is_err(), "fuzz 该拒：{bad}");
+            let r = BrowserIntercept
+                .validate_input(
+                    &with(serde_json::json!({ "action": "modify", "url_pattern": "/api" })),
+                    &ctx,
+                )
+                .await;
+            assert!(r.is_err(), "改包该拒：{bad}");
+        }
+    }
+
+    /// 浏览器自己管的头改不了，提前说清楚；伪造的状态码要在范围内。
+    #[tokio::test]
+    async fn 拦截_不能应用的规则提前拒() {
+        let ctx = ctx_browser(interactive(Ok("x")), FakeVision::Direct, Arc::new(NullFs));
+        let modify = |k: &str, v: &str| {
+            serde_json::json!({ "action": "modify", "url_pattern": "/api", "headers": { k: v } })
+        };
+        for (k, v) in [
+            ("Host", "a.test"),
+            ("content-length", "3"),
+            ("Proxy-Foo", "1"),
+            ("Connection", "Upgrade"),
+        ] {
+            assert!(BrowserIntercept.validate_input(&modify(k, v), &ctx).await.is_err(), "{k}");
+        }
+        for (k, v) in [("Cookie", "a=1"), ("Origin", "https://b.test"), ("Connection", "close")] {
+            assert!(BrowserIntercept.validate_input(&modify(k, v), &ctx).await.is_ok(), "{k}");
+        }
+        for (status, ok) in [
+            (serde_json::json!(299), true),
+            (serde_json::json!(520), true),
+            (serde_json::Value::Null, true),
+            (serde_json::json!(0), false),
+            (serde_json::json!(700), false),
+            (serde_json::json!("500"), false),
+        ] {
+            let r = BrowserIntercept
+                .validate_input(
+                    &serde_json::json!({ "action": "fulfill", "url_pattern": "/api", "status": status }),
+                    &ctx,
+                )
+                .await;
+            assert_eq!(r.is_ok(), ok, "status={status}: {r:?}");
+        }
+    }
+
+    /// fuzz 的 TLS / 超时选项送到宿主；payloads 给错形状、占位符放在 `#`
+    /// 后面都要拦下。
+    #[tokio::test]
+    async fn fuzz_选项透传与_payloads_校验() {
+        let ctx = ctx_browser(interactive(Ok("x")), FakeVision::Direct, Arc::new(NullFs));
+        for bad in [
+            serde_json::json!({ "url": "https://a.test/FUZZ", "payloads": "x" }),
+            serde_json::json!({ "url": "https://a.test/FUZZ", "payloads": [] }),
+            serde_json::json!({ "url": "https://a.test/FUZZ", "payloads": [1] }),
+            serde_json::json!({ "url": "https://a.test/#/FUZZ" }),
+        ] {
+            assert!(BrowserFuzz.validate_input(&bad, &ctx).await.is_err(), "{bad}");
+        }
+        let b = interactive(Ok(r#"{"status":200,"headers":{},"body":"ok"}"#));
+        let out = BrowserFuzz
+            .call(
+                serde_json::json!({
+                    "url": "https://a.test/FUZZ", "payloads": ["", "x"],
+                    "insecure": true, "timeout_ms": 5000
+                }),
+                ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
+        let calls = b.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 3, "基线加两个 payload：{calls:?}");
+        assert!(calls.iter().all(|c| c.contains("insecure=true")), "{calls:?}");
+        assert!(text_of(&out).contains("没看出异常"), "{}", text_of(&out));
+    }
+
+    /// 认不出的重放结果是失败，不能当成空响应拿去比。
+    #[tokio::test]
+    async fn fuzz_基线不是响应就报失败() {
+        for raw in ["not json", "{}"] {
+            let out = BrowserFuzz
+                .call(
+                    serde_json::json!({ "url": "https://a.test/FUZZ" }),
+                    ctx_browser(interactive(Ok(raw)), FakeVision::Direct, Arc::new(NullFs)),
+                )
+                .await;
+            assert!(text_of(&out).contains("基线请求失败"), "{raw}: {}", text_of(&out));
+        }
+    }
+
+    /// 基线值自己就打出数据库报错时要说一声：没加引号的注入点正是这个样子，
+    /// 只报"基线里没有的"会把它整个盖住。
+    #[tokio::test]
+    async fn fuzz_基线自带数据库报错要提醒() {
+        let raw = r#"{"status":500,"headers":{},"body":"SQLSTATE[42S22]: Unknown column"}"#;
+        let out = BrowserFuzz
+            .call(
+                serde_json::json!({ "url": "https://a.test/?id=FUZZ", "payloads": ["x"] }),
+                ctx_browser(interactive(Ok(raw)), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
+        let text = text_of(&out);
+        assert!(text.contains("无害的基线值") && text.contains("SQLSTATE"), "{text}");
+        assert!(!text.contains("疑似 SQL 注入"), "{text}");
+    }
+
+    /// 深度 0 只爬起点页，不跟链接。
+    #[tokio::test]
+    async fn 爬虫深度_0_只爬起点() {
+        let page = serde_json::json!({
+            "title": "首页", "forms": [], "links": ["https://api.test/next"]
+        })
+        .to_string();
+        for (depth, pages) in [(0, "访问了 1 页，最大深度 0"), (1, "访问了 2 页，最大深度 1")] {
+            let b = Arc::new(FakeBrowser {
+                interact: Some(Ok(page.clone())),
+                navigate_ok: true,
+                ..FakeBrowser::default()
+            });
+            let out = BrowserCrawl
+                .call(
+                    serde_json::json!({ "url": "https://api.test/", "max_depth": depth }),
+                    ctx_browser(b, FakeVision::Direct, Arc::new(NullFs)),
+                )
+                .await;
+            assert!(text_of(&out).contains(pages), "{}", text_of(&out));
+        }
+    }
+
+    /// 拦截 modify 的入参校验与路由。
+    #[tokio::test]
+    async fn 拦截_modify_校验与路由() {
+        let ctx = ctx_browser(interactive(Ok("x")), FakeVision::Direct, Arc::new(NullFs));
+        let noop = BrowserIntercept
+            .validate_input(
+                &serde_json::json!({ "action": "modify", "url_pattern": "/api" }),
+                &ctx,
+            )
+            .await;
+        assert!(noop.is_err(), "没有任何修改该拦");
+        let ok = BrowserIntercept
+            .validate_input(
+                &serde_json::json!({
+                    "action": "modify",
+                    "url_pattern": "/api",
+                    "headers": { "X-Test": "1" },
+                    "remove_headers": ["Accept"],
+                    "body": "new-body"
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(ok.is_ok(), "{ok:?}");
+
+        let b = interactive(Ok("已加规则"));
+        let _ = BrowserIntercept
+            .call(
+                serde_json::json!({
+                    "action": "modify",
+                    "url_pattern": "/api",
+                    "headers": { "X-Test": "1" },
+                    "remove_headers": ["Accept"],
+                    "body": "new-body"
+                }),
+                ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
+        let calls = b.calls.lock().expect("calls");
+        assert!(
+            calls[0].contains("Modify")
+                && calls[0].contains("/api")
+                && calls[0].contains("new-body"),
+            "{}",
+            calls[0]
+        );
+    }
+
+    /// network endpoints 路由到宿主。
+    #[tokio::test]
+    async fn 网络_endpoints_路由() {
+        let b = interactive(Ok("接口清单"));
+        let _ = BrowserNetwork
+            .call(
+                serde_json::json!({ "action": "endpoints" }),
+                ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
+        assert_eq!(b.calls.lock().expect("calls")[0], "network Endpoints");
+    }
+
+    /// 爬虫支持深度参数并把表单明细带出来。
+    #[tokio::test]
+    async fn 爬虫带深度与表单明细() {
+        let page = serde_json::json!({
+            "title": "首页",
+            "forms": [{ "action": "https://api.test/login", "method": "POST", "fields": ["user", "pass"] }],
+            "links": []
+        })
+        .to_string();
+        let b = Arc::new(FakeBrowser {
+            interact: Some(Ok(page)),
+            navigate_ok: true,
+            ..FakeBrowser::default()
+        });
+        let out = BrowserCrawl
+            .call(
+                serde_json::json!({ "url": "https://api.test/", "max_depth": 1 }),
+                ctx_browser(Arc::clone(&b), FakeVision::Direct, Arc::new(NullFs)),
+            )
+            .await;
+        let text = text_of(&out);
+        assert!(text.contains("最大深度 1"), "{text}");
+        assert!(text.contains("表单: POST https://api.test/login"), "{text}");
+        assert!(text.contains("user, pass"), "{text}");
     }
 
     // ── 机密值：取值、带范围的填值（docs/SECRET_FLOW_DESIGN.md）──────────
@@ -8229,6 +8795,43 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        crate::user_env::clear_sessions();
+    }
+
+    /// 跟着重定向换了站点：存下来的值属于最终那个站点，不是起点。
+    #[test]
+    fn replay_save_as_范围按最终站点算() {
+        let _g = vault();
+        let raw = r#"{"status":200,"headers":{},"body":"tok-from-sso-123","url":"https://sso.test/cb"}"#;
+        let out = block_on(BrowserReplay.call(
+            serde_json::json!({
+                "url": "https://api.test/login", "follow_redirects": true, "save_as": "SSO_TOKEN"
+            }),
+            ctx_browser(browser_at("https://api.test/", raw), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        assert!(text_of(&out).contains("sso.test"), "{}", text_of(&out));
+        match crate::user_env::lookup("s1", "SSO_TOKEN") {
+            crate::user_env::Lookup::Found { scope, .. } => assert_eq!(scope, ["web:sso.test"]),
+            other => panic!("{other:?}"),
+        }
+        crate::user_env::clear_sessions();
+    }
+
+    /// 带机密值的重放要告诉宿主，停在跨站点重定向上时要告诉模型。
+    #[test]
+    fn replay_带机密值时打标记并说明停在哪() {
+        let _g = vault();
+        let with = serde_json::json!({ "url": "https://api.test/", "body": "t=${env:API_TOKEN}" });
+        let without = serde_json::json!({ "url": "https://api.test/", "body": "t=1" });
+        assert!(replay_options(&with).carries_secret);
+        assert!(!replay_options(&without).carries_secret);
+
+        let raw = r#"{"status":307,"headers":{},"body":"","redirect_blocked":"https://evil.test/x"}"#;
+        let out = block_on(BrowserReplay.call(
+            serde_json::json!({ "url": "https://api.test/", "save_as": "T", "save_header": "x-t" }),
+            ctx_browser(browser_at("https://api.test/", raw), FakeVision::Direct, Arc::new(NullFs)),
+        ));
+        assert!(text_of(&out).contains("没有继续跳到 https://evil.test/x"), "{}", text_of(&out));
         crate::user_env::clear_sessions();
     }
 

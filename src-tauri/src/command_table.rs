@@ -135,8 +135,6 @@ command_table! {
         browser_pick,
         browser_pick_hover,
         browser_pick_clear,
-        browser_scope_list,
-        browser_scope_revoke,
         term_write,
         term_resize,
         term_close,

@@ -33,9 +33,6 @@ export default {
   "tools.ask.browser.handoff": "Please complete this in the browser panel: {prompt}\nClick \u201cAllow\u201d when you're done.",
   "tools.ask.browser.handoffAny":
     "Please complete a step in the browser panel that needs you personally.\nClick \u201cAllow\u201d when you're done.",
-  "tools.ask.pentest.host": "Run this penetration-testing action against {host}?",
-  "tools.ask.pentest.outOfScope":
-    "{host} is outside this session's authorized penetration-testing scope. Only continue on targets you are allowed to test — authorize testing against {host}?",
   "tools.ask.question": "Ask: {question}",
   "tools.ask.questionAny": "Ask the user to decide",
   "tools.ask.answered": "{question} → {answer}",
@@ -52,7 +49,6 @@ export default {
   "tools.safety.credentials": "{path} looks like a credentials file.",
   "tools.safety.commandInjection": "An injection pattern was detected in the command: {path}",
   "tools.safety.unparseableCommand": "This command cannot be parsed: {path}",
-  "tools.safety.outOfScope": "{path} is outside the authorized penetration-testing scope.",
   "tools.safety.sandboxEscape": "{path} will run outside the OS sandbox; the file-system boundary does not apply to it.",
   "tools.safety.gitExecConfig":
     "This sets the Git config key `{key}`. Git runs the value of keys like this as a command — setting it makes later git operations run the given program automatically.",
@@ -215,9 +211,11 @@ export default {
   "tools.browser.network.list": "List network requests",
   "tools.browser.network.detail": "Inspect request #{id}",
   "tools.browser.network.audit": "Audit response-header security",
+  "tools.browser.network.endpoints": "Summarize captured API endpoints",
   "tools.browser.replay": "Replay {method} {url}",
   "tools.browser.intercept.block": "Block requests matching `{pattern}`",
   "tools.browser.intercept.fulfill": "Mock the response for `{pattern}`",
+  "tools.browser.intercept.modify": "Modify requests matching `{pattern}`",
   "tools.browser.intercept.list": "List interception rules",
   "tools.browser.intercept.clear": "Clear interception rules",
   "tools.browser.intercept.any": "Configure interception",

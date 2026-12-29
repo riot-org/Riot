@@ -187,13 +187,14 @@ pub trait BrowserAccess: Send + Sync {
 
     /// 重放一个请求（Repeater）:改参数重发、看响应差异。
     ///
-    /// 在**页面上下文**里 fetch，自动带上当前会话的 cookie（`credentials:
-    /// include`）—— 这正是渗透要的:用已登录的身份重放、篡改。返回状态、
-    /// 响应头、响应体（截断）。侵入性动作，受 scope 约束（在工具层把关）。
+    /// 默认（`opts.via == Host`）走宿主 HTTP 客户端:不受页面同源/CORS 约束、
+    /// 可以设置任意请求头，并从浏览器里取该 URL 对应的会话 cookie 附上。
+    /// `opts.via == Page` 退回到在**页面上下文**里 `fetch`，能带页面 JS 才能
+    /// 构造的请求，但受同源/CORS 限制。返回状态、响应头、响应体（截断）和耗时。
     ///
     /// `full` 时响应体不截断，返回的是 JSON 字符串 `{status, headers, body,
-    /// truncated}`（`truncated` 只在超过宿主的硬上限时为真）—— 给"存成文件"
-    /// 用，调用方自己解析、自己决定给模型看什么。
+    /// truncated, elapsed_ms, url, redirects}`（`truncated` 只在超过宿主的硬
+    /// 上限时为真）—— 给"存成文件"用，调用方自己解析、自己决定给模型看什么。
     async fn replay(
         &self,
         url: &str,
@@ -201,9 +202,10 @@ pub trait BrowserAccess: Send + Sync {
         headers: serde_json::Value,
         body: Option<String>,
         full: bool,
+        opts: ReplayOptions,
     ) -> Result<String, InteractError>;
 
-    /// 拦截/改包。见 [`InterceptOp`]。侵入性动作，受 scope 约束。
+    /// 拦截/改请求。见 [`InterceptOp`]。
     ///
     /// `[约束]` 只在有规则时才开 `Fetch.enable`。Fetch 一开会**暂停每一个
     /// 请求**等我们放行 —— 有 bug 漏放一个，页面就卡死。所以没规则时保持
@@ -309,6 +311,50 @@ impl std::fmt::Debug for CookieOp {
     }
 }
 
+/// 重放走哪条通道。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayVia {
+    /// 宿主 HTTP 客户端：不受 CORS/浏览器禁止头限制，自动带浏览器里该 URL 的 cookie。
+    #[default]
+    Host,
+    /// 页面上下文里的 `fetch`：受同源/CORS 限制，但能带上页面 JS 构造的请求。
+    Page,
+}
+
+/// 重放的附加选项。`follow_redirects` / `insecure` / `timeout_ms` 只对宿主
+/// HTTP 模式有效，页面模式忽略。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ReplayOptions {
+    /// 走宿主还是页面上下文。默认宿主。
+    #[serde(default)]
+    pub via: ReplayVia,
+    /// 是否跟随重定向。默认 `false`，保留 3xx 与 `Location`。
+    #[serde(default)]
+    pub follow_redirects: bool,
+    /// 是否接受无效 TLS 证书（自签名靶站）。
+    #[serde(default)]
+    pub insecure: bool,
+    /// 请求超时毫秒数。默认 30000，夹在 100..120000。
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// 请求头或请求体里有从保险箱展开的机密值。
+    ///
+    /// `[约束]` 两条通道都要认它。工具层只核对过入参那个 URL 的 host，跟着
+    /// 重定向走到别的站点就等于把值送出了它的范围：宿主模式不跨 origin
+    /// 跟随，页面模式看不到去向，所以一律不跟。
+    #[serde(default)]
+    pub carries_secret: bool,
+}
+
+/// 带机密值的重放停在了跨站点的重定向上：告诉模型停在哪、怎么继续。
+pub fn redirect_blocked_note(to: &str) -> String {
+    format!(
+        "（没有继续跳到 {to}：请求里带着保险箱里的值，不跟着重定向送去别的站点。\
+         要继续就直接对那个地址重放，范围会重新核对。）"
+    )
+}
+
 /// 拦截规则的操作。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InterceptOp {
@@ -320,6 +366,14 @@ pub enum InterceptOp {
         url_pattern: String,
         status: u32,
         body: String,
+    },
+    /// 拦截 URL 含某子串的请求，改掉指定请求头/删除指定头/整段替换请求体，
+    /// 再放行。改请求体时会自动去掉旧的 Content-Length。
+    Modify {
+        url_pattern: String,
+        set_headers: std::collections::BTreeMap<String, String>,
+        remove_headers: Vec<String>,
+        body: Option<String>,
     },
     /// 列出当前生效的拦截规则。
     List,
@@ -338,8 +392,11 @@ pub enum NetQuery {
     /// 给"存成文件、交给脚本处理"用 —— 调用方负责别把它整个塞进上下文。
     Body { request_id: String },
     /// 安全审计:检查主文档响应头（CSP/HSTS/X-Frame-Options/CORS 等）的
-    /// 缺失与弱配置。
+    /// 缺失与弱配置，并检查当前页 Cookie 的安全属性。
     Audit,
+    /// 把已捕获的请求汇总成接口清单（方法 + host + 路径 + 查询参数名），
+    /// 不展示参数值。
+    Endpoints,
     /// 把累积到的请求导成 HAR 1.2（JSON）。含每条请求的方法/URL/头/状态/
     /// 大小/时间;不含响应体（那要逐条现取，代价大）。给"存下来用 DevTools
     /// 或 HAR 查看器分析"用。
@@ -548,6 +605,7 @@ impl BrowserAccess for NoBrowser {
         _headers: serde_json::Value,
         _body: Option<String>,
         _full: bool,
+        _opts: ReplayOptions,
     ) -> Result<String, InteractError> {
         Err(unavailable().into())
     }

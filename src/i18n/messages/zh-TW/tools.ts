@@ -32,9 +32,6 @@ export default {
   "tools.ask.browser.setCookie": "是否允許修改目前頁面的 Cookie？",
   "tools.ask.browser.handoff": "請在瀏覽器面板裡完成：{prompt}\n做完後點「允許」繼續。",
   "tools.ask.browser.handoffAny": "請在瀏覽器面板裡完成一步需要你本人操作的動作。\n做完後點「允許」繼續。",
-  "tools.ask.pentest.host": "是否對 {host} 執行這次滲透動作？",
-  "tools.ask.pentest.outOfScope":
-    "目標 {host} 不在本次會話的滲透授權範圍內。只在你有權測試的目標上繼續 —— 是否授權對 {host} 進行滲透測試？",
   // AskUserQuestion 的描述與結果卡。
   "tools.ask.question": "提問：{question}",
   "tools.ask.questionAny": "請使用者做決定",
@@ -51,7 +48,6 @@ export default {
   "tools.safety.credentials": "{path} 看起來是憑證檔案。",
   "tools.safety.commandInjection": "命令裡偵測到注入模式：{path}",
   "tools.safety.unparseableCommand": "無法解析這個命令：{path}",
-  "tools.safety.outOfScope": "目標 {path} 不在授權的滲透範圍內。",
   "tools.safety.sandboxEscape": "{path} 會在 OS 沙箱之外執行，檔案系統邊界對它不生效。",
   "tools.safety.gitExecConfig":
     "這會設定 Git 設定值 `{key}`。這一類鍵的值會被 Git 當成命令執行 —— 設了它等於讓之後的 git 操作自動跑指定的程式。",
@@ -217,9 +213,11 @@ export default {
   "tools.browser.network.list": "列出網路請求",
   "tools.browser.network.detail": "查看請求 #{id} 的細節",
   "tools.browser.network.audit": "稽核回應標頭安全設定",
+  "tools.browser.network.endpoints": "彙整已擷取的介面清單",
   "tools.browser.replay": "重放 {method} {url}",
   "tools.browser.intercept.block": "攔截含 `{pattern}` 的請求",
   "tools.browser.intercept.fulfill": "偽造 `{pattern}` 的回應",
+  "tools.browser.intercept.modify": "修改含 `{pattern}` 的請求",
   "tools.browser.intercept.list": "列出攔截規則",
   "tools.browser.intercept.clear": "清空攔截規則",
   "tools.browser.intercept.any": "攔截設定",

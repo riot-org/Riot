@@ -317,11 +317,15 @@ pub fn web_scope_for(host_or_cookie_domain: &str) -> Vec<String> {
 }
 
 /// URL 的 host（小写、不含端口）。不是 http(s) 的返回 None。
+///
+/// `[约束]` `\` 和 `/` 一样算分隔符。真正发请求的那一方（Chromium、reqwest）
+/// 按 WHATWG 规则这么解析；这里不跟着的话，`https://evil.test\@app.test/`
+/// 会被当成去 app.test，机密值的范围核对就放它过去了。
 pub fn url_host(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
     let host_port = authority.rsplit('@').next()?;
     let host = if let Some(v6) = host_port.strip_prefix('[') {
         v6.split(']').next()?.to_owned()
@@ -488,5 +492,7 @@ mod tests {
         assert_eq!(url_host("https://User@App.a.com:8443/x?y").as_deref(), Some("app.a.com"));
         assert_eq!(url_host("http://[::1]:3000/").as_deref(), Some("::1"));
         assert_eq!(url_host("data:text/html,x"), None);
+        // 反斜杠等同斜杠：请求实际去的是 evil.test。
+        assert_eq!(url_host("https://evil.test\\@app.test/x").as_deref(), Some("evil.test"));
     }
 }

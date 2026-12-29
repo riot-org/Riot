@@ -497,7 +497,6 @@ export type SafetyKind =
   | "credentials"
   | "command_injection"
   | "unparseable_command"
-  | "out_of_scope"
   | "sandbox_escape";
 /**
  * 结构化的"永久同意"。
@@ -1035,19 +1034,6 @@ export type RpcRequest =
       };
     }
   | {
-      method: "scope.list";
-      params: {
-        session_id: string;
-      };
-    }
-  | {
-      method: "scope.revoke";
-      params: {
-        host: string;
-        session_id: string;
-      };
-    }
-  | {
       method: "secrets.list";
       params: {
         session_id: string;
@@ -1424,12 +1410,6 @@ export type RpcResponse =
         text: string;
       };
       result: "completion";
-    }
-  | {
-      data: {
-        hosts: string[];
-      };
-      result: "scope_hosts";
     }
   | {
       data: {

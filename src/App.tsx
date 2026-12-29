@@ -1623,7 +1623,6 @@ export function App() {
             sessionCfgOpen={showSessionCfg}
             sessionCfgEnabled={activeSession !== null}
             onToggleSessionCfg={() => setShowSessionCfg((v) => !v)}
-            onOpenBrowser={() => openTab({ kind: "browser" })}
             reserveControls={!drawerVisual}
             onWorktreeMenu={worktreeMenu}
             repo={repoStatus}

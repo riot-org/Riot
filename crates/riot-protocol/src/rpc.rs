@@ -316,13 +316,6 @@ pub enum RpcRequest {
         title: Option<String>,
     },
 
-    /// 本会话已授权的网络主机。
-    #[serde(rename = "scope.list")]
-    ScopeList { session_id: SessionId },
-    /// 撤销一个已授权主机。
-    #[serde(rename = "scope.revoke")]
-    ScopeRevoke { session_id: SessionId, host: String },
-
     /// 会话里临时存的机密值列表（不含值）。
     #[serde(rename = "secrets.list")]
     SecretsList { session_id: SessionId },
@@ -518,9 +511,6 @@ pub enum RpcResponse {
         input_tokens: u32,
         #[serde(default)]
         output_tokens: u32,
-    },
-    ScopeHosts {
-        hosts: Vec<String>,
     },
     McpStatuses {
         servers: Vec<McpServerStatus>,

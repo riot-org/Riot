@@ -4037,31 +4037,6 @@ impl AppState {
         Ok(())
     }
 
-    pub async fn scope_hosts(&self, session_id: &str) -> HostResult<Vec<String>> {
-        self.require_session(session_id).await?;
-        match self
-            .kernel_call(RpcRequest::ScopeList {
-                session_id: sid(session_id),
-            })
-            .await?
-        {
-            RpcResponse::ScopeHosts { hosts } => Ok(hosts),
-            _ => Err(HostError::Kernel(crate::kernel::KernelError::Rpc(
-                riot_protocol::ui_error!("host.kernel.unexpectedReply", method = "scope.list"),
-            ))),
-        }
-    }
-
-    pub async fn revoke_scope(&self, session_id: &str, host: &str) -> HostResult<()> {
-        self.require_session(session_id).await?;
-        self.kernel_call(RpcRequest::ScopeRevoke {
-            session_id: sid(session_id),
-            host: host.to_owned(),
-        })
-        .await?;
-        Ok(())
-    }
-
     /// 设置会话级采样覆盖。空字段继承 provider；下一轮生效
     /// (采样随 TurnConfig 的 ModelEndpoint 传,宿主登记即权威)。
     pub async fn set_sampling(
@@ -5177,6 +5152,7 @@ async fn browser_call(
             headers,
             body,
             full,
+            opts,
         } => text(
             b.replay(
                 &url,
@@ -5184,6 +5160,7 @@ async fn browser_call(
                 headers.into_inner(),
                 body.map(riot_protocol::secret::Secret::into_inner),
                 full,
+                opts,
             )
             .await,
         ),

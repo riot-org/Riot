@@ -239,14 +239,6 @@ export default {
   "transcript.todo.title": "タスク {done}/{total}",
   "transcript.todo.closeTitle": "リストを非表示（更新されると再表示）",
 
-  "transcript.scope.title": "ペンテスト許可範囲",
-  "transcript.scope.info":
-    "権限ダイアログで「常に許可」を選んだ、侵入的なペンテストの対象サイトです。取り消すと、モデルが再び侵入的な操作を行う前に確認を求めます。",
-  "transcript.scope.revoke": "取り消す",
-  "transcript.scope.revokeTitle": "{host} への許可を取り消す",
-  "transcript.scope.revokeFailed": "{host} の取り消しに失敗しました。許可はまだ有効です",
-  "transcript.scope.allRevoked": "すべて取り消しました",
-
   "transcript.change.created": "追加",
   "transcript.change.modified": "変更",
   "transcript.change.deleted": "削除",

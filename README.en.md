@@ -45,7 +45,7 @@ Works with Claude, GPT, DeepSeek, GLM, Kimi, Qwen, and Ollama. Rust core, local 
 - **Linux server deploy**: Headless Docker image for 24/7 runs. Run x86_64 / arm64 containers on your server and tune in over an SSH tunnel. See [Server](#linux-server).
 - **Scheduled tasks**: Run recurring or delayed jobs automatically. Run jobs daily, weekdays, or delayed, with automatic catch-up after sleep.
 - **Local documents**: Create and edit Word, Excel, PowerPoint, and PDF. Generate or edit office files with local formula eval and layout checks.
-- **Authorized security testing**: Built-in web security scans with scoped guards. Run scoped crawl, fuzz, and secret scans with strict out-of-scope approval.
+- **Security testing**: Built-in web security tools with severity reports. Host-side HTTP replay, request rewriting, crawling, fuzzing, endpoint inventory, and secret scanning.
 
 ### Security
 

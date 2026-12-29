@@ -202,8 +202,6 @@ export default {
   "app.win.terminalNeedSession": "請先開啟一個會話再使用終端機",
   "app.win.terminalRunning": "{count} 個服務在終端機裡執行中",
   "app.win.drawer": "側邊面板",
-  "app.scopeBadge.title": "{count} 個網站已授權侵入性滲透操作 —— 點擊查看與撤銷",
-  "app.scopeBadge.label": "滲透授權 {count} 個網站",
   "app.resizer.title": "拖曳調整大小，按兩下恢復預設",
 
   "app.welcome.tagline": "打開一個專案資料夾，開始對話。",

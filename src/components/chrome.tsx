@@ -3,10 +3,9 @@
  * 从 App.tsx 拆出 —— 布局状态仍在 App，这里只有展示与交互。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import {
-  browserScopeList,
   host,
   type PermissionMode,
   type RepoStatus,
@@ -99,7 +98,6 @@ export function TopBar({
   sessionCfgOpen,
   sessionCfgEnabled,
   onToggleSessionCfg,
-  onOpenBrowser,
   reserveControls,
   onWorktreeMenu,
   repo,
@@ -120,8 +118,6 @@ export function TopBar({
   /** 会话设置管的是单个会话的参数，没有会话时置灰。 */
   sessionCfgEnabled: boolean;
   onToggleSessionCfg: () => void;
-  /** 渗透授权角标要能直达浏览器标签 —— 撤销入口（ScopePanel）在那里。 */
-  onOpenBrowser: () => void;
   /** 抽屉收起后窗口开关钉在右上角，顶栏用空槽给设置钮让位。 */
   reserveControls?: boolean;
   /** worktree 会话的分支标签被点了：在访达里显示、在终端打开、复制路径。 */
@@ -180,11 +176,6 @@ export function TopBar({
       {session && permission ? <PermissionMenu mode={permission} onChange={onPermission} /> : null}
 
       <div className="tb-spacer" data-tauri-drag-region />
-
-      {/* 渗透授权常驻角标：授权列表原本只在浏览器标签里可见，标签一关，
-          "允许对哪些站做侵入性操作"就从界面上彻底消失 —— 授权还生效着，
-          它的可见性不能跟着面板走。 */}
-      {session ? <ScopeBadge sessionId={session.id} onOpen={onOpenBrowser} /> : null}
 
       {session && onOpenEnv ? (
         <button
@@ -278,67 +269,6 @@ export function WindowControls({
         <PanelRightIcon on={drawerOpen} />
       </button>
     </div>
-  );
-}
-
-/**
- * 顶栏的渗透授权角标。有生效的 scope 授权时亮起（盾牌 + 数量），
- * 点击激活浏览器标签 —— 撤销入口（ScopePanel）在那里。
- * 没有授权时整个不渲染，颗粒无声。
- */
-function ScopeBadge({
-  sessionId,
-  onOpen,
-}: {
-  sessionId: string;
-  onOpen: () => void;
-}) {
-  const { tn } = useT();
-  const [count, setCount] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
-    const pull = () => {
-      browserScopeList(sessionId)
-        .then((hs) => {
-          if (alive) setCount(hs.length);
-        })
-        .catch(() => {
-          // 浏览器还没起来。下一拍再问。
-        });
-    };
-    pull();
-    const t = setInterval(pull, 3000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [sessionId]);
-
-  if (count === 0) return null;
-  return (
-    <button
-      className="tb-btn scope-badge"
-      onClick={onOpen}
-      title={tn("app.scopeBadge.title", count)}
-      aria-label={tn("app.scopeBadge.label", count)}
-    >
-      <ShieldIcon />
-      <span className="scope-badge-count">{count}</span>
-    </button>
-  );
-}
-
-function ShieldIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-      <path
-        d="M8 1.8l5 1.8v3.9c0 3.2-2.1 5.6-5 6.7-2.9-1.1-5-3.5-5-6.7V3.6L8 1.8z"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinejoin="round"
-      />
-    </svg>
   );
 }
 

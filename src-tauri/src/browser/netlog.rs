@@ -10,7 +10,7 @@
 //! - `Network.responseReceived`：`params.requestId`、`params.response.{url,status,headers,mimeType}`
 //! - `Network.loadingFinished`：`params.requestId`、`params.encodedDataLength`
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::Value;
 
@@ -121,10 +121,11 @@ pub fn list(events: &[Value], filter: Option<&str>) -> String {
 }
 
 /// 取某条请求的请求头/响应头（从事件里）。响应体由调用方另取后拼进来。
-/// 返回 `None` 表示这个 id 没抓到。
+/// 请求体（`postData`）有就一并展示（截断）。返回 `None` 表示这个 id 没抓到。
 pub fn detail_headers(events: &[Value], request_id: &str) -> Option<String> {
     let mut req_line = String::new();
     let mut req_headers = String::new();
+    let mut req_body = String::new();
     let mut resp_line = String::new();
     let mut resp_headers = String::new();
 
@@ -141,6 +142,9 @@ pub fn detail_headers(events: &[Value], request_id: &str) -> Option<String> {
                     req["url"].as_str().unwrap_or_default()
                 );
                 req_headers = fmt_headers(&req["headers"]);
+                if let Some(p) = req["postData"].as_str().filter(|s| !s.is_empty()) {
+                    req_body = format!("\n请求体:\n{}", truncate_chars(p, MAX_REQUEST_BODY));
+                }
             }
             "Network.responseReceived" => {
                 let resp = &e["params"]["response"];
@@ -159,9 +163,20 @@ pub fn detail_headers(events: &[Value], request_id: &str) -> Option<String> {
         return None;
     }
     let mut out = String::new();
-    out.push_str(&format!("请求: {req_line}\n{req_headers}\n"));
+    out.push_str(&format!("请求: {req_line}\n{req_headers}{req_body}\n"));
     out.push_str(&format!("响应: {resp_line}\n{resp_headers}"));
     Some(out)
+}
+
+/// 请求体在 detail 里最多显示多少字。
+const MAX_REQUEST_BODY: usize = 2000;
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let cut: String = s.chars().take(max).collect();
+    format!("{cut}…（已截断，共 {} 字）", s.chars().count())
 }
 
 /// 某条请求的一个请求头（`side == "request"`）或响应头的原值，连同请求的 URL。
@@ -386,10 +401,12 @@ fn iso8601_utc(epoch_secs: f64) -> String {
     format!("{year:04}-{month:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{millis:03}Z")
 }
 
-/// 安全审计:找主文档的响应头，检查该有而没有的安全头、以及明显的弱配置。
+/// 安全审计:找主文档的响应头，检查该有而没有的安全头、明显的弱配置，
+/// 并检查当前页 Cookie 的安全属性（只报 Cookie 名，绝不打印值）。
 ///
-/// `page_url` 用来认出哪条是主文档（导航到的那个地址）。
-pub fn audit(events: &[Value], page_url: &str) -> String {
+/// `page_url` 用来认出哪条是主文档（导航到的那个地址）。没抓到主文档时只跳过
+/// 响应头那一半：Cookie 是现取的，不依赖抓包。
+pub fn audit(events: &[Value], page_url: &str, cookies: &[Value]) -> String {
     // 主文档:type=Document 的响应，退而求其次用 URL 匹配。
     let doc = events.iter().find(|e| {
         e["method"].as_str() == Some("Network.responseReceived")
@@ -397,7 +414,15 @@ pub fn audit(events: &[Value], page_url: &str) -> String {
                 || e["params"]["response"]["url"].as_str() == Some(page_url))
     });
     let Some(doc) = doc else {
-        return "还没抓到主文档的响应。先开着抓包再刷新页面，然后再审计。".to_owned();
+        let mut out =
+            "还没抓到主文档的响应，响应头没有审计。先开着抓包再刷新页面，然后再审计。\n".to_owned();
+        let weak = audit_cookies(cookies);
+        if !weak.is_empty() {
+            push_findings(&mut out, "Cookie 属性审计发现", &weak);
+        } else if !cookies.is_empty() {
+            out.push_str(&format!("\n当前页 {} 个 Cookie 的属性没发现弱配置。\n", cookies.len()));
+        }
+        return out;
     };
 
     let headers = &doc["params"]["response"]["headers"];
@@ -450,12 +475,166 @@ pub fn audit(events: &[Value], page_url: &str) -> String {
         }
     }
 
-    if findings.is_empty() {
-        return "主文档响应头的安全配置没发现明显问题。".to_owned();
+    let mut out = String::new();
+    push_findings(&mut out, "响应头安全审计发现", &findings);
+    push_findings(&mut out, "Cookie 属性审计发现", &audit_cookies(cookies));
+    if out.is_empty() {
+        return "主文档响应头的安全配置没发现明显问题，Cookie 属性也没发现弱配置。".to_owned();
     }
-    let mut out = String::from("响应头安全审计发现:\n");
+    out
+}
+
+/// 往报告里追加一节编号清单；没有发现就什么都不写。
+fn push_findings(out: &mut String, title: &str, findings: &[String]) {
+    if findings.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!("{title}:\n"));
     for (i, f) in findings.iter().enumerate() {
         out.push_str(&format!("{}. {f}\n", i + 1));
+    }
+}
+
+/// 逐个 Cookie 查安全属性，只报名字。
+fn audit_cookies(cookies: &[Value]) -> Vec<String> {
+    let mut cookie_findings: Vec<String> = Vec::new();
+    for c in cookies {
+        let Some(name) = c["name"].as_str() else {
+            continue;
+        };
+        let secure = c["secure"].as_bool() == Some(true);
+        let http_only = c["httpOnly"].as_bool() == Some(true);
+        let same_site = c["sameSite"].as_str();
+        let mut issues: Vec<&str> = Vec::new();
+        if !secure {
+            issues.push("缺 Secure");
+        }
+        if !http_only {
+            issues.push("缺 HttpOnly（JS 可读）");
+        }
+        match same_site {
+            None | Some("") => issues.push("未设 SameSite"),
+            Some("None") if !secure => issues.push("SameSite=None 但没有 Secure"),
+            _ => {}
+        }
+        if !issues.is_empty() {
+            cookie_findings.push(format!("Cookie `{name}`：{}", issues.join("、")));
+        }
+    }
+    cookie_findings
+}
+
+/// 把已捕获的请求归并成接口清单：方法 + host + 路径 + 查询参数名。
+///
+/// `[约束]` 查询参数只保留名字、不保留值 —— 值里可能有令牌或个人信息。
+pub fn endpoints(events: &[Value]) -> String {
+    struct Ep {
+        method: String,
+        host: String,
+        path: String,
+        params: Vec<String>,
+        count: usize,
+        status: Option<i64>,
+        mime: String,
+    }
+    let reqs = assemble(events);
+    if reqs.is_empty() {
+        return "还没抓到网络请求。先调一次这个工具开着累积，再刷新或操作页面。".to_owned();
+    }
+    let mut map: HashMap<String, Ep> = HashMap::new();
+    let mut keys: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    for (_, r) in &reqs {
+        let Ok(u) = reqwest::Url::parse(&r.url) else {
+            continue;
+        };
+        if !matches!(u.scheme(), "http" | "https") {
+            continue;
+        }
+        // 带上非默认端口：靶场常在同一台机器的不同端口上跑几个互不相干的服务。
+        let mut host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+        if let Some(port) = u.port() {
+            host.push_str(&format!(":{port}"));
+        }
+        let path = if u.path().is_empty() { "/" } else { u.path() }.to_owned();
+        let params: Vec<String> = u
+            .query_pairs()
+            .map(|(k, _)| k.into_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let method = if r.method.is_empty() {
+            "GET".to_owned()
+        } else {
+            r.method.clone()
+        };
+        let key = format!("{method} {host} {path}?{}", params.join("&"));
+        total += 1;
+        if let Some(ep) = map.get_mut(&key) {
+            ep.count += 1;
+            if r.status.is_some() {
+                ep.status = r.status;
+            }
+            if !r.mime.is_empty() {
+                ep.mime = r.mime.clone();
+            }
+        } else {
+            keys.push(key.clone());
+            map.insert(
+                key,
+                Ep {
+                    method,
+                    host,
+                    path,
+                    params,
+                    count: 1,
+                    status: r.status,
+                    mime: r.mime.clone(),
+                },
+            );
+        }
+    }
+    if map.is_empty() {
+        return "抓到的请求里没有可汇总的 http(s) 接口。".to_owned();
+    }
+    keys.sort_by(|a, b| {
+        let ea = &map[a];
+        let eb = &map[b];
+        (&ea.host, &ea.path, &ea.method).cmp(&(&eb.host, &eb.path, &eb.method))
+    });
+    let total_eps = keys.len();
+    let mut out = format!("接口清单（{total_eps} 个端点，来自 {total} 条请求）:\n");
+    for (i, key) in keys.iter().enumerate() {
+        if i >= 200 {
+            out.push_str(&format!("…（还有 {} 个端点已略去）\n", total_eps - i));
+            break;
+        }
+        let ep = &map[key];
+        let query = if ep.params.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "?{}",
+                ep.params
+                    .iter()
+                    .map(|p| format!("{p}=…"))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            )
+        };
+        let status = ep.status.map_or_else(String::new, |s| format!(" {s}"));
+        let mime = if ep.mime.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", ep.mime)
+        };
+        out.push_str(&format!(
+            "- {} {}{}{}  ×{}{status}{mime}\n",
+            ep.method, ep.host, ep.path, query, ep.count
+        ));
     }
     out
 }
@@ -537,7 +716,7 @@ mod tests {
     fn audit_挑出缺失的安全头() {
         // 一个啥安全头都没有的响应，应当把几条主要的都点出来。
         let events = vec![recv("1", 200, "text/html", "https://x.test/", json!({}))];
-        let out = audit(&events, "https://x.test/");
+        let out = audit(&events, "https://x.test/", &[]);
         assert!(out.contains("Content-Security-Policy"), "{out}");
         assert!(out.contains("HSTS"), "{out}");
         assert!(out.contains("X-Frame-Options"), "{out}");
@@ -550,7 +729,7 @@ mod tests {
             "Access-Control-Allow-Credentials": "true",
         });
         let events = vec![recv("1", 200, "text/html", "https://x.test/", headers)];
-        let out = audit(&events, "https://x.test/");
+        let out = audit(&events, "https://x.test/", &[]);
         assert!(
             out.contains("CORS 高危"),
             "带凭证的通配 CORS 要标高危：{out}"
@@ -603,6 +782,93 @@ mod tests {
     }
 
     #[test]
+    fn detail_展示请求体并截断() {
+        let body = "x".repeat(2500);
+        let events = vec![json!({
+            "method": "Network.requestWillBeSent",
+            "params": {
+                "requestId": "5",
+                "request": {
+                    "method": "POST",
+                    "url": "https://x.test/api",
+                    "headers": { "Content-Type": "application/json" },
+                    "postData": body
+                }
+            }
+        })];
+        let d = detail_headers(&events, "5").expect("有这条");
+        assert!(d.contains("请求体:"), "{d}");
+        assert!(d.contains("已截断"), "{d}");
+    }
+
+    #[test]
+    fn endpoints_按方法路径去重且只留参数名() {
+        let events = vec![
+            sent("1", "GET", "https://api.test/users?page=1&q=secret"),
+            sent("2", "GET", "https://api.test/users?page=2&q=other"),
+            sent("3", "POST", "https://api.test/users"),
+            sent("4", "GET", "https://api.test/health"),
+        ];
+        let out = endpoints(&events);
+        assert!(out.contains("3 个端点"), "{out}");
+        assert!(out.contains("GET api.test/users?page=…&q=…  ×2"), "{out}");
+        assert!(out.contains("POST api.test/users  ×1"), "{out}");
+        assert!(
+            !out.contains("secret") && !out.contains("other"),
+            "不能泄露参数值：{out}"
+        );
+    }
+
+    #[test]
+    fn audit_检查_cookie_属性且不打印值() {
+        let headers = json!({
+            "Content-Security-Policy": "default-src 'self'",
+            "Strict-Transport-Security": "max-age=1",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        });
+        let events = vec![recv("1", 200, "text/html", "https://x.test/", headers)];
+        let cookies = vec![json!({
+            "name": "sid",
+            "value": "super-secret-cookie",
+            "secure": false,
+            "httpOnly": false,
+            "sameSite": "None"
+        })];
+        let out = audit(&events, "https://x.test/", &cookies);
+        assert!(out.contains("Cookie `sid`"), "{out}");
+        assert!(out.contains("缺 Secure") && out.contains("缺 HttpOnly"), "{out}");
+        assert!(!out.contains("super-secret-cookie"), "不能打印值：{out}");
+    }
+
+    /// 没抓到主文档时只缺响应头那一半，现取的 Cookie 照样要审。
+    #[test]
+    fn audit_没抓到主文档也审_cookie() {
+        let weak = vec![json!({ "name": "sid", "secure": false, "httpOnly": true, "sameSite": "Lax" })];
+        let out = audit(&[], "https://x.test/", &weak);
+        assert!(out.contains("还没抓到主文档"), "{out}");
+        assert!(out.contains("Cookie `sid`：缺 Secure"), "{out}");
+        let good = vec![json!({ "name": "sid", "secure": true, "httpOnly": true, "sameSite": "Lax" })];
+        let out = audit(&[], "https://x.test/", &good);
+        assert!(out.contains("1 个 Cookie 的属性没发现弱配置"), "{out}");
+        assert!(!audit(&[], "https://x.test/", &[]).contains("Cookie"), "没有 Cookie 就不提");
+    }
+
+    /// 同一台机器不同端口是不同的服务；默认端口不写出来。
+    #[test]
+    fn endpoints_区分端口() {
+        let out = endpoints(&[
+            sent("1", "GET", "http://127.0.0.1:8080/api"),
+            sent("2", "GET", "http://127.0.0.1:9090/api"),
+            sent("3", "GET", "https://api.test:443/api"),
+        ]);
+        assert!(out.contains("3 个端点"), "{out}");
+        assert!(out.contains("127.0.0.1:8080/api") && out.contains("127.0.0.1:9090/api"), "{out}");
+        assert!(out.contains("GET api.test/api"), "{out}");
+    }
+
+    #[test]
     fn audit_配置齐全时不误报() {
         let headers = json!({
             "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
@@ -612,7 +878,7 @@ mod tests {
             "Referrer-Policy": "no-referrer",
         });
         let events = vec![recv("1", 200, "text/html", "https://x.test/", headers)];
-        let out = audit(&events, "https://x.test/");
+        let out = audit(&events, "https://x.test/", &[]);
         assert!(out.contains("没发现明显问题"), "{out}");
     }
 

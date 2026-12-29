@@ -195,33 +195,6 @@ impl Session {
         *self.mode.lock().await
     }
 
-    /// 本会话已授权的渗透 scope（host 列表）。
-    ///
-    /// scope 表达为伪工具 `Pentest` 的 `scope:<host>` allow 规则（见
-    /// riot-tools 的 browser scope 判定）。这里把它们从会话规则里挑出来、
-    /// 剥掉前缀，给前端展示。
-    pub async fn scope_hosts(&self) -> Vec<String> {
-        self.rules
-            .lock()
-            .await
-            .iter()
-            .filter(|r| r.tool == "Pentest")
-            .filter_map(|r| r.pattern.as_deref())
-            .filter_map(|p| p.strip_prefix("scope:"))
-            .map(ToOwned::to_owned)
-            .collect()
-    }
-
-    /// 撤销一个渗透 scope 授权。撤销后该目标的侵入性动作会重新要求授权
-    /// （`HostGate` 和这里共享同一份规则 Arc，下次判定立刻生效）。
-    pub async fn revoke_scope(&self, host: &str) {
-        let want = format!("scope:{host}");
-        self.rules
-            .lock()
-            .await
-            .retain(|r| !(r.tool == "Pentest" && r.pattern.as_deref() == Some(want.as_str())));
-    }
-
     /// 设置 Python 虚拟环境。None 表示清除，回到宿主默认环境。
     pub async fn set_python_venv(&self, venv: Option<String>) {
         *self.python_venv.lock().await = venv.filter(|v| !v.trim().is_empty());

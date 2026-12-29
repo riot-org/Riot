@@ -19,7 +19,7 @@ use tokio::sync::{Mutex, oneshot};
 
 use riot_protocol::browser::{
     Action, BrowserAccess, BrowserUnavailable, CookieOp, InteractError, InterceptOp, MarkedView,
-    Nav, NetQuery, TabId, Target, WaitCondition,
+    Nav, NetQuery, ReplayOptions, TabId, Target, WaitCondition,
 };
 use riot_protocol::env::{EnvProbe, EnvSnapshot};
 use riot_protocol::hostcall::{
@@ -466,6 +466,7 @@ impl BrowserAccess for RemoteBrowser {
         headers: serde_json::Value,
         body: Option<String>,
         full: bool,
+        opts: ReplayOptions,
     ) -> Result<String, InteractError> {
         self.text(BrowserCall::Replay {
             url: url.to_owned(),
@@ -473,6 +474,7 @@ impl BrowserAccess for RemoteBrowser {
             headers: headers.into(),
             body: body.map(Into::into),
             full,
+            opts,
         })
         .await
     }

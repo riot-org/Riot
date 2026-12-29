@@ -37,9 +37,6 @@ export default {
   "tools.ask.browser.setCookie": "是否允许修改当前页面的 Cookie？",
   "tools.ask.browser.handoff": "请在浏览器面板里完成：{prompt}\n做完后点「允许」继续。",
   "tools.ask.browser.handoffAny": "请在浏览器面板里完成一步需要你本人操作的动作。\n做完后点「允许」继续。",
-  "tools.ask.pentest.host": "是否对 {host} 执行这次渗透动作？",
-  "tools.ask.pentest.outOfScope":
-    "目标 {host} 不在本次会话的渗透授权范围内。只在你有权测试的目标上继续 —— 是否授权对 {host} 进行渗透测试？",
   // AskUserQuestion 的描述与结果卡。
   "tools.ask.question": "提问：{question}",
   "tools.ask.questionAny": "请用户做决定",
@@ -56,7 +53,6 @@ export default {
   "tools.safety.credentials": "{path} 看起来是凭证文件。",
   "tools.safety.commandInjection": "命令里检测到注入模式：{path}",
   "tools.safety.unparseableCommand": "无法解析这个命令：{path}",
-  "tools.safety.outOfScope": "目标 {path} 不在授权的渗透范围内。",
   "tools.safety.sandboxEscape": "{path} 会在 OS 沙箱之外执行，文件系统边界对它不生效。",
   "tools.safety.gitExecConfig":
     "这会设置 Git 配置 `{key}`。这一类键的值会被 Git 当成命令执行 —— 设了它等于让之后的 git 操作自动跑指定的程序。",
@@ -222,9 +218,11 @@ export default {
   "tools.browser.network.list": "列出网络请求",
   "tools.browser.network.detail": "看请求 #{id} 的细节",
   "tools.browser.network.audit": "审计响应头安全配置",
+  "tools.browser.network.endpoints": "汇总已捕获的接口清单",
   "tools.browser.replay": "重放 {method} {url}",
   "tools.browser.intercept.block": "拦截含 `{pattern}` 的请求",
   "tools.browser.intercept.fulfill": "伪造 `{pattern}` 的响应",
+  "tools.browser.intercept.modify": "修改含 `{pattern}` 的请求",
   "tools.browser.intercept.list": "列出拦截规则",
   "tools.browser.intercept.clear": "清空拦截规则",
   "tools.browser.intercept.any": "拦截设置",

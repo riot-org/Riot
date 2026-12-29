@@ -31,9 +31,6 @@ export default {
   "tools.ask.browser.setCookie": "현재 페이지의 Cookie 변경을 허용할까요?",
   "tools.ask.browser.handoff": "브라우저 패널에서 완료해 주세요: {prompt}\n끝나면 「허용」을 눌러 계속하세요.",
   "tools.ask.browser.handoffAny": "브라우저 패널에서 직접 해야 하는 단계를 완료해 주세요.\n끝나면 「허용」을 눌러 계속하세요.",
-  "tools.ask.pentest.host": "{host}에 이 침투 테스트 작업을 실행할까요?",
-  "tools.ask.pentest.outOfScope":
-    "대상 {host}(은)는 이 세션의 침투 테스트 권한 범위 밖입니다. 테스트 권한이 있는 대상에서만 계속하세요 — {host}에 대한 침투 테스트를 승인할까요?",
   // AskUserQuestion의 설명과 결과 카드.
   "tools.ask.question": "질문: {question}",
   "tools.ask.questionAny": "사용자에게 결정 요청",
@@ -50,7 +47,6 @@ export default {
   "tools.safety.credentials": "{path}(은)는 자격 증명 파일로 보입니다.",
   "tools.safety.commandInjection": "명령에서 인젝션 패턴이 감지되었습니다: {path}",
   "tools.safety.unparseableCommand": "이 명령을 해석할 수 없습니다: {path}",
-  "tools.safety.outOfScope": "대상 {path}(은)는 승인된 침투 테스트 범위 밖입니다.",
   "tools.safety.sandboxEscape": "{path}(은)는 OS 샌드박스 밖에서 실행되며 파일 시스템 경계가 적용되지 않습니다.",
   "tools.safety.gitExecConfig":
     "Git 설정 `{key}`을(를) 지정합니다. 이런 종류의 키 값은 Git이 명령으로 실행합니다 — 이를 설정하면 이후 git 작업 때 지정한 프로그램이 자동으로 실행됩니다.",
@@ -216,9 +212,11 @@ export default {
   "tools.browser.network.list": "네트워크 요청 나열",
   "tools.browser.network.detail": "요청 #{id} 세부 정보 보기",
   "tools.browser.network.audit": "응답 헤더 보안 설정 감사",
+  "tools.browser.network.endpoints": "수집된 API 엔드포인트 요약",
   "tools.browser.replay": "{method} {url} 재전송",
   "tools.browser.intercept.block": "`{pattern}`이(가) 포함된 요청 차단",
   "tools.browser.intercept.fulfill": "`{pattern}`의 응답 위조",
+  "tools.browser.intercept.modify": "`{pattern}`이(가) 포함된 요청 수정",
   "tools.browser.intercept.list": "가로채기 규칙 나열",
   "tools.browser.intercept.clear": "가로채기 규칙 지우기",
   "tools.browser.intercept.any": "가로채기 설정",

@@ -884,19 +884,6 @@ impl SessionManager {
         }
     }
 
-    pub async fn scope_hosts(&self, session_id: &str) -> Vec<String> {
-        match self.get(session_id).await {
-            Some(s) => s.scope_hosts().await,
-            None => Vec::new(),
-        }
-    }
-
-    pub async fn revoke_scope(&self, session_id: &str, host: &str) {
-        if let Some(s) = self.get(session_id).await {
-            s.revoke_scope(host).await;
-        }
-    }
-
     /// 让 MCP 连接对齐宿主传来的服务器清单。
     pub async fn mcp_reconcile(&self, servers: Vec<riot_protocol::rpc::McpServerSpec>) {
         let specs = servers

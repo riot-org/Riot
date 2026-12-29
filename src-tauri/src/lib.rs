@@ -1285,25 +1285,6 @@ async fn set_session_planning(state: State<'_, AppState>, session_id: String, pl
     state.set_planning(&session_id, planning).await
 }
 
-/// 本会话已授权的渗透 scope（host 列表），给前端管理面板看。
-#[host_command]
-async fn browser_scope_list(
-    state: State<'_, AppState>,
-    session_id: String,
-) -> HostResult<Vec<String>> {
-    state.scope_hosts(&session_id).await
-}
-
-/// 撤销一个渗透 scope 授权。之后对该目标的侵入性动作会重新要求授权。
-#[host_command]
-async fn browser_scope_revoke(
-    state: State<'_, AppState>,
-    session_id: String,
-    host: String,
-) -> HostResult<()> {
-    state.revoke_scope(&session_id, &host).await
-}
-
 /// 会话级采样覆盖。空字段继承 provider 的设置；下一轮生效。
 #[host_command]
 async fn set_session_sampling(

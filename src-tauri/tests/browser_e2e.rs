@@ -97,6 +97,69 @@ fn host_browser(
     riot_host_lib::browser::access::HostBrowser::new(hub)
 }
 
+/// 从连接里读完一个完整的 HTTP 请求（头 + `Content-Length` 那么长的体）。
+///
+/// 只 `read` 一次的话，头和体分两个包到达时会漏掉请求体，断言随机失败。
+fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    use std::io::Read as _;
+    // 浏览器会预连一条不发数据的连接，不设超时就一直堵在它上面。
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut data = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+        let text = String::from_utf8_lossy(&data);
+        let Some(head) = text.find("\r\n\r\n") else {
+            continue;
+        };
+        let body_len = text[..head]
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if data.len() >= head + 4 + body_len {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&data).into_owned()
+}
+
+/// 起一个本地 HTTP 服务：按请求原文决定回什么，收到的请求都记下来。
+fn serve(
+    reply: impl Fn(&str) -> String + Send + 'static,
+) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+    let port = listener.local_addr().expect("地址").port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let req = read_http_request(&mut stream);
+            if req.is_empty() {
+                continue;
+            }
+            let out = reply(&req);
+            if let Ok(mut l) = log.lock() {
+                l.push(req);
+            }
+            let _ = stream.write_all(out.as_bytes());
+        }
+    });
+    (port, seen)
+}
+
+fn http_ok(ctype: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 fn bundle() -> Option<PathBuf> {
     // 打包布局按平台走:macOS 是 .app，Windows / Linux 是平铺目录。
     // 跳过判据 = 可执行文件存在，与 Browser::spawn 同源
@@ -866,6 +929,10 @@ async fn 抓包在真实页面成立() {
     // 审计不报错，给出结论（data: 页多半缺各种安全头，或说没抓到主文档）。
     let audit = host.network(NetQuery::Audit).await.expect("审计");
     assert!(!audit.is_empty(), "审计要有输出：{audit}");
+
+    // 端点清单也要能出结果（data: 页没有 http(s) 接口时给明确说明）。
+    let eps = host.network(NetQuery::Endpoints).await.expect("端点清单");
+    assert!(!eps.is_empty(), "端点清单要有输出：{eps}");
 }
 
 /// 拦截:阻断一个 fetch，页面拿到失败、且**不卡死**（漏放 paused 请求
@@ -877,7 +944,7 @@ async fn 拦截与重放在真实页面成立() {
         eprintln!("跳过：还没打包");
         return;
     };
-    use riot_protocol::browser::{BrowserAccess as _, InterceptOp};
+    use riot_protocol::browser::{BrowserAccess as _, InterceptOp, ReplayOptions};
     let host = host_browser(app, profile("intercept"));
 
     host.navigate("data:text/html;charset=utf-8,<body>拦截页</body>")
@@ -916,13 +983,353 @@ async fn 拦截与重放在真实页面成立() {
     // 重放:同源 data: 不好演示带会话，改验证命令在真实浏览器上跑通、
     // 返回结构化结果（跨源会是 CORS 错误消息，也算跑通）。
     let replayed = host
-        .replay("data:text/plain,hi", "GET", serde_json::Value::Null, None, false)
+        .replay(
+            "data:text/plain,hi",
+            "GET",
+            serde_json::Value::Null,
+            None,
+            false,
+            ReplayOptions::default(),
+        )
         .await
         .expect("重放");
     assert!(
         replayed.contains("状态") || replayed.contains("重放失败"),
         "{replayed}"
     );
+}
+
+/// 宿主 HTTP 重放：跨源不走 CORS、能设 Origin 等任意头、自动带浏览器 cookie，
+/// 且响应头完整可见；顺带验证端点清单能列出抓到的接口。
+#[tokio::test]
+async fn 宿主重放跨源带_cookie_且不受_cors_限制() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use riot_protocol::browser::{BrowserAccess as _, NetQuery, ReplayOptions, ReplayVia};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+    let port = listener.local_addr().expect("地址").port();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_thread = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let req = read_http_request(&mut stream);
+            if let Ok(mut list) = seen_thread.lock() {
+                list.push(req.clone());
+            }
+            let is_echo = req.starts_with("POST /echo");
+            let body = if is_echo { "ok-from-target" } else { "target-page" };
+            let extra = if is_echo {
+                "X-Probe: yes\r\n"
+            } else {
+                "Set-Cookie: sid=cookie-123; Path=/\r\n"
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+
+    let host = host_browser(app, profile("host-replay"));
+    // 先开抓包，让导航到目标页的请求进桶（供 endpoints 汇总）。
+    let _ = host.network(NetQuery::List { filter: None }).await;
+    let target = format!("http://127.0.0.1:{port}/target");
+    host.navigate(&target).await.expect("导航目标页");
+    // 换到另一个源，模拟"页面在 A 站、要重放跨源的 B 站请求"。
+    host.navigate("data:text/html,<body>source</body>")
+        .await
+        .expect("导航源页");
+
+    let out = host
+        .replay(
+            &format!("http://127.0.0.1:{port}/echo"),
+            "POST",
+            serde_json::json!({
+                "X-Custom": "hello",
+                "Origin": "https://evil.example"
+            }),
+            Some("a=1".to_owned()),
+            false,
+            ReplayOptions {
+                via: ReplayVia::Host,
+                follow_redirects: false,
+                insecure: false,
+                timeout_ms: Some(5000),
+                carries_secret: false,
+            },
+        )
+        .await
+        .expect("宿主重放");
+    assert!(out.contains("状态:200"), "{out}");
+    assert!(out.contains("ok-from-target"), "{out}");
+    assert!(
+        out.to_ascii_lowercase().contains("x-probe: yes"),
+        "自定义响应头要可见：{out}"
+    );
+
+    let req = seen
+        .lock()
+        .expect("锁")
+        .iter()
+        .find(|r| r.starts_with("POST /echo"))
+        .cloned()
+        .expect("服务端收到了重放请求");
+    let lower = req.to_ascii_lowercase();
+    assert!(lower.contains("x-custom: hello"), "{req}");
+    assert!(lower.contains("origin: https://evil.example"), "{req}");
+    assert!(lower.contains("a=1"), "请求体要到达：{req}");
+    assert!(
+        lower.contains("cookie: sid=cookie-123"),
+        "要自动带浏览器 profile 里的 cookie：{req}"
+    );
+
+    let eps = host.network(NetQuery::Endpoints).await.expect("端点清单");
+    assert!(eps.contains("/target"), "抓到的页面请求要进清单：{eps}");
+}
+
+/// 拦截 modify：改请求头、删请求头、整段替换请求体，服务端收到改后的值。
+#[tokio::test]
+async fn 拦截_modify_改请求头和请求体() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::sync::mpsc;
+
+    use riot_protocol::browser::{BrowserAccess as _, InterceptOp};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+    let port = listener.local_addr().expect("地址").port();
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let req = read_http_request(&mut stream);
+            let (ctype, body) = if req.starts_with("POST /echo") {
+                let _ = tx.send(req);
+                ("text/plain", "echo-ok".to_owned())
+            } else {
+                (
+                    "text/html",
+                    "<html><body><script>\
+                     fetch('/echo', {method:'POST', headers:{'X-Old':'1'}, body:'orig-body'})\
+                     .then(r => r.text()).then(t => { document.title = t; });\
+                     </script></body></html>"
+                        .to_owned(),
+                )
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+
+    let host = host_browser(app, profile("intercept-modify"));
+    host.intercept(InterceptOp::Modify {
+        url_pattern: "/echo".into(),
+        set_headers: BTreeMap::from([("X-Injected".to_owned(), "yes".to_owned())]),
+        remove_headers: vec!["x-old".to_owned()],
+        body: Some("changed-body".to_owned()),
+    })
+    .await
+    .expect("加改包规则");
+
+    let page = format!("http://127.0.0.1:{port}/page");
+    host.navigate(&page).await.expect("导航");
+    let req = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("服务端收到被改写的请求");
+    let lower = req.to_ascii_lowercase();
+    assert!(lower.contains("x-injected: yes"), "{req}");
+    assert!(!lower.contains("x-old: 1"), "删掉的请求头不该还在：{req}");
+    assert!(lower.contains("changed-body"), "请求体要换成新的：{req}");
+    assert!(!lower.contains("orig-body"), "旧请求体不该还在：{req}");
+    host.intercept(InterceptOp::Clear).await.expect("清空拦截");
+}
+
+/// 跟着重定向换站点时，给原站的凭证不能带过去；带机密值的请求干脆停下，
+/// 两条通道都一样。同站点内的重定向照常跟。
+#[tokio::test]
+async fn 重放跨站点重定向不带走凭证和机密值() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+    use riot_protocol::browser::{BrowserAccess as _, ReplayOptions, ReplayVia};
+
+    let (other, other_seen) = serve(|_| http_ok("text/plain", "other-site"));
+    let (site, _) = serve(move |req| {
+        let to = |code: u16, loc: &str| {
+            format!("HTTP/1.1 {code} R\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        };
+        let away = format!("http://localhost:{other}/landed");
+        match req.split(' ').nth(1).unwrap_or_default() {
+            "/away302" => to(302, &away),
+            "/away307" => to(307, &away),
+            "/inside" => to(307, "/end"),
+            "/end" => http_ok("text/plain", "same-site-end"),
+            _ => http_ok("text/html", "<html><body>site</body></html>"),
+        }
+    });
+    let base = format!("http://127.0.0.1:{site}");
+    let host = host_browser(app, profile("replay-redirect"));
+    host.navigate(&format!("{base}/")).await.expect("导航");
+    let send = |path: &str, headers: serde_json::Value, opts: ReplayOptions| {
+        let (host, url) = (std::sync::Arc::clone(&host), format!("{base}{path}"));
+        async move {
+            host.replay(&url, "POST", headers, Some("body-value".to_owned()), false, opts)
+                .await
+                .expect("重放")
+        }
+    };
+    let follow = ReplayOptions {
+        follow_redirects: true,
+        timeout_ms: Some(5000),
+        ..ReplayOptions::default()
+    };
+    let with_secret = ReplayOptions {
+        carries_secret: true,
+        ..follow.clone()
+    };
+
+    let creds = serde_json::json!({
+        "Cookie": "sid=for-site-only",
+        "Authorization": "Bearer for-site-only",
+        "Content-Type": "application/json",
+        "X-Plain": "kept",
+    });
+    let out = send("/away302", creds, follow).await;
+    assert!(
+        out.contains(&format!("跳转:{base}/away302 -> http://localhost:{other}/landed")),
+        "跳转链要写到最后一站：{out}"
+    );
+    let landed = other_seen.lock().expect("锁").drain(..).collect::<Vec<_>>();
+    assert_eq!(landed.len(), 1, "{landed:?}");
+    let landed = landed[0].to_ascii_lowercase();
+    assert!(landed.starts_with("get /landed"), "{landed}");
+    assert!(!landed.contains("for-site-only"), "原站的凭证不能带过去：{landed}");
+    assert!(!landed.contains("content-type"), "请求体没了，描述它的头也要去掉：{landed}");
+    assert!(landed.contains("x-plain: kept"), "普通头照旧：{landed}");
+
+    let secret = serde_json::json!({ "X-Api-Key": "secret-value" });
+    let out = send("/away307", secret.clone(), with_secret.clone()).await;
+    assert!(out.contains("状态:307"), "{out}");
+    assert!(out.contains(&format!("没有继续跳到 http://localhost:{other}/landed")), "{out}");
+    let out = send("/inside", secret.clone(), with_secret.clone()).await;
+    assert!(out.contains("same-site-end"), "同站点内照常跟：{out}");
+
+    let page = ReplayOptions {
+        via: ReplayVia::Page,
+        ..with_secret
+    };
+    let out = send("/away307", secret, page).await;
+    assert!(out.contains("没有跟随"), "{out}");
+    let leaked = other_seen.lock().expect("锁").clone();
+    assert!(leaked.is_empty(), "带机密值的请求一个都不该到别的站点：{leaked:?}");
+}
+
+/// 浏览器不收的规则：请求要当场失败，`list` 说明原因，不能挂在那儿让页面卡死。
+/// 顺带核对工具层"改不了的头"清单和 Chromium 的实际行为一致。
+#[tokio::test]
+async fn 拦截规则应用不了时请求失败而不是挂死() {
+    let _serial = SERIAL.lock().await;
+    let Some(app) = bundle() else {
+        eprintln!("跳过：还没打包");
+        return;
+    };
+    use std::collections::BTreeMap;
+
+    use riot_protocol::browser::{BrowserAccess as _, InterceptOp};
+    use riot_tools::tools::browser::BROWSER_MANAGED_HEADERS;
+
+    let mut refused: Vec<(&str, &str)> = BROWSER_MANAGED_HEADERS.iter().map(|h| (*h, "1")).collect();
+    refused.extend([("proxy-foo", "1"), ("connection", "upgrade")]);
+    let accepted = [
+        ("x-plain", "1"),
+        ("user-agent", "riot-test"),
+        ("cookie", "a=1"),
+        ("referer", "https://b.test/"),
+        ("origin", "https://b.test"),
+        // 这条页面用 POST 带体发：只改头不改体，原来的长度头不能碍事。
+        ("x-with-body", "1"),
+    ];
+    let names: Vec<&str> = refused.iter().chain(&accepted).map(|(k, _)| *k).collect();
+    let page = format!(
+        "<html><head><title>pending</title></head><body><script>\
+         const init = p => p === 'x-with-body' ? {{ method: 'POST', body: 'orig-body' }} : {{}};\
+         const one = p => fetch('/echo?h=' + p + '&', init(p)).then(r => p + '=' + r.status).catch(() => p + '=err');\
+         Promise.all([...{}, 'odd-status'].map(one)).then(r => {{ document.title = r.join(' '); }});\
+         </script></body></html>",
+        serde_json::json!(names)
+    );
+    let (port, seen) = serve(move |req| {
+        if req.contains(" /echo") {
+            http_ok("text/plain", "echo")
+        } else {
+            http_ok("text/html", &page)
+        }
+    });
+
+    let host = host_browser(app, profile("intercept-refused"));
+    for (k, v) in refused.iter().chain(&accepted) {
+        host.intercept(InterceptOp::Modify {
+            url_pattern: format!("?h={k}&"),
+            set_headers: BTreeMap::from([((*k).to_owned(), (*v).to_owned())]),
+            remove_headers: Vec::new(),
+            body: None,
+        })
+        .await
+        .expect("加改包规则");
+    }
+    host.intercept(InterceptOp::Fulfill {
+        url_pattern: "?h=odd-status&".into(),
+        status: 299,
+        body: "x".into(),
+    })
+    .await
+    .expect("加伪造规则");
+
+    host.navigate(&format!("http://127.0.0.1:{port}/page")).await.expect("导航");
+    let mut title = String::new();
+    for _ in 0..80 {
+        title = host.evaluate("document.title").await.expect("读标题");
+        if !title.contains("pending") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!title.contains("pending"), "有请求挂住了");
+    let results: Vec<&str> = title.split(' ').collect();
+    for (k, _) in &refused {
+        assert!(results.contains(&format!("{k}=err").as_str()), "{k} 该被浏览器拒掉：{title}");
+    }
+    for (k, _) in &accepted {
+        assert!(results.contains(&format!("{k}=200").as_str()), "{k} 本来能改：{title}");
+    }
+    assert!(results.contains(&"odd-status=299"), "非标准状态码也要能伪造：{title}");
+
+    let posted = seen.lock().expect("锁").iter().find(|r| r.starts_with("POST ")).cloned();
+    let posted = posted.expect("服务端收到 POST").to_ascii_lowercase();
+    assert!(posted.contains("x-with-body: 1") && posted.contains("orig-body"), "{posted}");
+
+    let list = host.intercept(InterceptOp::List).await.expect("列规则");
+    assert_eq!(list.matches('⚠').count(), refused.len(), "没应用的规则要标出来：{list}");
+    host.intercept(InterceptOp::Clear).await.expect("清空拦截");
 }
 
 /// Cookie 读取带安全属性:HttpOnly 的 cookie 也要能看到。

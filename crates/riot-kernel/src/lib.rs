@@ -542,13 +542,6 @@ async fn dispatch(request: RpcRequest, manager: &manager::SessionManager) -> Rpc
             manager.set_planning(session_id.as_str(), planning).await;
             RpcResponse::Ok
         }
-        Req::ScopeList { session_id } => RpcResponse::ScopeHosts {
-            hosts: manager.scope_hosts(session_id.as_str()).await,
-        },
-        Req::ScopeRevoke { session_id, host } => {
-            manager.revoke_scope(session_id.as_str(), &host).await;
-            RpcResponse::Ok
-        }
         Req::SecretsList { session_id } => RpcResponse::Secrets {
             items: riot_tools::user_env::session_list(session_id.as_str())
                 .into_iter()

@@ -237,14 +237,6 @@ export default {
   "transcript.todo.title": "任務 {done}/{total}",
   "transcript.todo.closeTitle": "隱藏清單（清單再更新時會重新出現）",
 
-  "transcript.scope.title": "滲透授權範圍",
-  "transcript.scope.info":
-    "這些網站是你在權限彈窗裡點過「總是允許」的侵入性滲透目標。撤銷之後，模型再對它做侵入操作會重新詢問。",
-  "transcript.scope.revoke": "撤銷",
-  "transcript.scope.revokeTitle": "撤銷對 {host} 的授權",
-  "transcript.scope.revokeFailed": "撤銷 {host} 失敗，授權仍然有效",
-  "transcript.scope.allRevoked": "已全部撤銷",
-
   "transcript.change.created": "新增",
   "transcript.change.modified": "修改",
   "transcript.change.deleted": "刪除",

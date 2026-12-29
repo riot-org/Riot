@@ -1053,22 +1053,6 @@ html[data-resizing] .env-side {
   position: relative;
 }
 
-/* 渗透授权角标：有生效授权时常驻顶栏。琥珀色 —— 这是"正在放行
-   侵入性操作"的持续状态，不是普通面板开关。 */
-.tb-btn.scope-badge {
-  width: auto;
-  padding: 0 8px;
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  color: var(--warn);
-}
-
-.scope-badge-count {
-  font-size: 11px;
-  font-weight: 600;
-}
-
 /* 终端按钮右上角的计数：模型起的服务在跑。认领不再弹面板，这是唯一的
    线索 —— 要看得见，但不能像告警：用强调色的小圆底，不闪不跳。 */
 .tb-count {
@@ -2605,75 +2589,6 @@ html[data-host='web'] body {
   font-size: 11px;
   letter-spacing: 0.08em;
   color: var(--text-faint);
-}
-
-/* 渗透授权范围面板：抽屉底部一条可折行的芯片带。空时组件自己不渲染。 */
-.scope-panel {
-  flex-shrink: 0;
-  max-height: 30%;
-  overflow-y: auto;
-  border-top: 1px solid var(--border);
-  background: var(--bg);
-  padding: 6px 8px;
-  font-size: 12px;
-}
-
-.scope-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
-  color: var(--text-dim);
-}
-
-.scope-title {
-  font-weight: 600;
-}
-
-.scope-count {
-  min-width: 16px;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: var(--bg-hover);
-  text-align: center;
-}
-
-.scope-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.scope-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  justify-content: space-between;
-}
-
-.scope-host {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--mono, monospace);
-}
-
-.scope-revoke {
-  flex-shrink: 0;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-dim);
-  border-radius: 4px;
-  padding: 1px 6px;
-  cursor: pointer;
-}
-
-.scope-revoke:hover {
-  color: var(--danger);
-  border-color: var(--danger);
 }
 
 .browser-panel {
@@ -14179,26 +14094,6 @@ button.env-task-open {
   font-size: 11px;
   color: var(--danger);
   white-space: nowrap;
-}
-
-/* 撤销是这个面板唯一的操作，命中高度却只有 18px。提到 24px ——
-   字号不动，全靠 padding 撑，视觉上还是紧凑的一条。 */
-.scope-panel .scope-revoke {
-  min-height: 24px;
-  padding: 3px 8px;
-}
-
-/* 标题旁的解释点。cursor: help 提示"悬停有话说"。 */
-.scope-panel .scope-info {
-  color: var(--text-faint);
-  cursor: help;
-}
-
-/* 撤销失败的红字。安全面板上"以为收回了其实没有"必须说出声。 */
-.scope-panel .scope-error {
-  margin-bottom: 4px;
-  font-size: 11px;
-  color: var(--danger);
 }
 
 /* 已有数据时点刷新，按钮变灰太隐蔽 —— 图标转起来才像"在干活"。 */

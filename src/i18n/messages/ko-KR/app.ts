@@ -202,8 +202,6 @@ export default {
   "app.win.terminalNeedSession": "터미널을 사용하려면 먼저 세션을 열어 주세요",
   "app.win.terminalRunning": "터미널에서 서비스 {count}개 실행 중",
   "app.win.drawer": "사이드 패널",
-  "app.scopeBadge.title": "{count}개 사이트에 침투 테스트 권한이 부여되어 있습니다 — 클릭하여 확인 또는 철회",
-  "app.scopeBadge.label": "침투 테스트 범위: {count}개 사이트",
   "app.resizer.title": "드래그하여 크기 조절, 더블 클릭으로 기본값 복원",
 
   "app.welcome.tagline": "프로젝트 폴더를 열고 대화를 시작하세요.",

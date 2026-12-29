@@ -4327,60 +4327,6 @@
           "type": "object"
         },
         {
-          "description": "本会话已授权的网络主机。",
-          "properties": {
-            "method": {
-              "const": "scope.list",
-              "type": "string"
-            },
-            "params": {
-              "properties": {
-                "session_id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "session_id"
-              ],
-              "type": "object"
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "撤销一个已授权主机。",
-          "properties": {
-            "method": {
-              "const": "scope.revoke",
-              "type": "string"
-            },
-            "params": {
-              "properties": {
-                "host": {
-                  "type": "string"
-                },
-                "session_id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "session_id",
-                "host"
-              ],
-              "type": "object"
-            }
-          },
-          "required": [
-            "method",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
           "description": "会话里临时存的机密值列表（不含值）。",
           "properties": {
             "method": {
@@ -5422,33 +5368,6 @@
           "properties": {
             "data": {
               "properties": {
-                "hosts": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "hosts"
-              ],
-              "type": "object"
-            },
-            "result": {
-              "const": "scope_hosts",
-              "type": "string"
-            }
-          },
-          "required": [
-            "result",
-            "data"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "data": {
-              "properties": {
                 "servers": {
                   "items": {
                     "$ref": "#/$defs/McpServerStatus"
@@ -5761,11 +5680,6 @@
         {
           "const": "unparseable_command",
           "description": "命令 AST 解析失败或含不认识的结构。",
-          "type": "string"
-        },
-        {
-          "const": "out_of_scope",
-          "description": "主动渗透动作打到了**未授权**的目标（不在渗透 scope 内）。\n\n`[约束]` 归到安全检查而不是普通同意，就是为了让它**对 bypass 免疫**:\n「自动」的语义是\"信任 agent 做常规开发\"，不是\"允许它对任意目标\n发起攻击\"。scope 外的改包、fuzzing、爬虫必须由用户显式授权目标，\n哪怕开着 bypass。只有「全部放行」（用户明示交出一切）才放行。",
           "type": "string"
         },
         {

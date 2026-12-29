@@ -33,3 +33,6 @@ src-tauri/binaries/
 
 # 本地设计笔记，不进公开仓库
 AGENT_DESIGN.md
+
+# Riot 自己跑出来的计划文件（计划模式写在项目里），是会话产物不是源码
+.riot/plans/

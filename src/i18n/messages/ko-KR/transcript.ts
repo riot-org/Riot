@@ -254,15 +254,6 @@ export default {
   "transcript.todo.title": "작업 {done}/{total}",
   "transcript.todo.closeTitle": "목록 숨기기 (목록이 업데이트되면 다시 표시)",
 
-  // 침투 테스트 권한 범위
-  "transcript.scope.title": "침투 테스트 권한 범위",
-  "transcript.scope.info":
-    "권한 확인 창에서 「항상 허용」을 누른 침투 테스트 대상 사이트입니다. 철회하면 모델이 다시 침투 작업을 하기 전에 다시 확인을 요청합니다.",
-  "transcript.scope.revoke": "철회",
-  "transcript.scope.revokeTitle": "{host}에 대한 권한 철회",
-  "transcript.scope.revokeFailed": "{host} 철회에 실패했습니다. 권한이 여전히 유효합니다",
-  "transcript.scope.allRevoked": "모두 철회됨",
-
   // 파일 변경 목록과 세션 변경 표시줄
   "transcript.change.created": "추가",
   "transcript.change.modified": "수정",

@@ -13,7 +13,6 @@ import { FilePreviewPanel } from "../components/FilePreview";
 import type { TreeTarget } from "../components/FileTree";
 import { GitChangesPanel } from "../components/GitChangesPanel";
 import { PlanPanel } from "../components/PlanPanel";
-import { ScopePanel } from "../components/ScopePanel";
 import { SubagentPanel } from "../components/SubagentPanel";
 import {
   tabId,
@@ -164,7 +163,6 @@ export function WorkbenchDrawer({
             onPatchTab={patchBrowserTab}
             onSendToComposer={setPickSnippet}
           />
-          <ScopePanel sessionId={session.id} />
         </>
       ) : null}
       {shownKind === "changes" ? (

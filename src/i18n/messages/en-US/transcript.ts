@@ -260,14 +260,6 @@ export default {
   "transcript.todo.title": "Tasks {done}/{total}",
   "transcript.todo.closeTitle": "Hide the list (comes back when it updates)",
 
-  "transcript.scope.title": "Pentest scope",
-  "transcript.scope.info":
-    "Sites you approved with “Always allow” in the permission dialog for intrusive pentest actions. After revoking, the model will ask again before acting on them.",
-  "transcript.scope.revoke": "Revoke",
-  "transcript.scope.revokeTitle": "Revoke authorization for {host}",
-  "transcript.scope.revokeFailed": "Couldn't revoke {host}; the authorization is still in effect",
-  "transcript.scope.allRevoked": "All revoked",
-
   "transcript.change.created": "Added",
   "transcript.change.modified": "Modified",
   "transcript.change.deleted": "Deleted",

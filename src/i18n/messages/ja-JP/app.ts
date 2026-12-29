@@ -202,8 +202,6 @@ export default {
   "app.win.terminalNeedSession": "ターミナルを使うには先にセッションを開いてください",
   "app.win.terminalRunning": "{count} 個のサービスがターミナルで実行中",
   "app.win.drawer": "サイドパネル",
-  "app.scopeBadge.title": "{count} 件のサイトで侵入的なペネトレーション操作が許可されています —— クリックして確認・取り消し",
-  "app.scopeBadge.label": "ペンテスト許可：{count} サイト",
   "app.resizer.title": "ドラッグでサイズ変更、ダブルクリックで初期値に戻す",
 
   "app.welcome.tagline": "プロジェクトフォルダを開いて、会話を始めましょう。",
